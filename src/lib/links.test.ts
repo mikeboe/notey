@@ -9,7 +9,7 @@ import {
   searchVault,
   tagCounts,
 } from "./links";
-import { cellAt, cellStart, formatTable, splitRow } from "./table";
+import { cellAt, cellOffsets, cellStart, formatTable, parseAlign, parseInline, splitRow } from "./table";
 import { isExcluded, isIgnored, newConceptTemplate, validateBundle, type TreeNode } from "./okf";
 
 describe("relativePath", () => {
@@ -197,5 +197,32 @@ describe("folders outside the bundle", () => {
     const without = validateBundle(tree, files, new Date(), (p) => isExcluded(p, ["drafts"])).map((i) => i.path);
     expect(without.some((p) => p.startsWith("drafts/"))).toBe(false);
     expect(without).toContain("docs/index.md");
+  });
+});
+
+describe("table rendering helpers", () => {
+  it("reads column alignment", () => {
+    expect(parseAlign("| :-- | :-: | --: | --- |")).toEqual(["left", "center", "right", null]);
+  });
+  it("finds cell text offsets with and without outer pipes", () => {
+    expect(cellOffsets("| a | bb |")).toEqual([2, 6]);
+    expect(cellOffsets("a | b")).toEqual([0, 4]);
+    expect(cellOffsets("| `x|y` | z |")).toEqual([2, 10]);
+  });
+  it("parses inline markdown in cells", () => {
+    expect(parseInline("**bold** and `co\\|de` [x](a.md) \\|")).toEqual([
+      { kind: "strong", children: [{ kind: "text", text: "bold" }] },
+      { kind: "text", text: " and " },
+      { kind: "code", text: "co|de" },
+      { kind: "text", text: " " },
+      { kind: "link", href: "a.md", children: [{ kind: "text", text: "x" }] },
+      { kind: "text", text: " |" },
+    ]);
+    expect(parseInline("*it* ~~gone~~ snake_case_name")).toEqual([
+      { kind: "em", children: [{ kind: "text", text: "it" }] },
+      { kind: "text", text: " " },
+      { kind: "strike", children: [{ kind: "text", text: "gone" }] },
+      { kind: "text", text: " snake_case_name" },
+    ]);
   });
 });

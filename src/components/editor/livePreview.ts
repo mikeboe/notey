@@ -7,6 +7,7 @@ import { EditorState, Facet, StateField, type Extension, type Range } from "@cod
 import { Decoration, EditorView, WidgetType, type DecorationSet } from "@codemirror/view";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
+import { cellOffsets, parseAlign, parseInline, splitRow, type InlineSpan } from "@/lib/table";
 
 /** Resolves an image `src` (relative to the note) to a displayable URL. */
 export const imageResolver = Facet.define<(src: string) => Promise<string | null>, ((src: string) => Promise<string | null>) | null>({
@@ -104,6 +105,68 @@ class HrWidget extends WidgetType {
     const s = document.createElement("span");
     s.className = "cm-lp-hr";
     return s;
+  }
+}
+
+function renderInline(parent: HTMLElement, spans: InlineSpan[]) {
+  for (const s of spans) {
+    if (s.kind === "text") parent.append(s.text);
+    else if (s.kind === "code") {
+      const el = parent.appendChild(document.createElement("code"));
+      el.className = "cm-lp-code";
+      el.textContent = s.text;
+    } else {
+      const tag = { strong: "strong", em: "em", strike: "s", link: "span" }[s.kind];
+      const el = parent.appendChild(document.createElement(tag));
+      if (s.kind === "link") {
+        el.className = "cm-lp-link";
+        el.dataset.href = s.href;
+      }
+      renderInline(el, s.children);
+    }
+  }
+}
+
+/** A GFM table rendered as HTML. Clicking a cell puts the cursor into that cell's source. */
+class TableWidget extends WidgetType {
+  constructor(
+    readonly source: string,
+    readonly from: number,
+  ) {
+    super();
+  }
+  eq(o: TableWidget) {
+    return o.source === this.source && o.from === this.from;
+  }
+  toDOM() {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-lp-table";
+    const table = wrap.appendChild(document.createElement("table"));
+    const lines = this.source.split("\n");
+    const align = lines.length > 1 ? parseAlign(lines[1]) : [];
+    let pos = this.from;
+    let body: HTMLElement | null = null;
+    lines.forEach((line, i) => {
+      const lineFrom = pos;
+      pos += line.length + 1;
+      if (i === 1) return; // delimiter row
+      const section = i === 0 ? table.appendChild(document.createElement("thead")) : (body ??= table.appendChild(document.createElement("tbody")));
+      const tr = section.appendChild(document.createElement("tr"));
+      const cells = splitRow(line);
+      const offsets = cellOffsets(line);
+      // Rows are padded or cut to the header's column count, as GFM does.
+      const cols = Math.max(1, align.length || cells.length);
+      for (let c = 0; c < cols; c++) {
+        const td = tr.appendChild(document.createElement(i === 0 ? "th" : "td"));
+        if (align[c]) td.style.textAlign = align[c]!;
+        td.dataset.pos = String(lineFrom + (offsets[c] ?? line.length));
+        renderInline(td, parseInline(cells[c] ?? ""));
+      }
+    });
+    return wrap;
+  }
+  ignoreEvent() {
+    return false;
   }
 }
 
@@ -230,6 +293,18 @@ function build(state: EditorState): DecorationSet {
         case "FencedCode":
           lineClass(node.from, node.to, "cm-lp-codeblock");
           return false;
+        case "Table": {
+          const from = doc.lineAt(node.from).from;
+          const to = doc.lineAt(node.to).to;
+          // Tables nested in quotes / lists carry prefixes on every line; those stay as source.
+          const nested = doc.sliceString(from, node.from).trim() !== "";
+          if (nested || isActive(from, to)) lineClass(from, to, "cm-lp-table-src");
+          else
+            decos.push(
+              Decoration.replace({ widget: new TableWidget(doc.sliceString(from, to), from), block: true }).range(from, to),
+            );
+          return false;
+        }
       }
     },
   });
@@ -253,6 +328,13 @@ const field = StateField.define<DecorationSet>({
 
 const clicks = EditorView.domEventHandlers({
   mousedown(e, view) {
+    const cell = (e.target as HTMLElement).closest<HTMLElement>(".cm-lp-table [data-pos]");
+    if (cell && !(e.target as HTMLElement).closest("[data-href]")) {
+      e.preventDefault();
+      view.dispatch({ selection: { anchor: Number(cell.dataset.pos) } });
+      view.focus();
+      return true;
+    }
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-href]");
     if (!el) return false;
     const pos = view.posAtDOM(el);
@@ -297,6 +379,17 @@ const theme = EditorView.baseTheme({
   ".cm-lp-bullet": { display: "inline-block", width: "1ch", color: "var(--color-muted-foreground)" },
   ".cm-lp-task": { margin: "0 0.4em 0 0", verticalAlign: "middle", cursor: "pointer" },
   ".cm-lp-hr": { display: "inline-block", width: "100%", borderTop: "1px solid var(--color-border)", verticalAlign: "middle" },
+  ".cm-lp-table": { padding: "4px 0", overflowX: "auto" },
+  ".cm-lp-table table": { borderCollapse: "collapse", fontSize: "0.95em", lineHeight: "1.5" },
+  ".cm-lp-table th, .cm-lp-table td": {
+    border: "1px solid var(--color-border)",
+    padding: "4px 10px",
+    textAlign: "left",
+    verticalAlign: "top",
+    cursor: "text",
+  },
+  ".cm-lp-table th": { fontWeight: "600", backgroundColor: "color-mix(in oklch, var(--color-muted) 60%, transparent)" },
+  ".cm-lp-table-src": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "0.9em" },
   ".cm-lp-img": { display: "block", padding: "4px 0" },
   ".cm-lp-img img": { maxWidth: "100%", maxHeight: "480px", borderRadius: "6px" },
   ".cm-lp-img-missing": { color: "var(--color-muted-foreground)", fontStyle: "italic" },
