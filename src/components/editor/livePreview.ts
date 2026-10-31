@@ -379,8 +379,18 @@ const theme = EditorView.baseTheme({
   ".cm-lp-bullet": { display: "inline-block", width: "1ch", color: "var(--color-muted-foreground)" },
   ".cm-lp-task": { margin: "0 0.4em 0 0", verticalAlign: "middle", cursor: "pointer" },
   ".cm-lp-hr": { display: "inline-block", width: "100%", borderTop: "1px solid var(--color-border)", verticalAlign: "middle" },
-  ".cm-lp-table": { padding: "4px 0", overflowX: "auto" },
-  ".cm-lp-table table": { borderCollapse: "collapse", fontSize: "0.95em", lineHeight: "1.5" },
+  // width 0 + min-width 100%: a wide table scrolls inside the widget instead of widening the editor.
+  ".cm-lp-table": { padding: "4px 0", overflowX: "auto", width: "0", minWidth: "100%" },
+  // The editor's line wrapping (`overflow-wrap: anywhere`) would let columns shrink to one letter.
+  ".cm-lp-table table": {
+    borderCollapse: "collapse",
+    fontSize: "0.95em",
+    lineHeight: "1.5",
+    whiteSpace: "normal",
+    overflowWrap: "normal",
+    wordBreak: "normal",
+    hyphens: "auto",
+  },
   ".cm-lp-table th, .cm-lp-table td": {
     border: "1px solid var(--color-border)",
     padding: "4px 10px",
