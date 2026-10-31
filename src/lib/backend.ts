@@ -1,0 +1,289 @@
+/**
+ * Typed access to the Tauri commands. When the UI runs in a plain browser
+ * (`npm run dev`) an in-memory demo vault is used instead, so the interface can
+ * be developed without the native shell.
+ */
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { TreeNode } from "./okf";
+import { LOG_FORMAT, parseLog, parseStatus, type Commit, type StatusResult } from "./gitparse";
+
+export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export interface GitOutput {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export class GitError extends Error {}
+
+// ---------------------------------------------------------------- browser mock
+const demo = new Map<string, string>([
+  ["index.md", '---\nokf_version: "0.2"\n---\n\n# Index\n\nDemo vault (browser mode).\n'],
+  ["log.md", "# Directory Update Log\n\n## 2026-10-30\n\n* **Creation**: Demo vault\n"],
+  [
+    "welcome.md",
+    '---\ntype: Guide\ntitle: Welcome\ndescription: How this editor works.\nstatus: stable\ntags: [intro]\n---\n\n# Welcome\n\nThis is **Notey** running in browser demo mode. See [Concepts](concepts/okf.md).\n',
+  ],
+  [
+    "concepts/okf.md",
+    "---\ntype: Concept\ntitle: Open Knowledge Format\ndescription: Markdown + YAML frontmatter bundles.\n---\n\n# OKF\n\n- `type` is required\n- `index.md` per folder\n",
+  ],
+]);
+
+function demoTree(): TreeNode[] {
+  const root: TreeNode[] = [];
+  for (const path of [...demo.keys()].sort()) {
+    const parts = path.split("/");
+    let level = root;
+    parts.forEach((name, i) => {
+      const p = parts.slice(0, i + 1).join("/");
+      const isDir = i < parts.length - 1 || demo.get(path) === "\0dir";
+      let node = level.find((n) => n.name === name);
+      if (!node) {
+        node = { name, path: p, is_dir: isDir, children: [] };
+        level.push(node);
+      }
+      level = node.children;
+    });
+  }
+  const sort = (ns: TreeNode[]) => {
+    ns.sort((a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name));
+    ns.forEach((n) => sort(n.children));
+  };
+  sort(root);
+  return root;
+}
+
+async function mock(cmd: string, a: Record<string, any>): Promise<any> {
+  switch (cmd) {
+    case "list_tree":
+      return demoTree();
+    case "read_text":
+      if (!demo.has(a.path)) throw new Error(`not found: ${a.path}`);
+      return demo.get(a.path);
+    case "write_text":
+      demo.set(a.path, a.content);
+      return;
+    case "write_binary":
+      demo.set(a.path, `\0b64:${a.base64}`);
+      return;
+    case "read_binary": {
+      const v = demo.get(a.path);
+      if (!v?.startsWith("\0b64:")) throw new Error(`not found: ${a.path}`);
+      return v.slice(5);
+    }
+    case "path_exists":
+      return demo.has(a.path) || [...demo.keys()].some((k) => k.startsWith(`${a.path}/`));
+    case "create_dir":
+      demo.set(a.path, "\0dir");
+      return;
+    case "rename_path":
+      for (const k of [...demo.keys()])
+        if (k === a.from || k.startsWith(`${a.from}/`)) {
+          demo.set(a.to + k.slice(a.from.length), demo.get(k)!);
+          demo.delete(k);
+        }
+      return;
+    case "delete_path":
+      for (const k of [...demo.keys()]) if (k === a.path || k.startsWith(`${a.path}/`)) demo.delete(k);
+      return;
+    case "git":
+      return { code: 128, stdout: "", stderr: "git is not available in browser demo mode" };
+    default:
+      throw new Error(`${cmd} is not available in browser demo mode`);
+  }
+}
+
+/** Browser + `NOTEY_VAULT` dev server: real files and git via scripts/devBridge.ts. */
+export const devVault: string | null = typeof __NOTEY_DEV_VAULT__ === "undefined" ? null : __NOTEY_DEV_VAULT__;
+
+async function bridge<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
+  const res = await fetch("/__notey/invoke", { method: "POST", body: JSON.stringify({ cmd, args }) });
+  const json = await res.json();
+  if (!json.ok) throw json.error;
+  return json.result as T;
+}
+
+function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (isTauri) return invoke<T>(cmd, args);
+  return devVault ? bridge<T>(cmd, args) : mock(cmd, args);
+}
+
+// ---------------------------------------------------------------- filesystem
+export const fs = {
+  tree: (root: string) => call<TreeNode[]>("list_tree", { root }),
+  read: (root: string, path: string) => call<string>("read_text", { root, path }),
+  write: (root: string, path: string, content: string) => call<void>("write_text", { root, path, content }),
+  exists: (root: string, path: string) => call<boolean>("path_exists", { root, path }),
+  mkdir: (root: string, path: string) => call<void>("create_dir", { root, path }),
+  rename: (root: string, from: string, to: string) => call<void>("rename_path", { root, from, to }),
+  remove: (root: string, path: string) => call<void>("delete_path", { root, path }),
+  writeBinary: (root: string, path: string, base64: string) => call<void>("write_binary", { root, path, base64 }),
+  readBinary: (root: string, path: string) => call<string>("read_binary", { root, path }),
+  copyIntoVault: (root: string, source: string, path: string) => call<void>("copy_into_vault", { root, source, path }),
+  absolutePath: (root: string, path: string) => call<string>("absolute_path", { root, path }),
+  /** Starts the native file watcher (desktop only), see `onVaultChange`. */
+  watch: (root: string) => (isTauri ? call<void>("watch_vault", { root }) : Promise.resolve()),
+  unwatch: () => (isTauri ? call<void>("unwatch_vault") : Promise.resolve()),
+  readOrNull: async (root: string, path: string) => {
+    try {
+      return await call<string>("read_text", { root, path });
+    } catch {
+      return null;
+    }
+  },
+};
+
+export interface VaultChange {
+  paths: string[];
+  git: boolean;
+}
+
+/** External file changes in the watched vault (desktop only). */
+export function onVaultChange(cb: (c: VaultChange) => void): Promise<UnlistenFn> {
+  return isTauri ? listen<VaultChange>("vault://changed", (e) => cb(e.payload)) : Promise.resolve(() => {});
+}
+
+/** Integrated terminal (desktop only): a login shell in a vault folder. */
+const termListeners = { data: new Set<(id: number, d: string) => void>(), exit: new Set<(id: number) => void>() };
+
+export const term = {
+  available: isTauri || !!devVault,
+  open: async (root: string, dir: string, cols: number, rows: number) => {
+    const id = await call<number>("term_open", { root, dir, cols, rows });
+    if (!isTauri) {
+      // Dev bridge: output arrives over server-sent events.
+      const es = new EventSource(`/__notey/term?id=${id}`);
+      es.addEventListener("data", (e) => termListeners.data.forEach((cb) => cb(id, JSON.parse((e as MessageEvent).data))));
+      es.addEventListener("exit", () => {
+        es.close();
+        termListeners.exit.forEach((cb) => cb(id));
+      });
+    }
+    return id;
+  },
+  write: (id: number, data: string) => call<void>("term_write", { id, data }),
+  resize: (id: number, cols: number, rows: number) => call<void>("term_resize", { id, cols, rows }),
+  close: (id: number) => call<void>("term_close", { id }),
+  onData: (cb: (id: number, data: string) => void): Promise<UnlistenFn> =>
+    isTauri
+      ? listen<{ id: number; data: string }>("term://data", (e) => cb(e.payload.id, e.payload.data))
+      : Promise.resolve((termListeners.data.add(cb), () => void termListeners.data.delete(cb))),
+  onExit: (cb: (id: number) => void): Promise<UnlistenFn> =>
+    isTauri
+      ? listen<number>("term://exit", (e) => cb(e.payload))
+      : Promise.resolve((termListeners.exit.add(cb), () => void termListeners.exit.delete(cb))),
+};
+
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauri) return devVault ?? "/demo-vault";
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const res = await open({ directory: true, multiple: false, title: "Open vault folder" });
+  return typeof res === "string" ? res : null;
+}
+
+// ---------------------------------------------------------------- git
+export async function gitRaw(root: string, args: string[], stdin?: string): Promise<GitOutput> {
+  return call<GitOutput>("git", { root, args, stdin: stdin ?? null });
+}
+
+export async function git(root: string, args: string[], stdin?: string): Promise<string> {
+  const out = await gitRaw(root, args, stdin);
+  if (out.code !== 0) throw new GitError((out.stderr || out.stdout).trim() || `git ${args[0]} failed`);
+  return out.stdout;
+}
+
+export const gitApi = {
+  isRepo: async (root: string) => (await gitRaw(root, ["rev-parse", "--is-inside-work-tree"])).code === 0,
+  init: (root: string) => git(root, ["init"]),
+  status: async (root: string): Promise<StatusResult> =>
+    parseStatus(await git(root, ["status", "--porcelain=v1", "-b", "-z", "--untracked-files=all"])),
+  log: async (root: string, path?: string, limit = 200): Promise<Commit[]> => {
+    const args = ["log", LOG_FORMAT, `-n${limit}`];
+    if (path) args.push("--follow", "--", path);
+    const out = await gitRaw(root, args);
+    return out.code === 0 ? parseLog(out.stdout) : [];
+  },
+  /** File content at a revision (`""` when the file did not exist there). */
+  show: async (root: string, rev: string, path: string) => {
+    const out = await gitRaw(root, ["show", `${rev}:${path}`]);
+    return out.code === 0 ? out.stdout : "";
+  },
+  /** Path of `path` as it was named at `rev` (follows renames). */
+  pathAt: async (root: string, rev: string, path: string) => {
+    const out = await gitRaw(root, ["log", "--follow", "--name-only", "--format=", "-n1", rev, "--", path]);
+    return out.stdout.trim().split("\n")[0] || path;
+  },
+  changedFiles: async (root: string, rev: string) => {
+    const out = await git(root, ["show", "--name-status", "--format=", rev]);
+    return out
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        const [status, ...paths] = l.split("\t");
+        return { status: status[0], path: paths[paths.length - 1] };
+      });
+  },
+  stage: (root: string, paths: string[]) => git(root, ["add", "-A", "--", ...paths]),
+  unstage: async (root: string, paths: string[]) => {
+    const hasHead = (await gitRaw(root, ["rev-parse", "--verify", "HEAD"])).code === 0;
+    return git(root, hasHead ? ["reset", "-q", "HEAD", "--", ...paths] : ["rm", "--cached", "-q", "--", ...paths]);
+  },
+  discard: async (root: string, path: string, untracked: boolean) =>
+    untracked ? fs.remove(root, path) : git(root, ["checkout", "HEAD", "--", path]),
+  commit: (root: string, message: string) => git(root, ["commit", "-F", "-"], message),
+  branches: async (root: string) => {
+    const out = await gitRaw(root, ["branch", "-a", "--format=%(refname:short)%09%(HEAD)"]);
+    return out.stdout
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => {
+        const [name, head] = l.split("\t");
+        return { name, current: head === "*", remote: name.includes("/") };
+      })
+      .filter((b) => !b.name.endsWith("/HEAD") && b.name !== "origin");
+  },
+  checkout: (root: string, branch: string) => git(root, ["checkout", branch]),
+  createBranch: (root: string, branch: string) => git(root, ["checkout", "-b", branch]),
+  merge: (root: string, branch: string) => gitRaw(root, ["merge", "--no-edit", branch]),
+  mergeInProgress: async (root: string) => (await gitRaw(root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).code === 0,
+  abortMerge: (root: string) => git(root, ["merge", "--abort"]),
+  /** Conflict stage versions: 1 = base, 2 = ours, 3 = theirs. */
+  stageVersion: (root: string, stage: 1 | 2 | 3, path: string) => gitApi.show(root, `:${stage}`, path),
+  fetch: (root: string) => git(root, ["fetch", "--all", "--prune"]),
+  pull: (root: string) => gitRaw(root, ["pull", "--no-rebase", "--no-edit"]),
+  push: async (root: string) => {
+    const out = await gitRaw(root, ["push"]);
+    if (out.code !== 0 && /no upstream branch/.test(out.stderr)) {
+      const branch = (await git(root, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+      return git(root, ["push", "-u", "origin", branch]);
+    }
+    if (out.code !== 0) throw new GitError(out.stderr.trim());
+    return out.stdout + out.stderr;
+  },
+  /** Paths git ignores in the vault (untracked ones; folders end in "/"). */
+  ignored: async (root: string): Promise<string[]> => {
+    const out = await gitRaw(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]);
+    return out.code === 0 ? out.stdout.split("\0").filter(Boolean) : [];
+  },
+  remotes: async (root: string) => (await gitRaw(root, ["remote", "-v"])).stdout.trim(),
+  /** Remotes with their fetch URLs. */
+  remoteList: async (root: string): Promise<{ name: string; url: string }[]> => {
+    const out = (await gitRaw(root, ["remote", "-v"])).stdout;
+    const seen = new Map<string, string>();
+    for (const l of out.split("\n")) {
+      const m = /^(\S+)\s+(\S+)\s+\(fetch\)/.exec(l);
+      if (m) seen.set(m[1], m[2]);
+    }
+    return [...seen].map(([name, url]) => ({ name, url }));
+  },
+  /** Stops tracking `path` without deleting it (`git rm --cached`). */
+  untrack: (root: string, path: string) => git(root, ["rm", "-r", "--cached", "-q", "--", path]),
+  addRemote: (root: string, name: string, url: string) => git(root, ["remote", "add", name, url]),
+  setRemoteUrl: (root: string, name: string, url: string) => git(root, ["remote", "set-url", name, url]),
+  removeRemote: (root: string, name: string) => git(root, ["remote", "remove", name]),
+};

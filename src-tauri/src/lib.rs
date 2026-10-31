@@ -1,0 +1,88 @@
+mod fsops;
+mod git;
+mod term;
+mod watch;
+
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            app.manage(watch::WatchState::default());
+            app.manage(term::TermState::default());
+            #[cfg(target_os = "macos")]
+            app.set_menu(app_menu(app.handle())?)?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            fsops::list_tree,
+            fsops::read_text,
+            fsops::write_text,
+            fsops::path_exists,
+            fsops::write_binary,
+            fsops::read_binary,
+            fsops::copy_into_vault,
+            fsops::absolute_path,
+            fsops::create_dir,
+            fsops::rename_path,
+            fsops::delete_path,
+            git::git,
+            watch::watch_vault,
+            watch::unwatch_vault,
+            term::term_open,
+            term::term_write,
+            term::term_resize,
+            term::term_close,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+/// The standard macOS menu without "Close Window": its ⌘W accelerator would close the app
+/// instead of reaching the editor, where ⌘W closes the active tab (VS Code behaviour).
+#[cfg(target_os = "macos")]
+fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, PredefinedMenuItem as P, Submenu};
+    let app_name = app.package_info().name.clone();
+    let app_menu = Submenu::with_items(
+        app,
+        &app_name,
+        true,
+        &[
+            &P::about(app, None, None)?,
+            &P::separator(app)?,
+            &P::services(app, None)?,
+            &P::separator(app)?,
+            &P::hide(app, None)?,
+            &P::hide_others(app, None)?,
+            &P::show_all(app, None)?,
+            &P::separator(app)?,
+            &P::quit(app, None)?,
+        ],
+    )?;
+    // Edit items keep ⌘C / ⌘V / ⌘Z working in the webview.
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &P::undo(app, None)?,
+            &P::redo(app, None)?,
+            &P::separator(app)?,
+            &P::cut(app, None)?,
+            &P::copy(app, None)?,
+            &P::paste(app, None)?,
+            &P::select_all(app, None)?,
+        ],
+    )?;
+    let window = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[&P::minimize(app, None)?, &P::maximize(app, None)?, &P::separator(app)?, &P::fullscreen(app, None)?],
+    )?;
+    Menu::with_items(app, &[&app_menu, &edit, &window])
+}

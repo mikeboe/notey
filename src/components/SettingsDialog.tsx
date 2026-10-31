@@ -1,0 +1,414 @@
+import { useEffect, useState } from "react";
+import { BookMarked, FolderTree, GitBranch, Keyboard, Pencil, Plus, Settings2, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useApp, type Settings, type SettingsTab } from "@/lib/store";
+import { fs, gitApi } from "@/lib/backend";
+import { Textarea } from "@/components/ui/textarea";
+import { COMMANDS } from "./CommandPalette";
+
+type Theme = "system" | "light" | "dark";
+
+export function applyTheme(t: Theme = (localStorage.getItem("notey.theme") as Theme) ?? "system") {
+  const dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+}
+
+const SECTIONS: { id: SettingsTab; label: string; icon: typeof Settings2 }[] = [
+  { id: "general", label: "General", icon: Settings2 },
+  { id: "editor", label: "Editor", icon: Pencil },
+  { id: "files", label: "Files", icon: FolderTree },
+  { id: "bundle", label: "OKF bundle", icon: BookMarked },
+  { id: "git", label: "Git", icon: GitBranch },
+  { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
+];
+
+function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-3">
+      <div>
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {description && <p className="text-xs text-muted-foreground">{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** A boolean setting as a row: label and hint on the left, switch on the right. */
+function Toggle({ k, label, hint }: { k: keyof Settings; label: string; hint?: string }) {
+  const checked = useApp((s) => s.settings[k]) as boolean;
+  const update = useApp((s) => s.updateSettings);
+  const id = `setting-${k}`;
+  return (
+    <div className="flex items-start justify-between gap-4 rounded-lg border bg-card px-3 py-2.5">
+      <Label htmlFor={id} className="block font-normal leading-snug">
+        {label}
+        {hint && <span className="mt-0.5 block text-xs text-muted-foreground">{hint}</span>}
+      </Label>
+      <Switch id={id} checked={checked} onCheckedChange={(v) => update({ [k]: v } as Partial<Settings>)} />
+    </div>
+  );
+}
+
+function GeneralSection() {
+  const root = useApp((s) => s.root);
+  const set = useApp((s) => s.set);
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("notey.theme") as Theme) ?? "system");
+  return (
+    <div className="space-y-6">
+      <Section title="Appearance">
+        <div className="flex items-center justify-between rounded-lg border bg-card px-3 py-2">
+          <Label>Theme</Label>
+          <Select
+            value={theme}
+            onValueChange={(v) => {
+              const t = v as Theme;
+              setTheme(t);
+              localStorage.setItem("notey.theme", t);
+              applyTheme(t);
+            }}
+          >
+            <SelectTrigger className="w-32">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="system">System</SelectItem>
+              <SelectItem value="light">Light</SelectItem>
+              <SelectItem value="dark">Dark</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </Section>
+      <Section title="Vault" description="The folder this window edits.">
+        <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={root ?? ""}>
+            {root}
+          </span>
+          <Button size="sm" variant="outline" onClick={() => (set({ settingsOpen: false }), useApp.getState().closeVault())}>
+            Close vault
+          </Button>
+        </div>
+      </Section>
+    </div>
+  );
+}
+
+function RemoteRow({ name, url, onChanged }: { name: string; url: string; onChanged(): void }) {
+  const root = useApp((s) => s.root)!;
+  const [draft, setDraft] = useState(url);
+  useEffect(() => setDraft(url), [url]);
+  const run = (fn: () => Promise<unknown>, msg: string) => async () => {
+    try {
+      await fn();
+      toast.success(msg);
+      onChanged();
+    } catch (e) {
+      toast.error(String(e instanceof Error ? e.message : e));
+    }
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-16 shrink-0 truncate font-mono text-xs font-medium">{name}</span>
+      <Input
+        className="h-8 flex-1 font-mono text-xs md:text-xs"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && draft.trim() !== url && void run(() => gitApi.setRemoteUrl(root, name, draft.trim()), `Updated ${name}`)()}
+      />
+      <Button size="sm" variant="outline" disabled={!draft.trim() || draft.trim() === url} onClick={run(() => gitApi.setRemoteUrl(root, name, draft.trim()), `Updated ${name}`)}>
+        Save
+      </Button>
+      <Button size="icon-sm" variant="ghost" aria-label={`Remove remote ${name}`} title="Remove" onClick={run(() => gitApi.removeRemote(root, name), `Removed ${name}`)}>
+        <Trash2 />
+      </Button>
+    </div>
+  );
+}
+
+function GitSection() {
+  const root = useApp((s) => s.root);
+  const isRepo = useApp((s) => s.isRepo);
+  const branch = useApp((s) => s.status?.branch);
+  const [remotes, setRemotes] = useState<{ name: string; url: string }[] | null>(null);
+  const [name, setName] = useState("origin");
+  const [url, setUrl] = useState("");
+  const load = () => root && isRepo && void gitApi.remoteList(root).then(setRemotes);
+  useEffect(() => {
+    load();
+  }, [root, isRepo]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (remotes) setName(remotes.some((r) => r.name === "origin") ? "" : "origin");
+  }, [remotes]);
+
+  if (!root) return null;
+  if (!isRepo)
+    return (
+      <Section title="Repository" description="This vault is not a git repository yet.">
+        <Button
+          size="sm"
+          onClick={async () => {
+            try {
+              await gitApi.init(root);
+              await useApp.getState().refreshGit();
+              toast.success("Initialized git repository");
+            } catch (e) {
+              toast.error(String(e));
+            }
+          }}
+        >
+          <GitBranch /> Initialize git repository
+        </Button>
+      </Section>
+    );
+
+  const add = async () => {
+    try {
+      await gitApi.addRemote(root, name.trim(), url.trim());
+      toast.success(`Added remote ${name.trim()}`);
+      setUrl("");
+      load();
+      void useApp.getState().refreshGit();
+    } catch (e) {
+      toast.error(String(e instanceof Error ? e.message : e));
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <Section
+        title="Remotes"
+        description="Where fetch, pull and push go. Uses your git credentials (SSH agent, credential helper)."
+      >
+        <div className="space-y-2 rounded-lg border bg-card p-3">
+          {remotes === null ? (
+            <p className="text-xs text-muted-foreground">Loading…</p>
+          ) : remotes.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No remote yet. Add one to push your notes, e.g. a GitHub or GitLab repository.</p>
+          ) : (
+            remotes.map((r) => <RemoteRow key={r.name} {...r} onChanged={load} />)
+          )}
+        </div>
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void add();
+          }}
+        >
+          <Input className="h-8 w-24 font-mono text-xs md:text-xs" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} aria-label="Remote name" />
+          <Input
+            className="h-8 flex-1 font-mono text-xs md:text-xs"
+            placeholder="git@github.com:you/notes.git"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            aria-label="Remote URL"
+          />
+          <Button size="sm" type="submit" disabled={!name.trim() || !url.trim()}>
+            <Plus /> Add
+          </Button>
+        </form>
+      </Section>
+      <GitignoreEditor />
+      {branch && (
+        <Section title="Current branch">
+          <div className="rounded-lg border bg-card px-3 py-2 font-mono text-xs md:text-xs">
+            {branch.branch ?? "detached"}
+            {branch.upstream ? <span className="text-muted-foreground"> → {branch.upstream}</span> : <span className="text-muted-foreground"> (no upstream; the first push sets it)</span>}
+          </div>
+        </Section>
+      )}
+    </div>
+  );
+}
+
+/** Top-level folders and whether they belong to the bundle. */
+function ExcludedFolders() {
+  const tree = useApp((s) => s.tree);
+  const excluded = useApp((s) => s.excluded);
+  const folders = [...new Set([...tree.filter((n) => n.is_dir).map((n) => n.name), ...excluded])].sort((a, b) => a.localeCompare(b));
+  const toggle = (f: string, inBundle: boolean) =>
+    void useApp
+      .getState()
+      .setExcluded(f, !inBundle)
+      .catch((e) => toast.error(String(e)));
+  return (
+    <div className="space-y-2 pt-3">
+      <div>
+        <h3 className="text-sm font-semibold">Folders in the bundle</h3>
+        <p className="text-xs text-muted-foreground">
+          Top-level folders that are switched off stay outside the bundle: no index.md, no log entries, not validated. Good for drafts, inboxes or
+          personal notes. Stored in <code className="font-mono">.notey.json</code>, so it travels with the repository.
+        </p>
+      </div>
+      <div className="divide-y rounded-lg border bg-card">
+        {folders.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No top-level folders.</p>}
+        {folders.map((f) => {
+          const inBundle = !excluded.includes(f);
+          return (
+            <div key={f} className="flex items-center gap-2 px-3 py-1.5">
+              <FolderTree className={cn("size-4", inBundle ? "text-muted-foreground" : "opacity-40")} />
+              <span className={cn("flex-1 truncate font-mono text-xs", !inBundle && "text-muted-foreground")}>/{f}</span>
+              <span className="text-[11px] text-muted-foreground">{inBundle ? "in bundle" : "outside"}</span>
+              <Switch aria-label={`/${f} in bundle`} checked={inBundle} onCheckedChange={(v) => toggle(f, v)} />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const GITIGNORE_HELP: [string, string][] = [
+  ["drafts/", "a folder (anywhere)"],
+  ["/drafts/", "only the top-level folder"],
+  ["*.pdf", "files by extension"],
+  ["notes/**/tmp", "any depth below notes/"],
+  ["!keep.pdf", "re-include an earlier match"],
+  ["# comment", "ignored line"],
+];
+
+/** Editor for the vault's root .gitignore. Ignored paths are also kept out of the OKF bundle. */
+function GitignoreEditor() {
+  const root = useApp((s) => s.root)!;
+  const [text, setText] = useState<string | null>(null);
+  const [saved, setSaved] = useState("");
+  useEffect(() => {
+    void fs.readOrNull(root, ".gitignore").then((t) => {
+      setText(t ?? "");
+      setSaved(t ?? "");
+    });
+  }, [root]);
+  const save = async () => {
+    try {
+      const next = text!.endsWith("\n") || !text ? text! : `${text}\n`;
+      await fs.write(root, ".gitignore", next);
+      setSaved(next);
+      setText(next);
+      await useApp.getState().refreshGit();
+      toast.success("Saved .gitignore");
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+  return (
+    <Section
+      title=".gitignore"
+      description="Files git should not track. Ignored files are also outside the OKF bundle: no index.md entries, log entries or validation. Right-click a file or folder in the tree to add it here."
+    >
+      <div className="grid gap-3 sm:grid-cols-[1fr_200px]">
+        <Textarea
+          className="min-h-40 font-mono text-xs md:text-xs"
+          spellCheck={false}
+          placeholder={"# one pattern per line\n*.pdf\ndrafts/"}
+          value={text ?? ""}
+          disabled={text === null}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+              e.preventDefault();
+              void save();
+            }
+          }}
+        />
+        <div className="space-y-1 rounded-lg border bg-card p-2.5 text-[11px]">
+          <div className="font-medium text-muted-foreground">Syntax</div>
+          {GITIGNORE_HELP.map(([p, d]) => (
+            <div key={p}>
+              <code className="font-mono text-foreground">{p}</code>
+              <div className="text-muted-foreground">{d}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={text === null || text === saved} onClick={() => void save()}>
+          Save .gitignore
+        </Button>
+        {text !== saved && <span className="text-xs text-muted-foreground">Unsaved changes (⌘S)</span>}
+      </div>
+    </Section>
+  );
+}
+
+function ShortcutsSection() {
+  return (
+    <div className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-xs">
+      {COMMANDS.filter((c) => c.keys).map((c) => (
+        <div key={c.id} className="contents">
+          <span className="text-muted-foreground">{c.label}</span>
+          <kbd className="font-sans">{c.keys}</kbd>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function SettingsDialog() {
+  const open = useApp((s) => s.settingsOpen);
+  const tab = useApp((s) => s.settingsTab);
+  const set = useApp((s) => s.set);
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => set({ settingsOpen: o })}>
+      <DialogContent className="flex h-[min(600px,85vh)] gap-0 overflow-hidden p-0 sm:max-w-3xl">
+        <nav className="flex w-48 shrink-0 flex-col gap-0.5 border-r bg-sidebar p-2" aria-label="Settings sections">
+          <DialogHeader className="px-2 pt-1 pb-3">
+            <DialogTitle>Settings</DialogTitle>
+          </DialogHeader>
+          {SECTIONS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              className={cn(
+                "flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-4",
+                tab === id && "bg-sidebar-accent font-medium text-foreground",
+              )}
+              onClick={() => set({ settingsTab: id })}
+            >
+              <Icon />
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="min-w-0 flex-1 overflow-auto p-6">
+          {tab === "general" && <GeneralSection />}
+          {tab === "editor" && (
+            <Section title="Editor">
+              <Toggle k="livePreview" label="Live preview" hint="Render Markdown while typing; the cursor line shows the raw syntax (⌘⇧M)." />
+              <Toggle k="autoSave" label="Auto-save" hint="Save notes shortly after you stop typing." />
+            </Section>
+          )}
+          {tab === "files" && (
+            <Section title="Files">
+              <Toggle
+                k="showBundleFiles"
+                label="Show index.md and log.md in the file tree"
+                hint="They are shown dimmed. Hidden, a folder's index stays reachable from its context menu."
+              />
+              <Toggle k="updateLinks" label="Update links on rename" hint="Renaming or moving a note or folder rewrites the links that point to it." />
+            </Section>
+          )}
+          {tab === "bundle" && (
+            <Section title="OKF bundle automation" description="Maintenance that runs when notes are created, renamed, deleted or saved.">
+              <Toggle k="autoLog" label="Keep log.md up to date" hint="Creation, rename, deletion and one update per note per day." />
+              <Toggle k="autoIndex" label="Keep index.md files up to date" hint="Folders that have an index.md are refreshed when notes change." />
+              <ExcludedFolders />
+            </Section>
+          )}
+          {tab === "git" && <GitSection />}
+          {tab === "shortcuts" && (
+            <Section title="Keyboard shortcuts">
+              <ShortcutsSection />
+            </Section>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

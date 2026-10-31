@@ -1,0 +1,425 @@
+import { useEffect, useRef } from "react";
+import type { PanelImperativeHandle } from "react-resizable-panels";
+import { TerminalPanel, toggleTerminal } from "@/components/editor/TerminalPanel";
+import {
+  Columns2,
+  Eye,
+  EyeOff,
+  FilePlus,
+  FolderGit2,
+  FolderOpen,
+  FolderPlus,
+  History,
+  PanelRight,
+  Pencil,
+  Settings,
+  SlidersHorizontal,
+  BookMarked,
+  Files,
+  GitBranch,
+  ListTree,
+  Search,
+  SquareTerminal,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { Button } from "@/components/ui/button";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
+import { useApp, lastVault, type LeftTab, type NoteMode } from "@/lib/store";
+import { Kbd } from "@/components/Kbd";
+import { EditorGroups } from "@/components/editor/EditorGroups";
+import { devVault, fs, isTauri, onVaultChange, pickFolder } from "@/lib/backend";
+import { FileTree, newFolderFlow, newNoteFlow, toggleBundleFiles } from "@/components/sidebar/FileTree";
+import { GitPanel } from "@/components/sidebar/GitPanel";
+import { SearchPanel } from "@/components/sidebar/SearchPanel";
+import { OutlinePanel } from "@/components/properties/OutlinePanel";
+import { PropertiesPanel } from "@/components/properties/PropertiesPanel";
+import { OkfPanel } from "@/components/properties/OkfPanel";
+import { CommandPalette, useGlobalShortcuts } from "@/components/CommandPalette";
+import { PromptDialog } from "@/components/PromptDialog";
+import { SettingsDialog, applyTheme } from "@/components/SettingsDialog";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+
+function Welcome() {
+  const recent = useApp((s) => s.recent);
+  const openVault = useApp((s) => s.openVault);
+  const open = async (p: string | null) => {
+    if (!p) return;
+    try {
+      await openVault(p);
+    } catch (e) {
+      toast.error(String(e));
+    }
+  };
+  return (
+    <div className="flex h-full items-center justify-center">
+      <div className="w-[420px] space-y-6">
+        <div>
+          <div className="flex items-center gap-2 text-2xl font-semibold">
+            <FolderGit2 className="size-7" /> Notey
+          </div>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Markdown notes on plain folders, with git history, diffs and conflict resolution built in, and OKF knowledge bundles as a
+            first-class format.
+          </p>
+        </div>
+        <Button className="w-full" onClick={() => void pickFolder().then(open)}>
+          <FolderOpen /> Open folder as vault
+        </Button>
+        {recent.length > 0 && (
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-muted-foreground uppercase">Recent</div>
+            {recent.map((r) => (
+              <button key={r} className="block w-full truncate rounded-md px-2 py-1 text-left font-mono text-xs hover:bg-muted" onClick={() => void open(r)}>
+                {r}
+              </button>
+            ))}
+          </div>
+        )}
+        {!isTauri && !devVault && <p className="text-xs text-muted-foreground">Browser demo mode: an in-memory sample vault is used and git is unavailable.</p>}
+      </div>
+    </div>
+  );
+}
+
+function ViewSwitch() {
+  const view = useApp((s) => s.view);
+  const setView = useApp((s) => s.setView);
+  const openPath = useApp((s) => s.openPath);
+  const btn = (v: NoteMode, Icon: typeof Eye, label: string) => (
+    <Button
+      key={v}
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      title={label}
+      className={cn(view === v && "bg-muted text-foreground")}
+      disabled={!openPath && v !== "history"}
+      onClick={() => (openPath ? setView(v) : useApp.getState().openRepoHistory())}
+    >
+      <Icon />
+    </Button>
+  );
+  return (
+    <div className="flex items-center">
+      {btn("edit", Pencil, "Edit")}
+      {btn("split", Columns2, "Split")}
+      {btn("preview", Eye, "Preview")}
+      {btn("history", History, "History")}
+    </div>
+  );
+}
+
+/** The editor card, with the terminal card below it when open (⌃`). */
+function MainArea() {
+  const terminalOpen = useApp((s) => s.terminalOpen);
+  const panel = useRef<PanelImperativeHandle | null>(null);
+  useEffect(() => {
+    const p = panel.current;
+    if (!p) return;
+    if (terminalOpen && p.isCollapsed()) {
+      p.expand();
+      // The first time there is no previous size: give the terminal a third of the height.
+      if (p.getSize().inPixels < 160) p.resize("35%");
+    }
+    if (!terminalOpen && !p.isCollapsed()) p.collapse();
+  }, [terminalOpen]);
+  const card = "h-full min-h-0 overflow-hidden rounded-xl border bg-background shadow-sm";
+  return (
+    <ResizablePanelGroup orientation="vertical">
+      <ResizablePanel id="editor" minSize="20%">
+        <div className={card}>
+          <EditorGroups />
+        </div>
+      </ResizablePanel>
+      <ResizableHandle className={cn(GAP_HANDLE_V, !terminalOpen && "hidden")} />
+      {/* Always mounted (collapsed when hidden) so running shells keep their screen. */}
+      <ResizablePanel
+        id="terminal"
+        panelRef={panel}
+        collapsible
+        collapsedSize="0px"
+        defaultSize="0px"
+        minSize="80px"
+        onResize={() => {
+          const collapsed = panel.current?.isCollapsed();
+          if (collapsed !== undefined && collapsed === useApp.getState().terminalOpen) useApp.getState().set({ terminalOpen: !collapsed });
+        }}
+      >
+        <div className={cn(card, !terminalOpen && "invisible border-0 shadow-none")}>
+          <TerminalPanel />
+        </div>
+      </ResizablePanel>
+    </ResizablePanelGroup>
+  );
+}
+
+const GAP_HANDLE_V =
+  "bg-transparent aria-[orientation=horizontal]:h-2 aria-[orientation=horizontal]:after:h-0.5 after:rounded-full after:transition-colors hover:after:bg-border data-[separator=active]:after:bg-primary/50";
+
+const LEFT_TITLES: Record<LeftTab, string> = { files: "Explorer", search: "Search", git: "Source control" };
+
+/** Side panels sit on the app frame: "muted" hovers and selections use the frame's accent there. */
+const FRAME = "[--color-muted:var(--color-sidebar-accent)]";
+
+/** Invisible gap between the side panels and the editor card; shows a grip line on hover. */
+const GAP_HANDLE =
+  "w-2 bg-transparent after:w-0.5 after:rounded-full after:transition-colors hover:after:bg-border data-[separator=active]:after:bg-primary/50";
+
+/** VS Code-style activity bar: picks the left panel; clicking the active one hides the panel. */
+function ActivityBar() {
+  const leftTab = useApp((s) => s.leftTab);
+  const leftOpen = useApp((s) => s.leftOpen);
+  const changes = useApp((s) => s.status?.files.length ?? 0);
+  const set = useApp((s) => s.set);
+  const item = (tab: LeftTab, Icon: typeof Files, label: string, badge?: number) => {
+    const active = leftOpen && leftTab === tab;
+    return (
+      <button
+        key={tab}
+        aria-label={label}
+        title={label}
+        aria-pressed={active}
+        className={cn(
+          "relative flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-[18px]",
+          active && "bg-sidebar-accent text-foreground",
+        )}
+        onClick={() => set(active ? { leftOpen: false } : { leftTab: tab, leftOpen: true })}
+      >
+        {active && <span className="absolute top-2 bottom-2 -left-1.5 w-0.5 rounded-full bg-primary" />}
+        <Icon />
+        {!!badge && (
+          <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-[9px] leading-4 font-semibold text-primary-foreground">
+            {badge > 99 ? "99+" : badge}
+          </span>
+        )}
+      </button>
+    );
+  };
+  return (
+    <nav className="flex w-12 shrink-0 flex-col items-center gap-1 pb-2" aria-label="Main">
+      {item("files", Files, "Explorer (⌘⇧E)")}
+      {item("search", Search, "Search (⌘⇧F)")}
+      {item("git", GitBranch, "Source control (⌘⇧G)", changes)}
+      <button
+        aria-label="Settings"
+        title="Settings (⌘,)"
+        className="mt-auto flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-[18px]"
+        onClick={() => set({ settingsOpen: true })}
+      >
+        <Settings />
+      </button>
+    </nav>
+  );
+}
+
+function StatusBar() {
+  const status = useApp((s) => s.status);
+  const isRepo = useApp((s) => s.isRepo);
+  const merging = useApp((s) => s.merging);
+  const content = useApp((s) => s.content);
+  const saved = useApp((s) => s.saved);
+  const openPath = useApp((s) => s.openPath);
+  const words = openPath ? (content.replace(/^---[\s\S]*?---/, "").match(/\S+/g)?.length ?? 0) : 0;
+  const minutes = Math.max(1, Math.round(words / 200));
+  const changed = status?.files.length ?? 0;
+  return (
+    <div className="flex h-7 shrink-0 items-center gap-3 px-3 text-[11px] text-muted-foreground">
+      <button className="flex items-center gap-1 hover:text-foreground" onClick={() => useApp.getState().set({ leftTab: "git", leftOpen: true })}>
+        <GitBranch className="size-3" />
+        {isRepo ? (status?.branch.branch ?? "detached") : "no git"}
+        {isRepo && changed > 0 && <span>· {changed} changed</span>}
+        {status && status.branch.ahead > 0 && <span>↑{status.branch.ahead}</span>}
+        {status && status.branch.behind > 0 && <span>↓{status.branch.behind}</span>}
+      </button>
+      {merging && <span className="font-medium text-amber-600">MERGING</span>}
+      <span className="ml-auto">{openPath && (content === saved ? "saved" : "unsaved")}</span>
+      {openPath && (
+        <span title={`${content.length} characters`}>
+          {words} words · {minutes} min read
+        </span>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  const root = useApp((s) => s.root);
+  const openPath = useApp((s) => s.openPath);
+  const leftTab = useApp((s) => s.leftTab);
+  const leftOpen = useApp((s) => s.leftOpen);
+  const showBundle = useApp((s) => s.settings.showBundleFiles);
+  const terminalOpen = useApp((s) => s.terminalOpen);
+  const rightTab = useApp((s) => s.rightTab);
+  const rightOpen = useApp((s) => s.rightOpen);
+  const set = useApp((s) => s.set);
+  useGlobalShortcuts();
+
+  useEffect(() => {
+    applyTheme();
+    const last = isTauri ? lastVault() : (devVault ?? "/demo-vault");
+    if (last) void useApp.getState().openVault(last).catch(() => useApp.getState().closeVault());
+  }, []);
+
+  // Pick up external edits (git pull in a terminal, other editors) when the window regains focus.
+  // The desktop app also gets them instantly from the file watcher below.
+  useEffect(() => {
+    const onFocus = async () => {
+      const s = useApp.getState();
+      if (!s.root) return;
+      await s.refreshTree().catch(() => undefined);
+      await s.refreshGit().catch(() => undefined);
+      await s.reloadOpenFile().catch(() => undefined);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
+  useEffect(() => {
+    if (!root) return;
+    void fs.watch(root).catch((e) => console.warn("file watcher unavailable:", e));
+    const un = onVaultChange((c) => void useApp.getState().filesChanged(c.paths, c.git).catch(() => undefined));
+    return () => {
+      void un.then((f) => f());
+      void fs.unwatch();
+    };
+  }, [root]);
+
+  return (
+    <TooltipProvider>
+      <div className="flex h-screen flex-col bg-sidebar text-foreground">
+        {!root ? (
+          <Welcome />
+        ) : (
+          <>
+            <div className="flex h-10 shrink-0 items-center gap-2 px-2">
+              <div className="flex w-56 items-center gap-1.5 truncate pl-1 text-sm font-medium">
+                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
+                  <FolderGit2 className="size-3.5" />
+                </span>
+                <span className="truncate">{root.split("/").pop()}</span>
+              </div>
+              <button
+                className="mx-auto flex h-7 w-full max-w-md min-w-0 items-center gap-2 rounded-md border bg-background/60 px-2.5 text-xs text-muted-foreground shadow-xs transition-colors hover:bg-background hover:text-foreground"
+                onClick={() => set({ paletteOpen: true })}
+                title="Search notes and commands (⌘K)"
+              >
+                <Search className="size-3.5 shrink-0" />
+                <span className="truncate">{openPath ?? "Search notes and commands"}</span>
+                <Kbd keys={["⌘", "K"]} className="ml-auto" />
+              </button>
+              <ViewSwitch />
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Toggle terminal"
+                title="Terminal (⌃`)"
+                className={cn(terminalOpen && "bg-muted")}
+                onClick={toggleTerminal}
+              >
+                <SquareTerminal />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Toggle right panel"
+                title="Toggle right panel"
+                className={cn(rightOpen && "bg-muted")}
+                onClick={() => set({ rightOpen: !rightOpen })}
+              >
+                <PanelRight />
+              </Button>
+            </div>
+            <div className="flex min-h-0 flex-1">
+              <ActivityBar />
+              <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1 pr-2">
+                {leftOpen && (
+                  <>
+                    <ResizablePanel id="left" defaultSize="20%" minSize="180px" maxSize="40%">
+                      <div className={cn("flex h-full flex-col", FRAME)}>
+                        <div className="flex h-9 shrink-0 items-center gap-1 pr-1 pl-2">
+                          <span className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">{LEFT_TITLES[leftTab]}</span>
+                          {leftTab === "files" && (
+                            <div className="ml-auto flex">
+                              <Button variant="ghost" size="icon-xs" aria-label="New note" title="New note (⌘N)" onClick={() => void newNoteFlow("")}>
+                                <FilePlus />
+                              </Button>
+                              <Button variant="ghost" size="icon-xs" aria-label="New folder" title="New folder" onClick={() => void newFolderFlow("")}>
+                                <FolderPlus />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={showBundle ? "Hide index.md and log.md" : "Show index.md and log.md"}
+                                title={showBundle ? "Hide index.md and log.md" : "Show index.md and log.md"}
+                                onClick={toggleBundleFiles}
+                              >
+                                {showBundle ? <Eye /> : <EyeOff />}
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-auto">
+                          <ErrorBoundary key={leftTab} label={leftTab === "files" ? "the file tree" : leftTab === "search" ? "search" : "the git panel"}>
+                            {leftTab === "files" ? <FileTree /> : leftTab === "search" ? <SearchPanel /> : <GitPanel />}
+                          </ErrorBoundary>
+                        </div>
+                      </div>
+                    </ResizablePanel>
+                    <ResizableHandle className={GAP_HANDLE} />
+                  </>
+                )}
+                <ResizablePanel id="main" minSize="30%">
+                  <MainArea />
+                </ResizablePanel>
+                {rightOpen && (
+                  <>
+                    <ResizableHandle className={GAP_HANDLE} />
+                    <ResizablePanel id="right" defaultSize="26%" minSize="240px" maxSize="50%">
+                      <div className={cn("flex h-full flex-col", FRAME)}>
+                        <div className="flex h-9 shrink-0 items-center">
+                          <Tabs value={rightTab} onValueChange={(v) => set({ rightTab: v as typeof rightTab })}>
+                            <TabsList className="h-7 max-w-full overflow-x-auto [scrollbar-width:none]">
+                              <TabsTrigger value="properties" className="text-xs">
+                                <SlidersHorizontal className="size-3.5" /> Properties
+                              </TabsTrigger>
+                              <TabsTrigger value="outline" className="text-xs" title="Outline and backlinks">
+                                <ListTree className="size-3.5" /> Outline
+                              </TabsTrigger>
+                              <TabsTrigger value="okf" className="text-xs">
+                                <BookMarked className="size-3.5" /> Bundle
+                              </TabsTrigger>
+                            </TabsList>
+                          </Tabs>
+                        </div>
+                        <div className="min-h-0 flex-1 overflow-auto">
+                          <ErrorBoundary key={rightTab} label="this panel">
+                            {rightTab === "properties" ? (
+                              <PropertiesPanel />
+                            ) : rightTab === "outline" ? (
+                              <OutlinePanel />
+                            ) : rightTab === "okf" ? (
+                              <OkfPanel />
+                            ) : null}
+                          </ErrorBoundary>
+                        </div>
+                      </div>
+                    </ResizablePanel>
+                  </>
+                )}
+              </ResizablePanelGroup>
+            </div>
+            <StatusBar />
+          </>
+        )}
+      </div>
+      <CommandPalette />
+      <PromptDialog />
+      <SettingsDialog />
+      <Toaster position="bottom-right" />
+    </TooltipProvider>
+  );
+}
