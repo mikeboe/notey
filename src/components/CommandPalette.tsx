@@ -18,7 +18,8 @@ import { insertLink, insertTable, toggleWrap } from "@/components/editor/editing
 import { openTerminal, toggleTerminal } from "@/components/editor/TerminalPanel";
 import { newFolderFlow, newNoteFlow, renameFlow, deleteFlow } from "@/components/sidebar/FileTree";
 import { addLogFlow } from "@/components/properties/OkfPanel";
-import { pickFolder } from "@/lib/backend";
+import { isTauri, openWindow } from "@/lib/backend";
+import { openVaultSwitcher } from "@/components/VaultSwitcher";
 import { searchVault } from "@/lib/links";
 import { vaultFiles } from "@/lib/vault";
 
@@ -29,6 +30,10 @@ interface Command {
   keys?: string;
   run(): unknown;
   when?(): boolean;
+  /** Also works on the welcome screen (no vault open). */
+  always?: boolean;
+  /** The key goes to the native app menu on macOS, which runs the command itself. */
+  menu?: boolean;
 }
 
 const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
@@ -94,7 +99,7 @@ export const COMMANDS: Command[] = [
   },
   { id: "outline", label: "Show outline and backlinks", keys: "mod+shift+o", run: () => useApp.getState().set({ rightOpen: true, rightTab: "outline" }) },
   ...editorCommands(),
-  { id: "new-folder", label: "New folder in current folder", keys: "mod+shift+n", run: () => newFolderFlow(currentDir()) },
+  { id: "new-folder", label: "New folder in current folder", run: () => newFolderFlow(currentDir()) },
   { id: "save", label: "Save", keys: "mod+s", run: () => useApp.getState().save() },
   {
     id: "toggle-preview",
@@ -140,15 +145,8 @@ export const COMMANDS: Command[] = [
   { id: "rename", label: "Rename current note", keys: "f2", run: () => renameFlow(useApp.getState().openPath!), when: () => !!useApp.getState().openPath },
   { id: "delete", label: "Delete current note", run: () => deleteFlow(useApp.getState().openPath!), when: () => !!useApp.getState().openPath },
   { id: "settings", label: "Settings", keys: "mod+,", run: () => useApp.getState().set({ settingsOpen: true }) },
-  {
-    id: "open-vault",
-    label: "Open another vault…",
-    keys: "mod+o",
-    run: async () => {
-      const p = await pickFolder();
-      if (p) await useApp.getState().openVault(p);
-    },
-  },
+  { id: "open-vault", label: "Switch vault (this or a new window)…", keys: "mod+o", run: () => openVaultSwitcher() },
+  { id: "new-window", label: "New window", keys: "mod+shift+n", run: () => openWindow(), always: true, menu: true },
 ];
 
 /** Formatting commands for the palette; the same keys work directly in the editor. */
@@ -187,14 +185,17 @@ function matches(e: KeyboardEvent, keys: string) {
 export function useGlobalShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!useApp.getState().root) return;
+      const root = useApp.getState().root;
       for (const c of COMMANDS) {
+        if (!root && !c.always) continue;
+        if (c.menu && isTauri && isMac) continue;
         if (c.keys && c.id !== "save" && matches(e, c.keys) && (!c.when || c.when())) {
           e.preventDefault();
           void guard(c.run)();
           return;
         }
       }
+      if (!root) return;
       if (matches(e, "mod+s") || matches(e, "mod+p")) {
         e.preventDefault();
         if (e.key.toLowerCase() === "p") useApp.getState().set({ paletteOpen: true });

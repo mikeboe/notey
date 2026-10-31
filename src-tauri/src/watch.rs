@@ -1,16 +1,40 @@
 //! Vault file watcher. External changes (a `git pull` in a terminal, other editors,
 //! agents) are reported to the UI as `vault://changed` with vault-relative paths.
+//! Every window watches its own vault and only receives the changes of that vault.
 
 use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, Window};
 
+struct Watch {
+    root: PathBuf,
+    _debouncer: Debouncer<RecommendedWatcher>,
+}
+
+/// Watchers by window label.
 #[derive(Default)]
-pub struct WatchState(Mutex<Option<Debouncer<RecommendedWatcher>>>);
+pub struct WatchState(Mutex<HashMap<String, Watch>>);
+
+impl WatchState {
+    /// Label of a window that has `root` open.
+    pub fn window_with(&self, root: &Path) -> Option<String> {
+        let root = root.canonicalize().ok()?;
+        let watches = self.0.lock().ok()?;
+        watches.iter().find(|(_, w)| w.root == root).map(|(label, _)| label.clone())
+    }
+
+    /// Stops the watcher of a closed window.
+    pub fn drop_window(&self, label: &str) {
+        if let Ok(mut w) = self.0.lock() {
+            w.remove(label);
+        }
+    }
+}
 
 #[derive(Serialize, Clone)]
 struct Changed {
@@ -34,9 +58,11 @@ fn classify(rel: &str) -> Option<bool> {
     Some(false)
 }
 
-/// Starts watching `root` (replacing any previous watcher).
+/// Starts watching `root` for the calling window (replacing its previous watcher).
 #[tauri::command]
-pub fn watch_vault(app: AppHandle, state: State<'_, WatchState>, root: String) -> Result<(), String> {
+pub fn watch_vault(app: AppHandle, window: Window, state: State<'_, WatchState>, root: String) -> Result<(), String> {
+    let label = window.label().to_string();
+    let target = label.clone();
     let base = PathBuf::from(&root).canonicalize().map_err(|e| e.to_string())?;
     let prefix = base.clone();
     let mut debouncer = new_debouncer(Duration::from_millis(250), move |res: DebounceEventResult| {
@@ -52,7 +78,7 @@ pub fn watch_vault(app: AppHandle, state: State<'_, WatchState>, root: String) -
             }
         }
         if !changed.paths.is_empty() || changed.git {
-            let _ = app.emit("vault://changed", changed);
+            let _ = app.emit_to(target.as_str(), "vault://changed", changed);
         }
     })
     .map_err(|e| e.to_string())?;
@@ -60,13 +86,13 @@ pub fn watch_vault(app: AppHandle, state: State<'_, WatchState>, root: String) -
         .watcher()
         .watch(&base, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
-    *state.0.lock().map_err(|e| e.to_string())? = Some(debouncer);
+    state.0.lock().map_err(|e| e.to_string())?.insert(label, Watch { root: base, _debouncer: debouncer });
     Ok(())
 }
 
 #[tauri::command]
-pub fn unwatch_vault(state: State<'_, WatchState>) -> Result<(), String> {
-    *state.0.lock().map_err(|e| e.to_string())? = None;
+pub fn unwatch_vault(window: Window, state: State<'_, WatchState>) -> Result<(), String> {
+    state.drop_window(window.label());
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 //! Integrated terminal: the user's login shell in a pseudo terminal, started in a vault
-//! folder. Output is streamed to the UI as `term://data` events, exit as `term://exit`.
+//! folder. Output is streamed to the window that opened it as `term://data` events, exit as
+//! `term://exit`. Closing a window ends its shells.
 
 use crate::fsops::resolve;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
@@ -8,9 +9,11 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, Window};
 
 struct Session {
+    /// Label of the window that shows the terminal.
+    window: String,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
@@ -78,31 +81,48 @@ fn spawn(
         }
         on_exit();
     });
-    Ok(Session { master: pair.master, writer, child })
+    Ok(Session { window: String::new(), master: pair.master, writer, child })
 }
 
 /// Opens a terminal in the vault folder `dir` (relative, "" = vault root). Returns its id.
 #[tauri::command]
-pub fn term_open(app: AppHandle, state: State<'_, TermState>, root: String, dir: String, cols: u16, rows: u16) -> Result<u32, String> {
+pub fn term_open(app: AppHandle, window: Window, state: State<'_, TermState>, root: String, dir: String, cols: u16, rows: u16) -> Result<u32, String> {
     let cwd = resolve(&root, &dir)?;
     let cwd = if cwd.is_dir() { cwd } else { std::path::PathBuf::from(&root) };
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let out = app.clone();
+    let label = window.label().to_string();
+    let (out, target) = (app.clone(), label.clone());
     let sessions = state.sessions.clone();
-    let session = spawn(
+    let mut session = spawn(
         &cwd,
         cols.max(2),
         rows.max(2),
         move |data| {
-            let _ = out.emit("term://data", Data { id, data });
+            let _ = out.emit_to(target.as_str(), "term://data", Data { id, data });
         },
         move || {
             sessions.lock().map(|mut s| s.remove(&id)).ok();
-            let _ = app.emit("term://exit", id);
+            let _ = app.emit_to(label.as_str(), "term://exit", id);
         },
     )?;
+    session.window = window.label().to_string();
     state.sessions.lock().map_err(|e| e.to_string())?.insert(id, session);
     Ok(id)
+}
+
+impl TermState {
+    /// Ends the shells of a closed window.
+    pub fn close_window(&self, label: &str) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            sessions.retain(|_, s| {
+                if s.window != label {
+                    return true;
+                }
+                let _ = s.child.kill();
+                false
+            });
+        }
+    }
 }
 
 #[tauri::command]

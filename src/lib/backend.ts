@@ -4,11 +4,17 @@
  * be developed without the native shell.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { EventCallback, UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { TreeNode } from "./okf";
 import { LOG_FORMAT, parseLog, parseStatus, type Commit, type StatusResult } from "./gitparse";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** Events sent to this window only (each window has its own vault watcher and terminals). */
+function listen<T>(event: string, cb: EventCallback<T>): Promise<UnlistenFn> {
+  return getCurrentWebviewWindow().listen<T>(event, cb);
+}
 
 export interface GitOutput {
   code: number;
@@ -176,6 +182,17 @@ export const term = {
       ? listen<number>("term://exit", (e) => cb(e.payload))
       : Promise.resolve((termListeners.exit.add(cb), () => void termListeners.exit.delete(cb))),
 };
+
+/** Opens `vault` (or the welcome screen) in a new window; focuses the window that already shows it. */
+export async function openWindow(vault: string | null = null) {
+  if (isTauri) return invoke<void>("open_window", { vault });
+  window.open(`${location.pathname}?vault=${encodeURIComponent(vault ?? "")}`, "_blank");
+}
+
+/** Sets the native window title (desktop only). */
+export function setWindowTitle(title: string) {
+  if (isTauri) void getCurrentWebviewWindow().setTitle(title).catch(() => undefined);
+}
 
 export async function pickFolder(): Promise<string | null> {
   if (!isTauri) return devVault ?? "/demo-vault";

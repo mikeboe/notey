@@ -20,6 +20,7 @@ import {
   ListTree,
   Search,
   SquareTerminal,
+  ArrowLeftRight,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
@@ -28,10 +29,10 @@ import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { useApp, lastVault, type LeftTab, type NoteMode } from "@/lib/store";
+import { useApp, startupVault, type LeftTab, type NoteMode } from "@/lib/store";
 import { Kbd } from "@/components/Kbd";
 import { EditorGroups } from "@/components/editor/EditorGroups";
-import { devVault, fs, isTauri, onVaultChange, pickFolder } from "@/lib/backend";
+import { devVault, fs, isTauri, onVaultChange, pickFolder, setWindowTitle } from "@/lib/backend";
 import { FileTree, newFolderFlow, newNoteFlow, toggleBundleFiles } from "@/components/sidebar/FileTree";
 import { GitPanel } from "@/components/sidebar/GitPanel";
 import { SearchPanel } from "@/components/sidebar/SearchPanel";
@@ -42,6 +43,7 @@ import { CommandPalette, useGlobalShortcuts } from "@/components/CommandPalette"
 import { PromptDialog } from "@/components/PromptDialog";
 import { SettingsDialog, applyTheme } from "@/components/SettingsDialog";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { VaultSwitcher, openVaultSwitcher } from "@/components/VaultSwitcher";
 
 function Welcome() {
   const recent = useApp((s) => s.recent);
@@ -205,9 +207,17 @@ function ActivityBar() {
       {item("search", Search, "Search (⌘⇧F)")}
       {item("git", GitBranch, "Source control (⌘⇧G)", changes)}
       <button
+        aria-label="Switch vault"
+        title="Switch vault (⌘O)"
+        className="mt-auto flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-[18px]"
+        onClick={() => openVaultSwitcher()}
+      >
+        <ArrowLeftRight />
+      </button>
+      <button
         aria-label="Settings"
         title="Settings (⌘,)"
-        className="mt-auto flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-[18px]"
+        className="flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-[18px]"
         onClick={() => set({ settingsOpen: true })}
       >
         <Settings />
@@ -260,7 +270,7 @@ export default function App() {
 
   useEffect(() => {
     applyTheme();
-    const last = isTauri ? lastVault() : (devVault ?? "/demo-vault");
+    const last = isTauri ? startupVault() : (startupVault() ?? devVault ?? "/demo-vault");
     if (last) void useApp.getState().openVault(last).catch(() => useApp.getState().closeVault());
   }, []);
 
@@ -277,6 +287,9 @@ export default function App() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
+
+  // Name each window after its vault (Window menu, Mission Control, ⌘`).
+  useEffect(() => setWindowTitle(root ? `${root.split("/").pop()} — Notey` : "Notey"), [root]);
 
   useEffect(() => {
     if (!root) return;
@@ -419,6 +432,7 @@ export default function App() {
       <CommandPalette />
       <PromptDialog />
       <SettingsDialog />
+      <VaultSwitcher />
       <Toaster position="bottom-right" />
     </TooltipProvider>
   );

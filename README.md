@@ -43,8 +43,9 @@ NOTEY_VAULT=~/notes npm run dev        # real folder + real git via a dev-only V
 | **Settings** | ⌘, opens sections for General (theme, vault), Editor (live preview, auto-save), Files, OKF bundle (automatic log.md / index.md), Git (add, edit and remove **remotes**, edit `.gitignore`, or initialize a repository) and Shortcuts. |
 | **File tree** | `index.md` and `log.md` are shown dimmed; the eye button in the Explorer header (or *Settings → Files*) hides them, and a folder's index stays reachable via *Open index.md* in its context menu. Drag a file or folder onto another folder (or the empty area for the vault root) to move it; links are updated. *New note from template* (context menu or ⌘K) starts a note with sections for its OKF type, e.g. Decision, Meeting Note or Playbook. |
 | **Editing** | ⌘B bold, ⌘I italic, ⌘⇧X strikethrough, ⌘⇧C inline code, ⌘⇧K link. Pasting a URL over selected text makes it a link. In tables, Tab / ⇧Tab move between cells and realign the columns, and Tab in the last cell adds a row; *Insert table* is in ⌘K. The status bar shows words and reading time. |
+| **Windows** | Several vaults can be open side by side, one per window. **⌘⇧N** (*File → New Window*) opens a window that asks for a folder. The switch button above Settings in the activity bar (or **⌘O**) lists recent vaults plus *Open folder…* and asks whether to open the vault in this window or a new one; a vault that is already open in another window just brings that window to the front. Each window remembers its vault across reloads, watches only its own vault and keeps its own terminals. |
 | **File watcher** | The desktop app watches the vault, so changes from outside (`git pull` in a terminal, other editors, agents) show up immediately: tree, git status and unmodified open notes. Changes inside `.git` (commits, checkouts) refresh the git panel. |
-| **Commands** | ⌘K palette (quick open + every command). Shortcuts: ⌘N new note, ⌘E edit/preview, ⌘\\ split, ⌘⇧H history, ⌘⇧G git, ⌘⇧I rebuild index, ⌘⇧L log entry, ⌘⇧V validate, F2 rename, ⌘O open vault. |
+| **Commands** | ⌘K palette (quick open + every command). Shortcuts: ⌘N new note, ⌘E edit/preview, ⌘\\ split, ⌘⇧H history, ⌘⇧G git, ⌘⇧I rebuild index, ⌘⇧L log entry, ⌘⇧V validate, F2 rename, ⌘O switch vault, ⌘⇧N new window. |
 
 ## Architecture
 
@@ -62,7 +63,7 @@ src/                      React UI
 src-tauri/src/
   fsops.rs                vault-sandboxed file ops (no path escapes)
   git.rs                  `git` CLI wrapper with a subcommand allow-list (uses your credentials, hooks, config)
-  watch.rs                vault file watcher (`notify`), emits `vault://changed`
+  watch.rs                per-window vault file watcher (`notify`), emits `vault://changed` to that window
   term.rs                 integrated terminal (`portable-pty`), emits `term://data` / `term://exit`
 scripts/devBridge.ts      dev-only Node implementation of the same commands
 cli/vault.ts              Node vault ops for the CLI / MCP (reuses lib/okf.ts + lib/links.ts)

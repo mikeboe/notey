@@ -310,6 +310,7 @@ export const useApp = create<AppState>((set, get) => {
       const recent = [r, ...get().recent.filter((x) => x !== r)].slice(0, 8);
       saveJSON("notey.recent", { list: recent });
       saveJSON("notey.lastVault", { path: r });
+      saveWindowVault(r);
       // Read the saved tabs before anything commits (commit persists the layout).
       let layout = loadJSON<Layout | null>(layoutKey(r), null);
       invalidateVault();
@@ -335,6 +336,7 @@ export const useApp = create<AppState>((set, get) => {
     closeVault() {
       void get().saveAll();
       saveJSON("notey.lastVault", { path: null });
+      saveWindowVault(null);
       const layout = T.emptyLayout();
       set({ root: null, tree: [], status: null, isRepo: false, layout, docs: {}, ...mirror(layout, {}) });
     },
@@ -736,6 +738,37 @@ export const useApp = create<AppState>((set, get) => {
   };
 });
 
-export function lastVault(): string | null {
+declare global {
+  interface Window {
+    /** Set by the desktop app for windows opened with "New Window" or "Open in new window". */
+    __NOTEY_WINDOW__?: { vault: string | null };
+  }
+}
+
+const WINDOW_VAULT = "notey.windowVault";
+
+/** Remembers the vault of this window (sessionStorage is per window and survives reloads). */
+function saveWindowVault(path: string | null) {
+  try {
+    sessionStorage.setItem(WINDOW_VAULT, JSON.stringify({ path }));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/**
+ * The vault this window starts with: the one it showed before a reload, else the one it was
+ * opened for, else (first window) the vault of the last session.
+ */
+export function startupVault(): string | null {
+  try {
+    const own = sessionStorage.getItem(WINDOW_VAULT);
+    if (own !== null) return (JSON.parse(own) as { path: string | null }).path;
+  } catch {
+    /* storage unavailable */
+  }
+  const query = new URLSearchParams(location.search).get("vault");
+  if (window.__NOTEY_WINDOW__) return window.__NOTEY_WINDOW__.vault;
+  if (query !== null) return query || null;
   return loadJSON<{ path: string | null }>("notey.lastVault", { path: null }).path;
 }
