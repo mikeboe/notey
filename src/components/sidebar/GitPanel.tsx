@@ -246,7 +246,7 @@ export function GitPanel() {
       </div>
 
       {merging && (
-        <div className="m-2 space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+        <div className="m-2 space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs">
           <div className="flex items-center gap-1.5 font-medium">
             <AlertTriangle className="size-3.5" /> Merge in progress
           </div>
@@ -424,10 +424,10 @@ function Row({ f, onClick, children }: { f: FileStatus; onClick(): void; childre
       <span
         className={cn(
           "w-3 text-center text-[11px] font-semibold",
-          label === "M" && "text-amber-600",
-          (label === "A" || label === "U") && "text-emerald-600",
-          (label === "D" || label === "C") && "text-red-600",
-          label === "R" && "text-sky-600",
+          label === "M" && "text-git-modified",
+          (label === "A" || label === "U") && "text-git-added",
+          (label === "D" || label === "C") && "text-git-deleted",
+          label === "R" && "text-git-renamed",
         )}
       >
         {label}

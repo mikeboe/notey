@@ -19,20 +19,20 @@ let revealed = 0;
 
 /** Inline styling; heading sizes come from the live-preview line classes. */
 const mdHighlight = HighlightStyle.define([
-  { tag: [t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6], fontWeight: "700" },
-  { tag: t.strong, fontWeight: "700" },
-  { tag: t.emphasis, fontStyle: "italic" },
+  { tag: [t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6], fontWeight: "700", color: "var(--syntax-heading)" },
+  { tag: t.strong, fontWeight: "700", color: "var(--syntax-strong)" },
+  { tag: t.emphasis, fontStyle: "italic", color: "var(--syntax-emphasis)" },
   { tag: t.strikethrough, textDecoration: "line-through" },
-  { tag: t.link, color: "var(--color-primary)", textDecoration: "underline" },
-  { tag: t.url, color: "var(--color-muted-foreground)" },
-  { tag: t.monospace, fontFamily: "var(--font-mono, ui-monospace, monospace)", color: "oklch(0.55 0.15 30)" },
+  { tag: t.link, color: "var(--color-link)", textDecoration: "underline" },
+  { tag: t.url, color: "var(--syntax-url)" },
+  { tag: t.monospace, fontFamily: "var(--font-mono, ui-monospace, monospace)", color: "var(--syntax-code)" },
   { tag: [t.processingInstruction, t.meta], color: "var(--color-muted-foreground)" },
-  { tag: t.quote, color: "var(--color-muted-foreground)", fontStyle: "italic" },
-  { tag: t.keyword, color: "oklch(0.55 0.18 290)" },
-  { tag: t.string, color: "oklch(0.55 0.14 150)" },
-  { tag: t.comment, color: "var(--color-muted-foreground)" },
-  { tag: t.atom, color: "oklch(0.55 0.15 250)" },
-  { tag: [t.propertyName, t.definition(t.propertyName)], color: "oklch(0.5 0.12 250)" },
+  { tag: t.quote, color: "var(--syntax-quote)" },
+  { tag: t.keyword, color: "var(--syntax-keyword)" },
+  { tag: t.string, color: "var(--syntax-string)" },
+  { tag: t.comment, color: "var(--syntax-comment)" },
+  { tag: [t.atom, t.number, t.bool], color: "var(--syntax-number)" },
+  { tag: [t.propertyName, t.definition(t.propertyName)], color: "var(--syntax-property)" },
 ]);
 
 const theme = EditorView.theme({
@@ -41,9 +41,9 @@ const theme = EditorView.theme({
   ".cm-content": { maxWidth: "780px", margin: "0 auto", padding: "0 32px", caretColor: "var(--color-foreground)" },
   ".cm-line": { padding: "0" },
   "&.cm-focused": { outline: "none" },
-  ".cm-activeLine": { backgroundColor: "color-mix(in oklch, var(--color-muted) 50%, transparent)" },
+  ".cm-activeLine": { backgroundColor: "var(--line-highlight)" },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-    backgroundColor: "color-mix(in oklch, var(--color-primary) 18%, transparent) !important",
+    backgroundColor: "var(--selection) !important",
   },
   ".cm-cursor": { borderLeftColor: "var(--color-foreground)" },
   ".cm-tooltip.cm-tooltip-autocomplete": {

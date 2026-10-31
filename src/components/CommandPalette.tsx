@@ -121,6 +121,7 @@ export const COMMANDS: Command[] = [
     },
   },
   { id: "split", label: "Show editor and preview side by side", run: () => useApp.getState().setView("split") },
+  { id: "theme", label: "Color theme…", always: true, run: () => useApp.getState().set({ settingsOpen: true, settingsTab: "general" }) },
   { id: "history", label: "File history", keys: "mod+shift+h", run: () => useApp.getState().setView("history"), when: () => !!useApp.getState().openPath },
   { id: "repo-history", label: "Repository history", run: () => useApp.getState().openRepoHistory() },
   { id: "git", label: "Show git panel", keys: "mod+shift+g", run: () => useApp.getState().set({ leftTab: "git", leftOpen: true }) },
@@ -274,7 +275,7 @@ export function CommandPalette() {
                     {hit && (
                       <div className="truncate text-xs text-muted-foreground">
                         {hit.text.slice(Math.max(0, hit.from - 30), hit.from).trimStart()}
-                        <mark className="rounded-sm bg-amber-200/70 text-foreground dark:bg-amber-500/40">{hit.text.slice(hit.from, hit.to)}</mark>
+                        <mark className="rounded-sm bg-highlight text-foreground">{hit.text.slice(hit.from, hit.to)}</mark>
                         {hit.text.slice(hit.to, hit.to + 80)}
                       </div>
                     )}

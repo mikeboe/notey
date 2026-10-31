@@ -140,7 +140,7 @@ export function PropertiesPanel() {
   return (
     <div className="space-y-4 p-4 text-sm">
       {!s("type") && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">
+        <div className="rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs text-foreground">
           OKF requires a <code>type</code>. Pick one below.
         </div>
       )}
@@ -211,7 +211,7 @@ export function PropertiesPanel() {
         <Label className="text-xs text-muted-foreground">Verified</Label>
         {verified.map((v, i) => (
           <div key={i} className="flex items-center gap-1 text-xs">
-            <BadgeCheck className="size-3.5 shrink-0 text-emerald-600" />
+            <BadgeCheck className="size-3.5 shrink-0 text-success" />
             <span className="truncate">{v.by}</span>
             <span className="ml-auto shrink-0 text-muted-foreground">{v.at ? new Date(v.at).toLocaleDateString() : ""}</span>
             <Button

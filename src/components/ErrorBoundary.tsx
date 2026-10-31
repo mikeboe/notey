@@ -17,7 +17,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; label?: stri
     if (!this.state.error) return this.props.children;
     return (
       <div className="space-y-2 p-4 text-sm">
-        <div className="font-medium text-red-600">Something went wrong{this.props.label ? ` in ${this.props.label}` : ""}.</div>
+        <div className="font-medium text-destructive">Something went wrong{this.props.label ? ` in ${this.props.label}` : ""}.</div>
         <pre className="overflow-auto rounded bg-muted p-2 text-xs whitespace-pre-wrap">{this.state.error.message}</pre>
         <Button size="sm" variant="outline" onClick={() => this.setState({ error: null })}>
           Try again

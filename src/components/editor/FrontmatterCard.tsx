@@ -3,9 +3,9 @@ import type { FrontmatterData } from "@/lib/frontmatter";
 import { trustTier } from "@/components/properties/okfFields";
 
 const STATUS_COLORS: Record<string, string> = {
-  draft: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-  stable: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-  deprecated: "bg-red-500/15 text-red-700 dark:text-red-300",
+  draft: "bg-warning/15 text-warning",
+  stable: "bg-success/15 text-success",
+  deprecated: "bg-destructive/15 text-destructive",
 };
 
 /** Read-only rendering of OKF frontmatter at the top of the preview. */

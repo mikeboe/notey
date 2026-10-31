@@ -57,7 +57,7 @@ export function OkfPanel() {
               Validation · {issues.filter((i) => i.severity === "error").length} errors, {issues.filter((i) => i.severity === "warning").length} warnings
             </div>
             {issues.length === 0 && (
-              <div className="flex items-center gap-1.5 text-emerald-600">
+              <div className="flex items-center gap-1.5 text-success">
                 <CheckCircle2 className="size-4" /> Bundle is valid
               </div>
             )}
@@ -68,9 +68,9 @@ export function OkfPanel() {
                 onClick={() => void st().openFile(i.path).catch(() => toast.info(`${i.path} does not exist yet`))}
               >
                 {i.severity === "error" ? (
-                  <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-red-600" />
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-destructive" />
                 ) : (
-                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
                 )}
                 <span className="min-w-0">
                   <span className="block truncate font-medium">{i.path}</span>

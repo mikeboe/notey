@@ -114,7 +114,7 @@ export function HistoryView({ path }: { path: string | null }) {
               <span className="truncate">{c.author}</span>
               <span className="ml-auto shrink-0">{relTime(c.date)}</span>
             </div>
-            {c.refs && <div className="mt-0.5 truncate text-[10px] text-sky-600">{c.refs}</div>}
+            {c.refs && <div className="mt-0.5 truncate text-[10px] text-info">{c.refs}</div>}
           </button>
         ))}
         {!commits.length && <div className="p-3 text-xs text-muted-foreground">No commits yet.</div>}

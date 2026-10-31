@@ -41,7 +41,8 @@ import { PropertiesPanel } from "@/components/properties/PropertiesPanel";
 import { OkfPanel } from "@/components/properties/OkfPanel";
 import { CommandPalette, useGlobalShortcuts } from "@/components/CommandPalette";
 import { PromptDialog } from "@/components/PromptDialog";
-import { SettingsDialog, applyTheme } from "@/components/SettingsDialog";
+import { SettingsDialog } from "@/components/SettingsDialog";
+import { initTheme } from "@/lib/themes";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { VaultSwitcher, openVaultSwitcher } from "@/components/VaultSwitcher";
 
@@ -245,7 +246,7 @@ function StatusBar() {
         {status && status.branch.ahead > 0 && <span>↑{status.branch.ahead}</span>}
         {status && status.branch.behind > 0 && <span>↓{status.branch.behind}</span>}
       </button>
-      {merging && <span className="font-medium text-amber-600">MERGING</span>}
+      {merging && <span className="font-medium text-warning">MERGING</span>}
       <span className="ml-auto">{openPath && (content === saved ? "saved" : "unsaved")}</span>
       {openPath && (
         <span title={`${content.length} characters`}>
@@ -269,7 +270,7 @@ export default function App() {
   useGlobalShortcuts();
 
   useEffect(() => {
-    applyTheme();
+    initTheme();
     const last = isTauri ? startupVault() : (startupVault() ?? devVault ?? "/demo-vault");
     if (last) void useApp.getState().openVault(last).catch(() => useApp.getState().closeVault());
   }, []);

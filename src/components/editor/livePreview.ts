@@ -140,7 +140,7 @@ class TableWidget extends WidgetType {
   }
   toDOM() {
     const wrap = document.createElement("div");
-    wrap.className = "cm-lp-table";
+    wrap.className = "md-table";
     const table = wrap.appendChild(document.createElement("table"));
     const lines = this.source.split("\n");
     const align = lines.length > 1 ? parseAlign(lines[1]) : [];
@@ -328,7 +328,7 @@ const field = StateField.define<DecorationSet>({
 
 const clicks = EditorView.domEventHandlers({
   mousedown(e, view) {
-    const cell = (e.target as HTMLElement).closest<HTMLElement>(".cm-lp-table [data-pos]");
+    const cell = (e.target as HTMLElement).closest<HTMLElement>(".md-table [data-pos]");
     if (cell && !(e.target as HTMLElement).closest("[data-href]")) {
       e.preventDefault();
       view.dispatch({ selection: { anchor: Number(cell.dataset.pos) } });
@@ -351,60 +351,8 @@ const clicks = EditorView.domEventHandlers({
   },
 });
 
-const theme = EditorView.baseTheme({
-  ".cm-lp-h": { fontWeight: "700", lineHeight: "1.35" },
-  ".cm-lp-h1": { fontSize: "1.75em", paddingTop: "0.5em" },
-  ".cm-lp-h2": { fontSize: "1.45em", paddingTop: "0.4em" },
-  ".cm-lp-h3": { fontSize: "1.2em", paddingTop: "0.3em" },
-  ".cm-lp-h4, .cm-lp-h5, .cm-lp-h6": { fontSize: "1.05em" },
-  ".cm-lp-code": {
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-    fontSize: "0.9em",
-    backgroundColor: "color-mix(in oklch, var(--color-muted) 80%, transparent)",
-    borderRadius: "4px",
-    padding: "0.1em 0.25em",
-  },
-  ".cm-lp-strike": { textDecoration: "line-through" },
-  ".cm-lp-link": { color: "var(--color-primary)", textDecoration: "underline", cursor: "pointer" },
-  ".cm-lp-quote": {
-    borderLeft: "3px solid var(--color-border)",
-    paddingLeft: "12px !important",
-    color: "var(--color-muted-foreground)",
-  },
-  ".cm-lp-codeblock": {
-    fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-    fontSize: "0.9em",
-    backgroundColor: "color-mix(in oklch, var(--color-muted) 60%, transparent)",
-  },
-  ".cm-lp-bullet": { display: "inline-block", width: "1ch", color: "var(--color-muted-foreground)" },
-  ".cm-lp-task": { margin: "0 0.4em 0 0", verticalAlign: "middle", cursor: "pointer" },
-  ".cm-lp-hr": { display: "inline-block", width: "100%", borderTop: "1px solid var(--color-border)", verticalAlign: "middle" },
-  // width 0 + min-width 100%: a wide table scrolls inside the widget instead of widening the editor.
-  ".cm-lp-table": { padding: "4px 0", overflowX: "auto", width: "0", minWidth: "100%" },
-  // The editor's line wrapping (`overflow-wrap: anywhere`) would let columns shrink to one letter.
-  ".cm-lp-table table": {
-    borderCollapse: "collapse",
-    fontSize: "0.95em",
-    lineHeight: "1.5",
-    whiteSpace: "normal",
-    overflowWrap: "normal",
-    wordBreak: "normal",
-    hyphens: "auto",
-  },
-  ".cm-lp-table th, .cm-lp-table td": {
-    border: "1px solid var(--color-border)",
-    padding: "4px 10px",
-    textAlign: "left",
-    verticalAlign: "top",
-    cursor: "text",
-  },
-  ".cm-lp-table th": { fontWeight: "600", backgroundColor: "color-mix(in oklch, var(--color-muted) 60%, transparent)" },
-  ".cm-lp-table-src": { fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "0.9em" },
-  ".cm-lp-img": { display: "block", padding: "4px 0" },
-  ".cm-lp-img img": { maxWidth: "100%", maxHeight: "480px", borderRadius: "6px" },
-  ".cm-lp-img-missing": { color: "var(--color-muted-foreground)", fontStyle: "italic" },
-});
+// Styles: the "Markdown content" section of src/index.css, shared with the preview.
 
 export function livePreview(): Extension {
-  return [field, clicks, theme];
+  return [field, clicks];
 }

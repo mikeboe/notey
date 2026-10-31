@@ -77,18 +77,29 @@ function cssColor(name: string, fallback: string): string {
   if (!ctx) return fallback;
   ctx.fillStyle = v;
   ctx.fillRect(0, 0, 1, 1);
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-  return `rgb(${r}, ${g}, ${b})`;
+  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+  return a === 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(2)})`;
 }
 
+const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+
+/** xterm colours from the theme tokens; ANSI colours only when the theme defines them. */
 function xtermTheme() {
   const dark = document.documentElement.classList.contains("dark");
-  return {
+  const fg = cssColor("--foreground", dark ? "#e5e5e5" : "#1f1f1f");
+  const theme: Record<string, string> = {
     background: cssColor("--background", dark ? "#1e1e1e" : "#ffffff"),
-    foreground: cssColor("--foreground", dark ? "#e5e5e5" : "#1f1f1f"),
-    cursor: cssColor("--foreground", dark ? "#e5e5e5" : "#1f1f1f"),
-    selectionBackground: dark ? "rgba(120, 140, 255, 0.35)" : "rgba(60, 90, 220, 0.2)",
+    foreground: fg,
+    cursor: fg,
+    selectionBackground: cssColor("--selection", dark ? "rgba(120, 140, 255, 0.35)" : "rgba(60, 90, 220, 0.2)"),
   };
+  const style = document.documentElement.style;
+  for (const n of ANSI) {
+    if (style.getPropertyValue(`--ansi-${n}`)) theme[n] = cssColor(`--ansi-${n}`, "");
+    if (style.getPropertyValue(`--ansi-bright-${n}`)) theme[`bright${cap(n)}`] = cssColor(`--ansi-bright-${n}`, "");
+  }
+  return theme;
 }
 
 // Output arrives as global events; route them to the xterm of each session.
@@ -149,9 +160,9 @@ function TermView({ session, visible }: { session: Session; visible: boolean }) 
         toast.error(`Could not start the terminal: ${String(e)}`);
         removeSession(session.key);
       });
-    // Follow light / dark switches.
+    // Follow theme switches: they change the class (light / dark) and the inline token values.
     const themeObserver = new MutationObserver(() => (t.options.theme = xtermTheme()));
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
     const resize = new ResizeObserver(() => {
       safeFit(host.current, fit);
     });

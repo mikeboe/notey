@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { BookMarked, FolderTree, GitBranch, Keyboard, Pencil, Plus, Settings2, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { BookMarked, FolderTree, GitBranch, Keyboard, Palette, Pencil, Plus, Settings2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
@@ -7,18 +7,23 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useApp, type Settings, type SettingsTab } from "@/lib/store";
 import { fs, gitApi } from "@/lib/backend";
 import { Textarea } from "@/components/ui/textarea";
 import { COMMANDS } from "./CommandPalette";
-
-type Theme = "system" | "light" | "dark";
-
-export function applyTheme(t: Theme = (localStorage.getItem("notey.theme") as Theme) ?? "system") {
-  const dark = t === "dark" || (t === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  document.documentElement.classList.toggle("dark", dark);
-}
+import {
+  addImportedTheme,
+  allThemes,
+  loadPrefs,
+  parseJsonc,
+  removeImportedTheme,
+  savePrefs,
+  subscribeThemes,
+  themesVersion,
+  vscodeToTheme,
+  type ThemeDef,
+} from "@/lib/themes";
 
 const SECTIONS: { id: SettingsTab; label: string; icon: typeof Settings2 }[] = [
   { id: "general", label: "General", icon: Settings2 },
@@ -57,35 +62,131 @@ function Toggle({ k, label, hint }: { k: keyof Settings; label: string; hint?: s
   );
 }
 
+const themeLabel = (t: ThemeDef) => (t.imported ? `${t.name} (VS Code)` : t.name);
+
+function ThemeSelect({ value, onChange, themes, system }: { value: string; onChange(id: string): void; themes: ThemeDef[]; system?: boolean }) {
+  const group = (type: ThemeDef["type"], label: string) => {
+    const list = themes.filter((t) => t.type === type);
+    return (
+      list.length > 0 && (
+        <SelectGroup>
+          <SelectLabel>{label}</SelectLabel>
+          {list.map((t) => (
+            <SelectItem key={t.id} value={t.id}>
+              {themeLabel(t)}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      )
+    );
+  };
+  return (
+    <Select value={value} onValueChange={(v) => v && onChange(v as string)}>
+      <SelectTrigger className="w-44">
+        <SelectValue>{(v: string) => (v === "system" ? "System" : (themes.find((t) => t.id === v) ? themeLabel(themes.find((t) => t.id === v)!) : v))}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {system && (
+          <>
+            <SelectItem value="system">System</SelectItem>
+            <SelectSeparator />
+          </>
+        )}
+        {group("light", "Light")}
+        {group("dark", "Dark")}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function AppearanceSection() {
+  useSyncExternalStore(subscribeThemes, themesVersion);
+  const prefs = loadPrefs();
+  const themes = allThemes();
+  const imported = themes.filter((t) => t.imported);
+  const file = useRef<HTMLInputElement>(null);
+
+  const importFile = async (f: File) => {
+    try {
+      const t = vscodeToTheme(parseJsonc(await f.text()), f.name.replace(/\.json$/i, ""));
+      addImportedTheme(t);
+      toast.success(`Imported “${t.name}”`);
+    } catch (e) {
+      toast.error(`${f.name}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  return (
+    <Section title="Appearance" description="Colours apply to the whole app: UI, editor, preview, diffs and terminal.">
+      <div className="space-y-2">
+        <div className="flex items-center justify-between rounded-lg border bg-card px-3 py-2">
+          <Label className="flex items-center gap-2">
+            <Palette className="size-4 text-muted-foreground" /> Theme
+          </Label>
+          <ThemeSelect system value={prefs.theme} themes={themes} onChange={(theme) => savePrefs({ theme })} />
+        </div>
+        {prefs.theme === "system" && (
+          <>
+            <div className="flex items-center justify-between rounded-lg border bg-card px-3 py-2">
+              <Label className="block font-normal">
+                Light appearance
+                <span className="mt-0.5 block text-xs text-muted-foreground">Used while macOS is in light mode.</span>
+              </Label>
+              <ThemeSelect value={prefs.light} themes={themes.filter((t) => t.type === "light")} onChange={(light) => savePrefs({ light })} />
+            </div>
+            <div className="flex items-center justify-between rounded-lg border bg-card px-3 py-2">
+              <Label className="block font-normal">
+                Dark appearance
+                <span className="mt-0.5 block text-xs text-muted-foreground">Used while macOS is in dark mode.</span>
+              </Label>
+              <ThemeSelect value={prefs.dark} themes={themes.filter((t) => t.type === "dark")} onChange={(dark) => savePrefs({ dark })} />
+            </div>
+          </>
+        )}
+        <div className="space-y-2 rounded-lg border bg-card px-3 py-2.5">
+          <div className="flex items-start justify-between gap-4">
+            <Label className="block font-normal leading-snug">
+              VS Code themes
+              <span className="mt-0.5 block text-xs text-muted-foreground">
+                Import a colour theme <code>.json</code>, e.g. from <code>~/.vscode/extensions/&lt;theme&gt;/themes/</code>.
+              </span>
+            </Label>
+            <Button size="sm" variant="outline" onClick={() => file.current?.click()}>
+              <Plus /> Import…
+            </Button>
+            <input
+              ref={file}
+              type="file"
+              accept=".json,application/json"
+              multiple
+              hidden
+              onChange={(e) => {
+                for (const f of e.target.files ?? []) void importFile(f);
+                e.target.value = "";
+              }}
+            />
+          </div>
+          {imported.map((t) => (
+            <div key={t.id} className="flex items-center gap-2 text-sm">
+              <span className="flex-1 truncate">{t.name}</span>
+              <span className="text-xs text-muted-foreground">{t.type}</span>
+              <Button size="icon-xs" variant="ghost" title={`Remove ${t.name}`} onClick={() => removeImportedTheme(t.id)}>
+                <Trash2 />
+              </Button>
+            </div>
+          ))}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
 function GeneralSection() {
   const root = useApp((s) => s.root);
   const set = useApp((s) => s.set);
-  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("notey.theme") as Theme) ?? "system");
   return (
     <div className="space-y-6">
-      <Section title="Appearance">
-        <div className="flex items-center justify-between rounded-lg border bg-card px-3 py-2">
-          <Label>Theme</Label>
-          <Select
-            value={theme}
-            onValueChange={(v) => {
-              const t = v as Theme;
-              setTheme(t);
-              localStorage.setItem("notey.theme", t);
-              applyTheme(t);
-            }}
-          >
-            <SelectTrigger className="w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="system">System</SelectItem>
-              <SelectItem value="light">Light</SelectItem>
-              <SelectItem value="dark">Dark</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </Section>
+      <AppearanceSection />
       <Section title="Vault" description="The folder this window edits.">
         <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
           <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={root ?? ""}>
