@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BookMarked, FolderTree, GitBranch, Keyboard, Pencil, Plus, Settings2, Trash2 } from "lucide-react";
+import { AppWindow, BookMarked, FolderGit2, FolderInput, FolderTree, GitBranch, Keyboard, Pencil, Plus, Settings2, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
@@ -8,8 +8,9 @@ import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useApp, type Settings, type SettingsTab } from "@/lib/store";
-import { fs, gitApi } from "@/lib/backend";
+import { currentVault, useApp, type Settings, type SettingsTab, type Vault } from "@/lib/store";
+import { fs, gitApi, openWindow } from "@/lib/backend";
+import { pickAndOpenFolder } from "@/lib/openFolder";
 import { Textarea } from "@/components/ui/textarea";
 import { COMMANDS } from "./CommandPalette";
 
@@ -58,7 +59,7 @@ function Toggle({ k, label, hint }: { k: keyof Settings; label: string; hint?: s
 }
 
 function GeneralSection() {
-  const root = useApp((s) => s.root);
+  const vaults = useApp((s) => s.vaults);
   const set = useApp((s) => s.set);
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("notey.theme") as Theme) ?? "system");
   return (
@@ -86,13 +87,50 @@ function GeneralSection() {
           </Select>
         </div>
       </Section>
-      <Section title="Vault" description="The folder this window edits.">
-        <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2">
-          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={root ?? ""}>
-            {root}
-          </span>
-          <Button size="sm" variant="outline" onClick={() => (set({ settingsOpen: false }), useApp.getState().closeVault())}>
-            Close vault
+      <Section
+        title={vaults.length > 1 ? "Workspace" : "Vault"}
+        description={
+          vaults.length > 1
+            ? "The vault folders this window shows side by side. Each one keeps its own git repository and OKF bundle."
+            : "The folder this window edits. Add more folders to work on several vaults and repositories in one window."
+        }
+      >
+        <div className="divide-y rounded-lg border bg-card">
+          {vaults.map((v) => (
+            <div key={v.root} className="flex items-center gap-2 px-3 py-2">
+              <FolderGit2 className="size-4 shrink-0 text-muted-foreground" />
+              {vaults.length > 1 && <span className="shrink-0 text-xs font-medium">{v.name}</span>}
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={v.root}>
+                {v.root}
+              </span>
+              {vaults.length > 1 && (
+                <>
+                  <Button size="icon-sm" variant="ghost" aria-label={`Open ${v.name} in a new window`} title="Open in new window" onClick={() => void openWindow([v.root])}>
+                    <AppWindow />
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={`Remove ${v.name} from the workspace`}
+                    title="Remove from workspace (the folder stays on disk)"
+                    onClick={() => void useApp.getState().removeVault(v.root).catch((e) => toast.error(String(e)))}
+                  >
+                    <X />
+                  </Button>
+                </>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={() => void pickAndOpenFolder("add")}>
+            <FolderInput /> Add folder to workspace…
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => void pickAndOpenFolder("window")}>
+            <AppWindow /> Open folder in new window…
+          </Button>
+          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => (set({ settingsOpen: false }), useApp.getState().closeVault())}>
+            Close {vaults.length > 1 ? "workspace" : "vault"}
           </Button>
         </div>
       </Section>
@@ -100,8 +138,7 @@ function GeneralSection() {
   );
 }
 
-function RemoteRow({ name, url, onChanged }: { name: string; url: string; onChanged(): void }) {
-  const root = useApp((s) => s.root)!;
+function RemoteRow({ root, name, url, onChanged }: { root: string; name: string; url: string; onChanged(): void }) {
   const [draft, setDraft] = useState(url);
   useEffect(() => setDraft(url), [url]);
   const run = (fn: () => Promise<unknown>, msg: string) => async () => {
@@ -132,10 +169,54 @@ function RemoteRow({ name, url, onChanged }: { name: string; url: string; onChan
   );
 }
 
+/** Repository picker when the window shows several vaults (each has its own git settings). */
+function VaultPicker({ vaults, value, onChange, what }: { vaults: Vault[]; value: string; onChange(root: string): void; what: string }) {
+  if (vaults.length < 2) return null;
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2">
+      <Label className="font-normal">
+        {what}
+        <span className="mt-0.5 block text-xs text-muted-foreground">This window shows {vaults.length} vaults; the settings below are per vault.</span>
+      </Label>
+      <Select value={value} onValueChange={(v) => v && onChange(v as string)}>
+        <SelectTrigger className="w-56">
+          <SelectValue>{(v: string) => vaults.find((x) => x.root === v)?.name ?? v}</SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {vaults.map((v) => (
+            <SelectItem key={v.root} value={v.root}>
+              {v.name}
+              {!v.isRepo && <span className="text-muted-foreground"> (no git)</span>}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+/** The vault a per-vault settings section works on: the current note's at first. */
+function useSelectedVault() {
+  const vaults = useApp((s) => s.vaults);
+  const [sel, setSel] = useState(() => currentVault(useApp.getState())?.root ?? "");
+  const vault = vaults.find((v) => v.root === sel) ?? vaults[0];
+  return { vaults, vault, select: setSel };
+}
+
 function GitSection() {
-  const root = useApp((s) => s.root);
-  const isRepo = useApp((s) => s.isRepo);
-  const branch = useApp((s) => s.status?.branch);
+  const { vaults, vault, select } = useSelectedVault();
+  if (!vault) return null;
+  return (
+    <div className="space-y-6">
+      <VaultPicker vaults={vaults} value={vault.root} onChange={select} what="Repository" />
+      <RepoSettings key={vault.root} vault={vault} />
+    </div>
+  );
+}
+
+function RepoSettings({ vault }: { vault: Vault }) {
+  const { root, isRepo } = vault;
+  const branch = vault.status?.branch;
   const [remotes, setRemotes] = useState<{ name: string; url: string }[] | null>(null);
   const [name, setName] = useState("origin");
   const [url, setUrl] = useState("");
@@ -147,10 +228,9 @@ function GitSection() {
     if (remotes) setName(remotes.some((r) => r.name === "origin") ? "" : "origin");
   }, [remotes]);
 
-  if (!root) return null;
   if (!isRepo)
     return (
-      <Section title="Repository" description="This vault is not a git repository yet.">
+      <Section title="Repository" description={`${vault.name ? `${vault.name} is` : "This vault is"} not a git repository yet.`}>
         <Button
           size="sm"
           onClick={async () => {
@@ -192,7 +272,7 @@ function GitSection() {
           ) : remotes.length === 0 ? (
             <p className="text-xs text-muted-foreground">No remote yet. Add one to push your notes, e.g. a GitHub or GitLab repository.</p>
           ) : (
-            remotes.map((r) => <RemoteRow key={r.name} {...r} onChanged={load} />)
+            remotes.map((r) => <RemoteRow key={r.name} root={root} {...r} onChanged={load} />)
           )}
         </div>
         <form
@@ -215,7 +295,7 @@ function GitSection() {
           </Button>
         </form>
       </Section>
-      <GitignoreEditor />
+      <GitignoreEditor root={root} />
       {branch && (
         <Section title="Current branch">
           <div className="rounded-lg border bg-card px-3 py-2 font-mono text-xs md:text-xs">
@@ -230,13 +310,15 @@ function GitSection() {
 
 /** Top-level folders and whether they belong to the bundle. */
 function ExcludedFolders() {
+  const { vaults, vault, select } = useSelectedVault();
   const tree = useApp((s) => s.tree);
-  const excluded = useApp((s) => s.excluded);
-  const folders = [...new Set([...tree.filter((n) => n.is_dir).map((n) => n.name), ...excluded])].sort((a, b) => a.localeCompare(b));
+  const level = vault?.prefix ? (tree.find((n) => n.path === vault.name)?.children ?? []) : tree;
+  const excluded = vault?.excluded ?? [];
+  const folders = [...new Set([...level.filter((n) => n.is_dir).map((n) => n.name), ...excluded])].sort((a, b) => a.localeCompare(b));
   const toggle = (f: string, inBundle: boolean) =>
     void useApp
       .getState()
-      .setExcluded(f, !inBundle)
+      .setExcluded((vault?.prefix ?? "") + f, !inBundle)
       .catch((e) => toast.error(String(e)));
   return (
     <div className="space-y-2 pt-3">
@@ -247,6 +329,7 @@ function ExcludedFolders() {
           personal notes. Stored in <code className="font-mono">.notey.json</code>, so it travels with the repository.
         </p>
       </div>
+      {vault && <VaultPicker vaults={vaults} value={vault.root} onChange={select} what="Vault" />}
       <div className="divide-y rounded-lg border bg-card">
         {folders.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No top-level folders.</p>}
         {folders.map((f) => {
@@ -275,8 +358,7 @@ const GITIGNORE_HELP: [string, string][] = [
 ];
 
 /** Editor for the vault's root .gitignore. Ignored paths are also kept out of the OKF bundle. */
-function GitignoreEditor() {
-  const root = useApp((s) => s.root)!;
+function GitignoreEditor({ root }: { root: string }) {
   const [text, setText] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   useEffect(() => {

@@ -2,6 +2,7 @@ mod fsops;
 mod git;
 mod term;
 mod watch;
+mod window;
 
 use tauri::Manager;
 
@@ -16,6 +17,13 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_menu(app_menu(app.handle())?)?;
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let app = window.app_handle();
+                app.state::<watch::WatchState>().forget(window.label());
+                app.state::<term::TermState>().close_window(window.label());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             fsops::list_tree,
@@ -36,6 +44,7 @@ pub fn run() {
             term::term_write,
             term::term_resize,
             term::term_close,
+            window::open_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

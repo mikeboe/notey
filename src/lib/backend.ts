@@ -4,9 +4,10 @@
  * be developed without the native shell.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { TreeNode } from "./okf";
 import { LOG_FORMAT, parseLog, parseStatus, type Commit, type StatusResult } from "./gitparse";
+import { isWorkspaceRoot, locate, mountsOf, prefixTree, rootsOf, splitPath } from "./workspace";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -112,24 +113,58 @@ function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
 }
 
 // ---------------------------------------------------------------- filesystem
+/**
+ * File system calls take the window root and a window path. For a workspace of several vaults
+ * (see lib/workspace.ts) they are routed to the vault the path belongs to.
+ */
+function at(root: string, path: string): { root: string; path: string } {
+  if (!isWorkspaceRoot(root)) return { root, path };
+  const l = locate(root, path);
+  return { root: l.mount.root, path: l.rel };
+}
+
+/** Like `at`, for writes: the vault folder itself cannot be the target. */
+function inside(root: string, path: string, what: string): { root: string; path: string } {
+  const a = at(root, path);
+  if (isWorkspaceRoot(root) && !a.path) throw new Error(`Cannot ${what} a vault folder of the workspace; remove it from the workspace instead`);
+  return a;
+}
+
+async function tree(root: string): Promise<TreeNode[]> {
+  if (!isWorkspaceRoot(root)) return call<TreeNode[]>("list_tree", { root });
+  return Promise.all(
+    mountsOf(root).map(async (m) => ({
+      name: m.name,
+      path: m.name,
+      is_dir: true,
+      children: prefixTree(await call<TreeNode[]>("list_tree", { root: m.root }).catch(() => []), `${m.name}/`),
+    })),
+  );
+}
+
 export const fs = {
-  tree: (root: string) => call<TreeNode[]>("list_tree", { root }),
-  read: (root: string, path: string) => call<string>("read_text", { root, path }),
-  write: (root: string, path: string, content: string) => call<void>("write_text", { root, path, content }),
-  exists: (root: string, path: string) => call<boolean>("path_exists", { root, path }),
-  mkdir: (root: string, path: string) => call<void>("create_dir", { root, path }),
-  rename: (root: string, from: string, to: string) => call<void>("rename_path", { root, from, to }),
-  remove: (root: string, path: string) => call<void>("delete_path", { root, path }),
-  writeBinary: (root: string, path: string, base64: string) => call<void>("write_binary", { root, path, base64 }),
-  readBinary: (root: string, path: string) => call<string>("read_binary", { root, path }),
-  copyIntoVault: (root: string, source: string, path: string) => call<void>("copy_into_vault", { root, source, path }),
-  absolutePath: (root: string, path: string) => call<string>("absolute_path", { root, path }),
-  /** Starts the native file watcher (desktop only), see `onVaultChange`. */
-  watch: (root: string) => (isTauri ? call<void>("watch_vault", { root }) : Promise.resolve()),
+  tree,
+  read: async (root: string, path: string) => call<string>("read_text", at(root, path)),
+  write: async (root: string, path: string, content: string) => call<void>("write_text", { ...inside(root, path, "write"), content }),
+  exists: async (root: string, path: string) => (isWorkspaceRoot(root) && !splitPath(root, path) ? Promise.resolve(path === "") : call<boolean>("path_exists", at(root, path))),
+  mkdir: async (root: string, path: string) => call<void>("create_dir", inside(root, path, "create")),
+  rename: async (root: string, from: string, to: string) => {
+    const a = inside(root, from, "rename");
+    const b = inside(root, to, "move onto");
+    if (a.root !== b.root) throw new Error("Moving between vaults is not supported; copy the file instead");
+    return call<void>("rename_path", { root: a.root, from: a.path, to: b.path });
+  },
+  remove: async (root: string, path: string) => call<void>("delete_path", inside(root, path, "delete")),
+  writeBinary: async (root: string, path: string, base64: string) => call<void>("write_binary", { ...inside(root, path, "write"), base64 }),
+  readBinary: async (root: string, path: string) => call<string>("read_binary", at(root, path)),
+  copyIntoVault: async (root: string, source: string, path: string) => call<void>("copy_into_vault", { ...inside(root, path, "write"), source }),
+  absolutePath: async (root: string, path: string) => call<string>("absolute_path", at(root, path)),
+  /** Starts the native file watcher for every vault of the window (desktop only), see `onVaultChange`. */
+  watch: (root: string) => (isTauri ? call<void>("watch_vault", { roots: rootsOf(root) }) : Promise.resolve()),
   unwatch: () => (isTauri ? call<void>("unwatch_vault") : Promise.resolve()),
   readOrNull: async (root: string, path: string) => {
     try {
-      return await call<string>("read_text", { root, path });
+      return await fs.read(root, path);
     } catch {
       return null;
     }
@@ -137,13 +172,47 @@ export const fs = {
 };
 
 export interface VaultChange {
+  /** Vault folder the paths are relative to. */
+  root: string;
   paths: string[];
   git: boolean;
 }
 
-/** External file changes in the watched vault (desktop only). */
-export function onVaultChange(cb: (c: VaultChange) => void): Promise<UnlistenFn> {
-  return isTauri ? listen<VaultChange>("vault://changed", (e) => cb(e.payload)) : Promise.resolve(() => {});
+/** External file changes in the watched vaults of this window (desktop only). */
+export async function onVaultChange(cb: (c: VaultChange) => void): Promise<UnlistenFn> {
+  if (!isTauri) return () => {};
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  return getCurrentWebviewWindow().listen<VaultChange>("vault://changed", (e) => cb(e.payload));
+}
+
+/**
+ * Opens vault folders in a new window. The window starts with them as its workspace
+ * (see `startupRoots`).
+ */
+export async function openWindow(roots: string[]): Promise<void> {
+  if (isTauri) return call<void>("open_window", { roots });
+  window.open(`${location.pathname}?workspace=${encodeURIComponent(JSON.stringify(roots))}`, "_blank");
+}
+
+/** Vault folders this window was opened with by `openWindow`, if any. */
+export function startupRoots(): string[] | null {
+  const w = window as { __NOTEY_WORKSPACE__?: unknown };
+  let v: unknown = w.__NOTEY_WORKSPACE__;
+  if (!v) {
+    const q = new URLSearchParams(location.search).get("workspace");
+    try {
+      v = q ? JSON.parse(q) : null;
+    } catch {
+      v = null;
+    }
+  }
+  return Array.isArray(v) && v.length && v.every((x) => typeof x === "string") ? (v as string[]) : null;
+}
+
+/** Events the backend sends to this window only (each window has its own vaults and terminals). */
+async function windowListen<T>(event: string, cb: (e: { payload: T }) => void): Promise<UnlistenFn> {
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  return getCurrentWebviewWindow().listen<T>(event, cb);
 }
 
 /** Integrated terminal (desktop only): a login shell in a vault folder. */
@@ -152,7 +221,8 @@ const termListeners = { data: new Set<(id: number, d: string) => void>(), exit: 
 export const term = {
   available: isTauri || !!devVault,
   open: async (root: string, dir: string, cols: number, rows: number) => {
-    const id = await call<number>("term_open", { root, dir, cols, rows });
+    const a = isWorkspaceRoot(root) ? at(root, dir || mountsOf(root)[0]?.name || "") : { root, path: dir };
+    const id = await call<number>("term_open", { root: a.root, dir: a.path, cols, rows });
     if (!isTauri) {
       // Dev bridge: output arrives over server-sent events.
       const es = new EventSource(`/__notey/term?id=${id}`);
@@ -169,18 +239,18 @@ export const term = {
   close: (id: number) => call<void>("term_close", { id }),
   onData: (cb: (id: number, data: string) => void): Promise<UnlistenFn> =>
     isTauri
-      ? listen<{ id: number; data: string }>("term://data", (e) => cb(e.payload.id, e.payload.data))
+      ? windowListen<{ id: number; data: string }>("term://data", (e) => cb(e.payload.id, e.payload.data))
       : Promise.resolve((termListeners.data.add(cb), () => void termListeners.data.delete(cb))),
   onExit: (cb: (id: number) => void): Promise<UnlistenFn> =>
     isTauri
-      ? listen<number>("term://exit", (e) => cb(e.payload))
+      ? windowListen<number>("term://exit", (e) => cb(e.payload))
       : Promise.resolve((termListeners.exit.add(cb), () => void termListeners.exit.delete(cb))),
 };
 
-export async function pickFolder(): Promise<string | null> {
+export async function pickFolder(title?: string): Promise<string | null> {
   if (!isTauri) return devVault ?? "/demo-vault";
   const { open } = await import("@tauri-apps/plugin-dialog");
-  const res = await open({ directory: true, multiple: false, title: "Open vault folder" });
+  const res = await open({ directory: true, multiple: false, title: title ?? "Open vault folder" });
   return typeof res === "string" ? res : null;
 }
 

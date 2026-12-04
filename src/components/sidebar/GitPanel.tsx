@@ -11,6 +11,8 @@ import {
   AlertTriangle,
   Check,
   History,
+  ChevronRight,
+  FolderGit2,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -28,7 +30,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { fs, gitApi } from "@/lib/backend";
 import { statusLabel, type FileStatus } from "@/lib/gitparse";
-import { useApp } from "@/lib/store";
+import { useApp, type Vault } from "@/lib/store";
 import { askText, confirmAction } from "@/components/PromptDialog";
 
 function IconBtn({
@@ -67,14 +69,71 @@ async function run<T>(label: string, fn: () => Promise<T>): Promise<T | undefine
   }
 }
 
+/**
+ * Source control. One vault: its repository fills the panel. A workspace of several vaults:
+ * one collapsible section per repository (VS Code multi-repo style), each with its own branch,
+ * sync buttons, commit box and changes.
+ */
 export function GitPanel() {
-  const root = useApp((s) => s.root)!;
-  const isRepo = useApp((s) => s.isRepo);
-  const status = useApp((s) => s.status);
-  const merging = useApp((s) => s.merging);
+  const vaults = useApp((s) => s.vaults);
+  const refreshGit = useApp((s) => s.refreshGit);
+  if (vaults.length === 1) return <RepoPanel vault={vaults[0]} />;
+  return (
+    <div className="flex h-full flex-col text-sm">
+      <div className="min-h-0 flex-1 overflow-auto">
+        {vaults.map((v) => (
+          <RepoGroup key={v.root} vault={v} />
+        ))}
+      </div>
+      <button className="border-t px-3 py-1 text-left text-[11px] text-muted-foreground hover:bg-muted" onClick={() => void refreshGit()}>
+        Refresh status
+      </button>
+    </div>
+  );
+}
+
+/** A repository section of a workspace: header with name, branch and change count, then its panel. */
+function RepoGroup({ vault }: { vault: Vault }) {
+  const changes = vault.status?.files.length ?? 0;
+  // Repositories with changes start open.
+  const [open, setOpen] = useState<boolean | null>(null);
+  const expanded = open ?? (changes > 0 || !vault.isRepo || vault.merging);
+  return (
+    <div className="border-b last:border-b-0">
+      <button
+        className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left hover:bg-muted"
+        onClick={() => setOpen(!expanded)}
+        aria-expanded={expanded}
+        title={vault.root}
+      >
+        <ChevronRight className={cn("size-3.5 shrink-0 opacity-60 transition-transform", expanded && "rotate-90")} />
+        <FolderGit2 className="size-3.5 shrink-0 opacity-70" />
+        <span className="truncate text-[11px] font-semibold tracking-wide uppercase">{vault.name}</span>
+        {vault.isRepo ? (
+          <span className="flex min-w-0 items-center gap-0.5 truncate text-[11px] text-muted-foreground">
+            <GitBranch className="size-3 shrink-0" />
+            {vault.status?.branch.branch ?? "detached"}
+          </span>
+        ) : (
+          <span className="text-[11px] text-muted-foreground">no git</span>
+        )}
+        {vault.merging && <span className="text-[10px] font-medium text-amber-600">MERGING</span>}
+        {changes > 0 && (
+          <span className="ml-auto rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground tabular-nums">{changes}</span>
+        )}
+      </button>
+      {expanded && <RepoPanel vault={vault} embedded />}
+    </div>
+  );
+}
+
+function RepoPanel({ vault, embedded }: { vault: Vault; embedded?: boolean }) {
+  const { root, isRepo, status, merging, prefix } = vault;
   const refreshGit = useApp((s) => s.refreshGit);
   const showDiff = useApp((s) => s.showDiff);
   const openFile = useApp((s) => s.openFile);
+  /** Window path of a repository path (git paths are relative to the vault folder). */
+  const wp = (p: string) => prefix + p;
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [branches, setBranches] = useState<{ name: string; current: boolean; remote: boolean }[]>([]);
@@ -86,7 +145,7 @@ export function GitPanel() {
   if (!isRepo)
     return (
       <div className="space-y-3 p-4 text-sm text-muted-foreground">
-        <p>This vault is not a git repository yet.</p>
+        <p>{embedded ? `${vault.name} is` : "This vault is"} not a git repository yet.</p>
         <Button size="sm" onClick={() => void run("git init", () => gitApi.init(root))}>
           Initialize repository
         </Button>
@@ -113,13 +172,13 @@ export function GitPanel() {
     const work = (await fs.readOrNull(root, f.path)) ?? "";
     if (side === "staged")
       showDiff({
-        path: f.path,
+        path: wp(f.path),
         left: { label: "HEAD", text: head },
         right: { label: "Staged", text: index },
       });
     else
       showDiff({
-        path: f.path,
+        path: wp(f.path),
         left: {
           label: f.index !== " " && !f.untracked ? "Staged" : "HEAD",
           text: f.index !== " " && !f.untracked ? index : head,
@@ -130,7 +189,7 @@ export function GitPanel() {
 
   const commit = async () => {
     if (!message.trim()) return toast.error("Write a commit message first");
-    await useApp.getState().save();
+    await useApp.getState().saveAll();
     if (!staged.length) {
       if (!unstaged.length) return toast.info("Nothing to commit");
       await gitApi.stage(root, ["."]); // commit everything when nothing was staged explicitly
@@ -164,8 +223,8 @@ export function GitPanel() {
     });
 
   return (
-    <div className="flex h-full flex-col text-sm">
-      <div className="flex items-center gap-1 border-b px-2 py-1.5">
+    <div className={cn("flex flex-col text-sm", !embedded && "h-full")}>
+      <div className={cn("flex items-center gap-1 px-2 py-1.5", !embedded && "border-b")}>
         <DropdownMenu>
           <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="min-w-0 justify-start gap-1.5" />}>
             <GitBranch className="size-3.5" />
@@ -238,7 +297,7 @@ export function GitPanel() {
           </IconBtn>
           <IconBtn
             label="Repository history"
-            onClick={() => useApp.getState().openRepoHistory()}
+            onClick={() => useApp.getState().openRepoHistory(vault.name || undefined)}
           >
             <History />
           </IconBtn>
@@ -275,10 +334,10 @@ export function GitPanel() {
         </div>
       )}
 
-      <div className="space-y-2 border-b p-2">
+      <div className={cn("space-y-2 p-2", !embedded && "border-b")}>
         <Textarea
           rows={2}
-          placeholder={merging && !conflicts.length ? "Merge commit message" : "Commit message"}
+          placeholder={`${merging && !conflicts.length ? "Merge commit message" : "Commit message"}${embedded ? ` (${vault.name})` : ""}`}
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={(e) => {
@@ -290,11 +349,11 @@ export function GitPanel() {
         </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto p-1">
+      <div className={cn("p-1", !embedded && "min-h-0 flex-1 overflow-auto")}>
         {conflicts.length > 0 && (
           <Section title="Merge conflicts" count={conflicts.length}>
             {conflicts.map((f) => (
-              <Row key={f.path} f={f} onClick={() => void openFile(f.path, "conflict")} />
+              <Row key={f.path} f={f} onClick={() => void openFile(wp(f.path), "conflict")} />
             ))}
           </Section>
         )}
@@ -374,12 +433,11 @@ export function GitPanel() {
           {!unstaged.length && <div className="px-2 py-1 text-xs text-muted-foreground">No changes</div>}
         </Section>
       </div>
-      <button
-        className="border-t px-3 py-1 text-left text-[11px] text-muted-foreground hover:bg-muted"
-        onClick={() => void refreshGit()}
-      >
-        Refresh status
-      </button>
+      {!embedded && (
+        <button className="border-t px-3 py-1 text-left text-[11px] text-muted-foreground hover:bg-muted" onClick={() => void refreshGit()}>
+          Refresh status
+        </button>
+      )}
     </div>
   );
 }

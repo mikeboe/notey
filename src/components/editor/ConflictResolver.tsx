@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { gitApi } from "@/lib/backend";
 import { parseConflicts, resolveSegments, type Choice } from "@/lib/conflict";
-import { useApp } from "@/lib/store";
+import { useApp, vaultAt } from "@/lib/store";
 import { DiffViewer } from "./DiffViewer";
 
 const CHOICES: { key: Exclude<Choice, object>; label: string }[] = [
@@ -22,7 +22,9 @@ const CHOICES: { key: Exclude<Choice, object>; label: string }[] = [
  * and written + staged on "Mark resolved".
  */
 export function ConflictResolver({ path }: { path: string }) {
-  const root = useApp((s) => s.root)!;
+  // Git runs in the note's vault, on the path inside it.
+  const root = useApp((s) => vaultAt(s, path)?.vault.root ?? s.root!);
+  const rel = useApp((s) => vaultAt(s, path)?.rel ?? path);
   const content = useApp((s) => s.docs[path]?.content ?? "");
   const segs = useMemo(() => parseConflicts(content), [content]);
   const [choices, setChoices] = useState<Map<number, Choice>>(new Map());
@@ -31,10 +33,10 @@ export function ConflictResolver({ path }: { path: string }) {
 
   useEffect(() => setChoices(new Map()), [path]);
   useEffect(() => {
-    void Promise.all([gitApi.stageVersion(root, 2, path), gitApi.stageVersion(root, 3, path)]).then(([ours, theirs]) =>
+    void Promise.all([gitApi.stageVersion(root, 2, rel), gitApi.stageVersion(root, 3, rel)]).then(([ours, theirs]) =>
       setVersions(ours || theirs ? { ours, theirs } : null),
     );
-  }, [root, path]);
+  }, [root, rel]);
 
   const conflictIdx = segs.flatMap((s, i) => (s.kind === "conflict" ? [i] : []));
   const resolvedCount = conflictIdx.filter((i) => choices.has(i)).length;
@@ -47,7 +49,7 @@ export function ConflictResolver({ path }: { path: string }) {
     useApp.getState().setDocContent(path, text);
     await useApp.getState().saveDoc(path);
     try {
-      await gitApi.stage(root, [path]);
+      await gitApi.stage(root, [rel]);
       toast.success(`${path} marked as resolved`);
     } catch (e) {
       toast.error(String(e));

@@ -225,6 +225,13 @@ export function renamePaths(l: Layout, from: string, to: string): Layout {
   return { ...l, groups: l.groups.map((g) => ({ ...g, tabs: g.tabs.map((t) => ({ ...t, path: re(t.path) })) })) };
 }
 
+/** Maps every tab path through `fn`; tabs it maps to null are closed (repository history tabs are kept). */
+export function mapPaths(l: Layout, fn: (p: string) => string | null): Layout {
+  let next: Layout = { ...l, groups: l.groups.map((g) => ({ ...g, tabs: g.tabs.map((t) => (t.path ? { ...t, path: fn(t.path) ?? t.path } : t)) })) };
+  for (const g of l.groups) for (const t of g.tabs) if (t.path && fn(t.path) === null) next = close(next, g.id, t.id);
+  return next;
+}
+
 /** Closes every tab showing `path` or a file below it. */
 export function removePaths(l: Layout, path: string): Layout {
   let next = l;

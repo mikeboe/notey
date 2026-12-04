@@ -9,6 +9,7 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  FolderInput,
   History,
   PanelRight,
   Pencil,
@@ -21,17 +22,18 @@ import {
   Search,
   SquareTerminal,
 } from "lucide-react";
-import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { useApp, lastVault, type LeftTab, type NoteMode } from "@/lib/store";
+import { currentVault, useApp, lastVault, type LeftTab, type NoteMode } from "@/lib/store";
 import { Kbd } from "@/components/Kbd";
 import { EditorGroups } from "@/components/editor/EditorGroups";
-import { devVault, fs, isTauri, onVaultChange, pickFolder } from "@/lib/backend";
+import { devVault, fs, isTauri, onVaultChange, pickFolder, startupRoots } from "@/lib/backend";
+import { openFolder, pickAndOpenFolder } from "@/lib/openFolder";
+import { isWorkspaceRoot, mountsOf } from "@/lib/workspace";
 import { FileTree, newFolderFlow, newNoteFlow, toggleBundleFiles } from "@/components/sidebar/FileTree";
 import { GitPanel } from "@/components/sidebar/GitPanel";
 import { SearchPanel } from "@/components/sidebar/SearchPanel";
@@ -45,14 +47,8 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 function Welcome() {
   const recent = useApp((s) => s.recent);
-  const openVault = useApp((s) => s.openVault);
   const open = async (p: string | null) => {
-    if (!p) return;
-    try {
-      await openVault(p);
-    } catch (e) {
-      toast.error(String(e));
-    }
+    if (p) await openFolder(p);
   };
   return (
     <div className="flex h-full items-center justify-center">
@@ -69,6 +65,11 @@ function Welcome() {
         <Button className="w-full" onClick={() => void pickFolder().then(open)}>
           <FolderOpen /> Open folder as vault
         </Button>
+        {isTauri && (
+          <p className="-mt-3 text-xs text-muted-foreground">
+            Add more folders later (⌘K → <i>Add folder to workspace</i>) to work on several vaults and repositories in one window.
+          </p>
+        )}
         {recent.length > 0 && (
           <div className="space-y-1">
             <div className="text-xs font-semibold text-muted-foreground uppercase">Recent</div>
@@ -217,9 +218,12 @@ function ActivityBar() {
 }
 
 function StatusBar() {
-  const status = useApp((s) => s.status);
-  const isRepo = useApp((s) => s.isRepo);
-  const merging = useApp((s) => s.merging);
+  // The branch of the current note's repository (VS Code shows the active repository).
+  const vault = useApp(currentVault);
+  const multi = useApp((s) => s.vaults.length > 1);
+  const status = vault?.status ?? null;
+  const isRepo = !!vault?.isRepo;
+  const merging = !!vault?.merging;
   const content = useApp((s) => s.content);
   const saved = useApp((s) => s.saved);
   const openPath = useApp((s) => s.openPath);
@@ -230,6 +234,7 @@ function StatusBar() {
     <div className="flex h-7 shrink-0 items-center gap-3 px-3 text-[11px] text-muted-foreground">
       <button className="flex items-center gap-1 hover:text-foreground" onClick={() => useApp.getState().set({ leftTab: "git", leftOpen: true })}>
         <GitBranch className="size-3" />
+        {multi && vault && <span className="text-foreground/70">{vault.name}:</span>}
         {isRepo ? (status?.branch.branch ?? "detached") : "no git"}
         {isRepo && changed > 0 && <span>· {changed} changed</span>}
         {status && status.branch.ahead > 0 && <span>↑{status.branch.ahead}</span>}
@@ -260,8 +265,9 @@ export default function App() {
 
   useEffect(() => {
     applyTheme();
-    const last = isTauri ? lastVault() : (devVault ?? "/demo-vault");
-    if (last) void useApp.getState().openVault(last).catch(() => useApp.getState().closeVault());
+    // A window opened by "New window" brings its folders; the first window restores the last workspace.
+    const roots = startupRoots() ?? (isTauri ? lastVault() : [devVault ?? "/demo-vault"]);
+    if (roots) void useApp.getState().openWorkspace(roots).catch(() => useApp.getState().closeVault());
   }, []);
 
   // Pick up external edits (git pull in a terminal, other editors) when the window regains focus.
@@ -281,7 +287,14 @@ export default function App() {
   useEffect(() => {
     if (!root) return;
     void fs.watch(root).catch((e) => console.warn("file watcher unavailable:", e));
-    const un = onVaultChange((c) => void useApp.getState().filesChanged(c.paths, c.git).catch(() => undefined));
+    // Watcher paths are relative to their vault folder; the store wants window paths.
+    const mounts = mountsOf(root);
+    const un = onVaultChange((c) => {
+      const m = mounts.find((x) => x.root === c.root);
+      if (!m) return;
+      const paths = m.name ? c.paths.map((p) => `${m.name}/${p}`) : c.paths;
+      void useApp.getState().filesChanged(paths, c.git).catch(() => undefined);
+    });
     return () => {
       void un.then((f) => f());
       void fs.unwatch();
@@ -300,7 +313,9 @@ export default function App() {
                 <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
                   <FolderGit2 className="size-3.5" />
                 </span>
-                <span className="truncate">{root.split("/").pop()}</span>
+                <span className="truncate" title={mountsOf(root).map((m) => m.root).join("\n")}>
+                  {isWorkspaceRoot(root) ? mountsOf(root).map((m) => m.name).join(", ") : root.split("/").pop()}
+                </span>
               </div>
               <button
                 className="mx-auto flex h-7 w-full max-w-md min-w-0 items-center gap-2 rounded-md border bg-background/60 px-2.5 text-xs text-muted-foreground shadow-xs transition-colors hover:bg-background hover:text-foreground"
@@ -349,6 +364,15 @@ export default function App() {
                               </Button>
                               <Button variant="ghost" size="icon-xs" aria-label="New folder" title="New folder" onClick={() => void newFolderFlow("")}>
                                 <FolderPlus />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label="Add folder to workspace"
+                                title="Add folder to workspace"
+                                onClick={() => void pickAndOpenFolder("add")}
+                              >
+                                <FolderInput />
                               </Button>
                               <Button
                                 variant="ghost"

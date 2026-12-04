@@ -1,9 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Main window.",
+  "description": "All app windows (main, and vault-* windows opened with \"New window\").",
   "windows": [
-    "main"
+    "main",
+    "vault-*"
   ],
   "permissions": [
     "core:default",

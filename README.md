@@ -26,6 +26,7 @@ NOTEY_VAULT=~/notes npm run dev        # real folder + real git via a dev-only V
 | Area | What you get |
 |---|---|
 | **Vault & editor** | Open any folder. File tree with git status colours and a context menu (new, rename, delete, rebuild index, history). CodeMirror Markdown editor with YAML-frontmatter highlighting and auto-save. Edit / split / preview modes; relative links in the preview open the target note. |
+| **Workspaces** | One window can show several vaults side by side, VS Code multi-root style: each folder is a top-level node of the file tree (with its branch), keeps its own git repository (the Source control panel shows one collapsible section per repository with its own branch menu, fetch / pull / push, commit box and changes; the status bar shows the current note's repository), `.notey.json`, `.gitignore` and OKF bundle (`log.md`, `index.md`, validation per vault; absolute `/links` start at the note's own vault). Opening a folder while a vault is open asks: *Add to workspace*, *New window* or *This window*. Also: ⌘K → *Add folder to workspace…* / *Open folder in new window…*, the folder button in the Explorer header, *Settings → General* (add, remove, open in new window). Moving files between vaults is not supported. The window's folders are restored on the next start. |
 | **Git** | Branch switch and create, fetch / pull / push (push sets the upstream on first push), stage / unstage / discard per file, commit (⌘↵; commits everything if nothing is staged). Diffs for working copy and staged changes, unified or side by side (`@codemirror/merge`). |
 | **History** | Per-file history that follows renames: "changes in this commit" or "compare with current", plus *Restore this version*. Repository history shows the changed files of each commit. |
 | **Conflicts** | Merge a branch from the branch menu; pulls that conflict land here too. Each conflict hunk shows *mine* and *theirs* side by side with *Keep mine / Take theirs / Both / Original (diff3) / Custom*. *Compare full versions* shows git's stage-2 and stage-3 files. *Mark resolved* writes and stages the file; commit finishes the merge. Abort merge is supported. |
@@ -40,7 +41,7 @@ NOTEY_VAULT=~/notes npm run dev        # real folder + real git via a dev-only V
 | **Outside the bundle** | Top-level folders can be kept out of the OKF bundle (tree context menu *Keep outside the bundle*, or *Settings → OKF bundle*): no index.md, no log entries, no validation, not listed in the root index. Only root-level folders qualify, so a bundle never mixes checked and unchecked parts. The list is stored in `.notey.json` and committed with the vault. |
 | **.gitignore** | Right-click a file or folder → *Add to .gitignore* (writes `/path` or `/path/` to the root `.gitignore`; an already tracked file is untracked with `git rm --cached`, staged, file kept). *Remove from .gitignore* reverses it. Ignored paths show dimmed and italic in the tree and are outside the bundle as well: no index.md entries, log entries or validation. *Settings → Git* has a `.gitignore` editor with a syntax cheat sheet. |
 | **Terminal** | **⌃`** shows or hides a terminal below the editor, opened in the current note's folder (your login shell, `$SHELL -l`, in a real PTY via `portable-pty`). **⌃⇧`** or **+** adds another one; *Open in terminal* in the tree's context menu starts one in that folder. Each terminal is a tab; shells keep running while the panel is hidden. In the browser dev mode (`NOTEY_VAULT`), `scripts/devPty.py` provides the PTY. |
-| **Settings** | ⌘, opens sections for General (theme, vault), Editor (live preview, auto-save), Files, OKF bundle (automatic log.md / index.md), Git (add, edit and remove **remotes**, edit `.gitignore`, or initialize a repository) and Shortcuts. |
+| **Settings** | ⌘, opens sections for General (theme, vault), Editor (live preview, auto-save), Files, OKF bundle (automatic log.md / index.md), Git (add, edit and remove **remotes**, edit `.gitignore`, or initialize a repository; with several vaults, pick the repository first) and Shortcuts. |
 | **File tree** | `index.md` and `log.md` are shown dimmed; the eye button in the Explorer header (or *Settings → Files*) hides them, and a folder's index stays reachable via *Open index.md* in its context menu. Drag a file or folder onto another folder (or the empty area for the vault root) to move it; links are updated. *New note from template* (context menu or ⌘K) starts a note with sections for its OKF type, e.g. Decision, Meeting Note or Playbook. |
 | **Editing** | ⌘B bold, ⌘I italic, ⌘⇧X strikethrough, ⌘⇧C inline code, ⌘⇧K link. Pasting a URL over selected text makes it a link. In tables, Tab / ⇧Tab move between cells and realign the columns, and Tab in the last cell adds a row; *Insert table* is in ⌘K. The status bar shows words and reading time. |
 | **File watcher** | The desktop app watches the vault, so changes from outside (`git pull` in a terminal, other editors, agents) show up immediately: tree, git status and unmodified open notes. Changes inside `.git` (commits, checkouts) refresh the git panel. |
@@ -59,11 +60,13 @@ src/                      React UI
   lib/links.ts            link rewriting on rename, backlinks, outline, search, tags (pure, tested)
   lib/table.ts            Markdown table formatting (pure, tested)
   lib/vault.ts            cached text of all notes for search / backlinks / completion
+  lib/workspace.ts        several vaults in one window: mount names, path routing (pure, tested)
 src-tauri/src/
   fsops.rs                vault-sandboxed file ops (no path escapes)
   git.rs                  `git` CLI wrapper with a subcommand allow-list (uses your credentials, hooks, config)
   watch.rs                vault file watcher (`notify`), emits `vault://changed`
-  term.rs                 integrated terminal (`portable-pty`), emits `term://data` / `term://exit`
+  term.rs                 integrated terminal (`portable-pty`), emits `term://data` / `term://exit` to its window
+  window.rs               "New window": extra windows with their own vaults
 scripts/devBridge.ts      dev-only Node implementation of the same commands
 cli/vault.ts              Node vault ops for the CLI / MCP (reuses lib/okf.ts + lib/links.ts)
 cli/mcp.ts                stdio MCP server (JSON-RPC, no SDK dependency)

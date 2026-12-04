@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { create } from "zustand";
-import { SquareTerminal, ChevronRight, FileText, FileImage, Folder, FolderOpen, File, BookOpen, ScrollText } from "lucide-react";
+import { SquareTerminal, ChevronRight, FileText, FileImage, Folder, FolderOpen, File, BookOpen, ScrollText, FolderGit2, GitBranch } from "lucide-react";
 import { toast } from "sonner";
 import {
   ContextMenu,
@@ -13,8 +13,10 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import { cn } from "@/lib/utils";
-import { outsideBundle, useApp } from "@/lib/store";
-import { basename, dirname, isIgnored, isMarkdown, joinPath, OKF_TYPES, RESERVED, type TreeNode } from "@/lib/okf";
+import { isExcludedFolder, isIgnoredPath, isWorkspace, outsideBundle, useApp, vaultAt } from "@/lib/store";
+import { basename, dirname, isMarkdown, joinPath, OKF_TYPES, RESERVED, type TreeNode } from "@/lib/okf";
+import { openWindow } from "@/lib/backend";
+import { pickAndOpenFolder } from "@/lib/openFolder";
 import { statusLabel } from "@/lib/gitparse";
 import { askText, confirmAction } from "@/components/PromptDialog";
 import { openVaultFile, openWithDefaultApp, revealInFinder } from "@/lib/openTarget";
@@ -30,8 +32,15 @@ const STATUS_COLOR: Record<string, string> = {
   C: "text-red-600 dark:text-red-400 font-bold",
 };
 
+/** Where a new note or folder goes, for dialogs ("" is the vault root, or the current vault's in a workspace). */
+function whereText(dir: string) {
+  const s = useApp.getState();
+  if (dir) return vaultAt(s, dir)?.rel === "" ? `in the root of ${dir}` : `in /${dir}`;
+  return isWorkspace(s) ? "in the current note's vault" : "in vault root";
+}
+
 export async function newNoteFlow(dir: string, type?: string) {
-  const where = dir ? `in /${dir}` : "in vault root";
+  const where = whereText(dir);
   const name = await askText({
     title: type ? `New ${type}` : "New note",
     description: type ? `${where}, from the ${type} template` : where,
@@ -46,7 +55,7 @@ export async function newNoteFlow(dir: string, type?: string) {
 }
 
 export async function newFolderFlow(dir: string) {
-  const name = await askText({ title: "New folder", description: dir ? `in /${dir}` : "in vault root" });
+  const name = await askText({ title: "New folder", description: whereText(dir) });
   if (!name) return;
   try {
     await useApp.getState().createFolder(dir, name);
@@ -95,7 +104,13 @@ interface TreeDrag {
 const useTreeDrag = create<TreeDrag>(() => ({ src: null, target: null, x: 0, y: 0 }));
 let suppressClick = false;
 
-const canDrop = (src: string, dir: string) => dir !== dirname(src) && dir !== src && !dir.startsWith(`${src}/`);
+const canDrop = (src: string, dir: string) => {
+  if (dir === dirname(src) || dir === src || dir.startsWith(`${src}/`)) return false;
+  // Moves stay inside one vault (each vault is its own repository and bundle).
+  const s = useApp.getState();
+  const v = vaultAt(s, dir)?.vault;
+  return !!v && v === vaultAt(s, src)?.vault;
+};
 
 function startTreeDrag(e: React.PointerEvent, src: string) {
   if (e.button !== 0) return;
@@ -159,7 +174,8 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
   const rebuildIndex = useApp((s) => s.rebuildIndex);
   // null = automatic: expanded while it contains the open file.
   const [open, setOpen] = useState<boolean | null>(null);
-  const expanded = open ?? (!!openPath && openPath.startsWith(`${node.path}/`));
+  // Vault folders of a workspace start expanded, like VS Code's workspace roots.
+  const expanded = open ?? ((depth === 0 && isWorkspace(useApp.getState())) || (!!openPath && openPath.startsWith(`${node.path}/`)));
   const st = statusMap.get(node.path);
   const dirChanged = node.is_dir && [...statusMap.keys()].some((k) => k.startsWith(`${node.path}/`));
   const Icon = node.is_dir
@@ -177,9 +193,13 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
             : File;
   const dir = node.is_dir ? node.path : dirname(node.path);
   const inExcluded = useApp((s) => outsideBundle(s, dir));
-  const ignored = useApp((s) => isIgnored(node.path, s.ignored));
-  const isRepo = useApp((s) => s.isRepo);
-  const outside = useApp((s) => node.is_dir && depth === 0 && s.excluded.includes(node.name));
+  const ignored = useApp((s) => isIgnoredPath(s, node.path));
+  const isRepo = useApp((s) => !!vaultAt(s, node.path)?.vault.isRepo);
+  const outside = useApp((s) => node.is_dir && isExcludedFolder(s, node.path));
+  const topLevel = useApp((s) => node.is_dir && !!vaultAt(s, node.path)?.rel && !vaultAt(s, node.path)!.rel.includes("/"));
+  /** A vault folder of a workspace (top level of the tree). */
+  const vault = useApp((s) => (isWorkspace(s) && depth === 0 ? vaultAt(s, node.path)?.vault : undefined));
+  const branch = vault?.status?.branch.branch;
   const dropHere = useTreeDrag((s) => s.src !== null && node.is_dir && s.target === node.path);
 
   return (
@@ -190,6 +210,7 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
             <button
               className={cn(
                 "group/row flex w-full items-center gap-1.5 rounded-md py-1 pr-2 text-left text-[13px] hover:bg-muted",
+                vault && "mt-1 text-[11px] font-semibold tracking-wide uppercase",
                 (view === "attachment" ? attachment === node.path : openPath === node.path) && "bg-muted font-medium",
                 !node.is_dir && !isMarkdown(node.name) && "text-muted-foreground",
                 isBundleFile(node) && "text-muted-foreground/80 [&_svg]:opacity-50",
@@ -197,9 +218,9 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
                 dropHere && "bg-primary/15 ring-1 ring-primary/40",
               )}
               style={{ paddingLeft: depth * 12 + 6 }}
-              title={ignored ? "Ignored by git (and outside the bundle)" : undefined}
+              title={vault ? vault.root : ignored ? "Ignored by git (and outside the bundle)" : undefined}
               data-drop-dir={dir}
-              onPointerDown={(e) => startTreeDrag(e, node.path)}
+              onPointerDown={(e) => !vault && startTreeDrag(e, node.path)}
               onClick={() => {
                 if (suppressClick) return;
                 if (node.is_dir) setOpen(!expanded);
@@ -220,8 +241,14 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
           ) : (
             <span className="w-3.5 shrink-0" />
           )}
-          <Icon className={cn("size-4 shrink-0 opacity-70", outside && "opacity-40")} />
+          {vault ? <FolderGit2 className="size-4 shrink-0 opacity-70" /> : <Icon className={cn("size-4 shrink-0 opacity-70", outside && "opacity-40")} />}
           <span className={cn("truncate", st && STATUS_COLOR[st], outside && "text-muted-foreground")}>{node.name.replace(/\.md$/i, "")}</span>
+          {vault && branch && (
+            <span className="flex min-w-0 items-center gap-0.5 truncate text-[10px] font-normal tracking-normal text-muted-foreground normal-case">
+              <GitBranch className="size-3 shrink-0" />
+              {branch}
+            </span>
+          )}
           {outside && (
             <span className="shrink-0 rounded border border-dashed px-1 text-[9px] text-muted-foreground uppercase" title="Outside the OKF bundle: no index.md, log or validation">
               not in bundle
@@ -253,12 +280,12 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
           <ContextMenuItem onClick={() => void newNoteFlow(dir)}>New note</ContextMenuItem>
           <TemplateMenu dir={dir} />
           <ContextMenuItem onClick={() => void newFolderFlow(dir)}>New folder</ContextMenuItem>
-          {node.is_dir && depth === 0 && (
+          {topLevel && (
             <ContextMenuItem
               onClick={() =>
                 void useApp
                   .getState()
-                  .setExcluded(node.name, !outside)
+                  .setExcluded(node.path, !outside)
                   .then(() => toast.success(outside ? `/${node.name} is part of the bundle again` : `/${node.name} is now outside the bundle`))
                   .catch((e) => toast.error(String(e)))
               }
@@ -279,7 +306,7 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
           {!node.is_dir && !isMarkdown(node.name) && (
             <ContextMenuItem onClick={() => void openWithDefaultApp(node.path)}>Open with default app</ContextMenuItem>
           )}
-          {isRepo && (
+          {isRepo && !vault && (
             <ContextMenuItem
               onClick={() =>
                 void useApp
@@ -294,10 +321,33 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
           )}
           <ContextMenuItem onClick={() => openTerminal(dir)}>Open in terminal</ContextMenuItem>
           <ContextMenuItem onClick={() => void revealInFinder(node.path)}>Reveal in Finder</ContextMenuItem>
-          <ContextMenuItem onClick={() => void renameFlow(node.path)}>Rename…</ContextMenuItem>
-          <ContextMenuItem variant="destructive" onClick={() => void deleteFlow(node.path)}>
-            Delete…
-          </ContextMenuItem>
+          {vault ? (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={() => void openWindow([vault.root])}>Open in new window</ContextMenuItem>
+              <ContextMenuItem
+                onClick={async () => {
+                  if (
+                    await confirmAction({
+                      title: `Remove ${vault.name} from the workspace?`,
+                      description: "Only closes it in this window. The folder and its files stay on disk.",
+                      okLabel: "Remove",
+                    })
+                  )
+                    await useApp.getState().removeVault(vault.root).catch((e) => toast.error(String(e)));
+                }}
+              >
+                Remove from workspace
+              </ContextMenuItem>
+            </>
+          ) : (
+            <>
+              <ContextMenuItem onClick={() => void renameFlow(node.path)}>Rename…</ContextMenuItem>
+              <ContextMenuItem variant="destructive" onClick={() => void deleteFlow(node.path)}>
+                Delete…
+              </ContextMenuItem>
+            </>
+          )}
         </ContextMenuContent>
       </ContextMenu>
       {node.is_dir && expanded && (
@@ -333,6 +383,7 @@ export function toggleBundleFiles() {
 
 export function FileTree() {
   const tree = useApp((s) => s.tree);
+  const multi = useApp(isWorkspace);
   const rootDrop = useTreeDrag((s) => s.src !== null && s.target === "");
   const visible = useVisible();
   const showBundle = useApp((s) => s.settings.showBundleFiles);
@@ -343,7 +394,9 @@ export function FileTree() {
   );
   return (
     <ContextMenu>
-      <ContextMenuTrigger render={<div className={cn("min-h-full p-1.5", rootDrop && "bg-primary/5 ring-1 ring-primary/30 ring-inset")} data-drop-dir="" />}>
+      <ContextMenuTrigger
+        render={<div className={cn("min-h-full p-1.5", rootDrop && "bg-primary/5 ring-1 ring-primary/30 ring-inset")} data-drop-dir={multi ? undefined : ""} />}
+      >
         {visible(tree).map((n) => (
           <Node key={n.path} node={n} depth={0} statusMap={statusMap} />
         ))}
@@ -356,6 +409,8 @@ export function FileTree() {
         <ContextMenuItem onClick={() => void newFolderFlow("")}>New folder</ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onClick={toggleBundleFiles}>{showBundle ? "Hide" : "Show"} index.md and log.md</ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem onClick={() => void pickAndOpenFolder("add")}>Add folder to workspace…</ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
   );

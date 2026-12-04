@@ -10,6 +10,7 @@ import * as okf from "./okf";
 import { bundleLink, conceptMeta, dirname, type TreeNode } from "./okf";
 import { linkUpdatesForRename, movedPath } from "./links";
 import { invalidateVault, putNote, syncNotes, vaultFiles } from "./vault";
+import { isWorkspaceRoot, join, mountsOf, remapPath, rootsOf, splitPath, vaultTree, workspaceRoot } from "./workspace";
 
 export type { DiffTarget, NoteMode } from "./tabs";
 /** What the active tab shows (mirror of the active tab, see `mirror`). */
@@ -56,6 +57,24 @@ function saveJSON(key: string, v: unknown) {
   }
 }
 
+/** One vault of the window (a window shows one vault, or several as a workspace). */
+export interface Vault {
+  /** Mount name: first path segment of its files in a workspace, "" in a single-vault window. */
+  name: string;
+  /** Absolute folder. */
+  root: string;
+  /** "" or "name/": workspace path = prefix + vault path. */
+  prefix: string;
+  /** Top-level folders outside the OKF bundle (from `.notey.json`). */
+  excluded: string[];
+  /** Paths git ignores (see `gitApi.ignored`), vault-relative; they are outside the bundle too. */
+  ignored: string[];
+  isRepo: boolean;
+  /** Git status with vault-relative paths. */
+  status: StatusResult | null;
+  merging: boolean;
+}
+
 /** In-memory buffer of an open note (shared by all tabs showing it, like VS Code). */
 export interface Doc {
   content: string;
@@ -63,7 +82,9 @@ export interface Doc {
 }
 
 interface AppState {
+  /** Vault folder, or the virtual root of a workspace of several vaults (see lib/workspace.ts). */
   root: string | null;
+  vaults: Vault[];
   recent: string[];
   tree: TreeNode[];
   /** Editor groups (side by side) and their tabs. */
@@ -85,8 +106,11 @@ interface AppState {
   rightOpen: boolean;
   /** Terminal panel below the editor (see TerminalPanel). */
   terminalOpen: boolean;
+  /** Some vault is a git repository. */
   isRepo: boolean;
+  /** Git status of all vaults, with window paths. */
   status: StatusResult | null;
+  /** Some vault has a merge in progress. */
   merging: boolean;
   paletteOpen: boolean;
   settingsOpen: boolean;
@@ -94,24 +118,28 @@ interface AppState {
   settingsTab: SettingsTab;
   settings: Settings;
   issues: okf.Issue[] | null;
-  /** Top-level folders outside the OKF bundle (from `.notey.json`). */
-  excluded: string[];
-  /** Paths git ignores (see `gitApi.ignored`); they are outside the bundle too. */
-  ignored: string[];
   /** Vault search box text; `searchSeq` changes to focus it. */
   searchQuery: string;
   searchSeq: number;
   /** Request to put the cursor on a line of the note in tab `tabId`. */
   reveal: { tabId: string; line: number; seq: number } | null;
 
+  /** Opens one vault in this window (replacing what it shows). */
   openVault(root: string): Promise<void>;
+  /** Opens vault folders as this window's workspace. */
+  openWorkspace(roots: string[]): Promise<void>;
+  /** Adds a vault folder to this window's workspace (tabs stay open). */
+  addVault(root: string): Promise<void>;
+  /** Removes a vault folder from this window's workspace. */
+  removeVault(root: string): Promise<void>;
   closeVault(): void;
   refreshTree(): Promise<void>;
   refreshGit(): Promise<void>;
   /** Opens a note: a preview tab on single click, a normal tab with `{ pin: true }` (double click). */
   openFile(path: string, mode?: NoteMode, opts?: OpenOptions): Promise<void>;
   openAttachment(path: string, opts?: OpenOptions): void;
-  openRepoHistory(): void;
+  /** Opens the history of the repository `repo` (a vault's mount name; default: the current note's vault). */
+  openRepoHistory(repo?: string): void;
   showDiff(d: DiffTarget): void;
   /** Creates "Untitled.md" next to the current note and opens it in a new tab. */
   newBlankNote(): Promise<void>;
@@ -160,10 +188,13 @@ interface AppState {
 
   // OKF bundle commands
   rebuildIndex(dir: string): Promise<void>;
-  rebuildAllIndexes(): Promise<void>;
-  addLog(kind: okf.LogKind, path: string | null, text?: string): Promise<void>;
+  /** Rebuilds every index.md, only in the vault containing `at` if given. */
+  rebuildAllIndexes(at?: string): Promise<void>;
+  /** Appends to the log.md of the vault containing `at` (null: the current note's vault); `text` defaults to a link to `at`. */
+  addLog(kind: okf.LogKind, at: string | null, text?: string): Promise<void>;
   validate(): Promise<void>;
-  initBundle(): Promise<void>;
+  /** Initializes the bundle of the vault containing `at` (default: the current note's vault). */
+  initBundle(at?: string): Promise<void>;
 }
 
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -189,9 +220,62 @@ function mirror(layout: Layout, docs: Record<string, Doc>) {
 
 const layoutKey = (root: string) => `notey.layout:${root}`;
 
+type VaultsState = Pick<AppState, "root" | "vaults" | "openPath">;
+
+/** Vault containing the window path `path` and the path inside it (null for the workspace root). */
+export function vaultAt(s: Pick<AppState, "root" | "vaults">, path: string): { vault: Vault; rel: string } | null {
+  const l = s.root ? splitPath(s.root, path) : null;
+  const vault = l && s.vaults.find((v) => v.root === l.mount.root);
+  return vault ? { vault, rel: l.rel } : null;
+}
+
+/** The vault of the current note, else the first one. */
+export function currentVault(s: VaultsState): Vault | null {
+  return (s.openPath && vaultAt(s, s.openPath)?.vault) || s.vaults[0] || null;
+}
+
+/** Several vaults in this window. */
+export const isWorkspace = (s: Pick<AppState, "root">) => !!s.root && isWorkspaceRoot(s.root);
+
 /** Outside the OKF bundle: in an excluded top-level folder or ignored by git. */
-export function outsideBundle(s: { excluded: string[]; ignored: string[] }, path: string): boolean {
-  return !!path && (okf.isExcluded(path, s.excluded) || okf.isIgnored(path, s.ignored));
+export function outsideBundle(s: Pick<AppState, "root" | "vaults">, path: string): boolean {
+  const a = path ? vaultAt(s, path) : null;
+  return !!a?.rel && (okf.isExcluded(a.rel, a.vault.excluded) || okf.isIgnored(a.rel, a.vault.ignored));
+}
+
+/** A top-level folder of its vault that is kept outside the bundle. */
+export function isExcludedFolder(s: Pick<AppState, "root" | "vaults">, path: string): boolean {
+  const a = vaultAt(s, path);
+  return !!a?.rel && !a.rel.includes("/") && a.vault.excluded.includes(a.rel);
+}
+
+/** Git ignores the path (dimmed in the tree). */
+export function isIgnoredPath(s: Pick<AppState, "root" | "vaults">, path: string): boolean {
+  const a = vaultAt(s, path);
+  return !!a?.rel && okf.isIgnored(a.rel, a.vault.ignored);
+}
+
+/** Repository of the window path `path`: the vault folder and the path inside it, for git commands. */
+export function repoOf(path: string): { root: string; rel: string; vault: Vault } {
+  const s = useApp.getState();
+  const a = vaultAt(s, path) ?? (s.vaults[0] ? { vault: s.vaults[0], rel: path } : null);
+  if (!a) throw new Error("no vault open");
+  return { root: a.vault.root, rel: a.rel, vault: a.vault };
+}
+
+/** Git state of all vaults, as the single-repository fields the UI also uses. */
+function combinedGit(vaults: Vault[]): Pick<AppState, "isRepo" | "status" | "merging"> {
+  const repos = vaults.filter((v) => v.isRepo && v.status);
+  const status: StatusResult | null =
+    vaults.length === 1
+      ? vaults[0].status
+      : repos.length
+        ? {
+            branch: repos[0].status!.branch,
+            files: repos.flatMap((v) => v.status!.files.map((f) => ({ ...f, path: v.prefix + f.path, from: f.from && v.prefix + f.from }))),
+          }
+        : null;
+  return { isRepo: vaults.some((v) => v.isRepo), status, merging: vaults.some((v) => v.merging) };
 }
 
 /** Per-vault settings committed with the notes. */
@@ -213,6 +297,24 @@ export const useApp = create<AppState>((set, get) => {
     if (!r) throw new Error("no vault open");
     return r;
   };
+
+  /** Vault of a window path; "" in a workspace means the current note's vault. */
+  const bundle = (path: string) => {
+    const a = vaultAt(get(), path) ?? (path === "" && currentVault(get()) ? { vault: currentVault(get())!, rel: "" } : null);
+    if (!a) throw new Error(`/${path} is not inside a vault`);
+    return { ...a, at: (rel: string) => join(a.vault.prefix, rel) };
+  };
+
+  /** Folder for "new note / folder" at the top: the workspace root means the current note's vault. */
+  const targetDir = (dir: string) => (dir === "" && isWorkspace(get()) ? (currentVault(get())?.name ?? "") : dir);
+
+  /** Switches the window to other vault folders, keeping the open tabs of the vaults that stay. */
+  async function moveWorkspace(from: string, roots: string[]) {
+    await get().saveAll().catch(() => undefined);
+    const to = workspaceRoot(roots);
+    saveJSON(layoutKey(to), T.serialize(T.mapPaths(get().layout, remapPath(from, to))));
+    await get().openWorkspace(roots);
+  }
 
   /** Applies a new layout and/or buffers, keeps the mirror in sync and persists the tabs. */
   function commit(layout: Layout, docs: Record<string, Doc> = get().docs, extra: Partial<AppState> = {}) {
@@ -260,8 +362,9 @@ export const useApp = create<AppState>((set, get) => {
           const text = await fs.readOrNull(root(), path);
           if (text) title = conceptMeta(path, text).title;
         }
-        const link = kind === "Deletion" ? `\`/${path}\`` : bundleLink(path, title);
-        await get().addLog(kind, null, extra ? `${link} ${extra}` : link);
+        const rel = bundle(path).rel;
+        const link = kind === "Deletion" ? `\`/${rel}\`` : bundleLink(rel, title);
+        await get().addLog(kind, path, extra ? `${link} ${extra}` : link);
       }
       if (settings.autoIndex) {
         await get().refreshTree();
@@ -278,6 +381,7 @@ export const useApp = create<AppState>((set, get) => {
 
   return {
     root: null,
+    vaults: [],
     recent: loadJSON<{ list: string[] }>("notey.recent", { list: [] }).list,
     tree: [],
     layout: initial,
@@ -297,8 +401,6 @@ export const useApp = create<AppState>((set, get) => {
     settingsTab: "general",
     settings: loadJSON("notey.settings", DEFAULT_SETTINGS),
     issues: null,
-    excluded: [],
-    ignored: [],
     searchQuery: "",
     searchSeq: 0,
     reveal: null,
@@ -306,14 +408,33 @@ export const useApp = create<AppState>((set, get) => {
     set: (p) => set(p),
 
     async openVault(r) {
+      await get().openWorkspace([r]);
+    },
+
+    async openWorkspace(roots) {
+      roots = [...new Set(roots)];
+      if (!roots.length) return get().closeVault();
       if (get().root) await get().saveAll().catch(() => undefined);
-      const recent = [r, ...get().recent.filter((x) => x !== r)].slice(0, 8);
+      const r = workspaceRoot(roots);
+      const recent = [...roots, ...get().recent.filter((x) => !roots.includes(x))].slice(0, Math.max(8, roots.length));
       saveJSON("notey.recent", { list: recent });
-      saveJSON("notey.lastVault", { path: r });
+      saveJSON("notey.lastVault", { path: roots[0], roots });
       // Read the saved tabs before anything commits (commit persists the layout).
       let layout = loadJSON<Layout | null>(layoutKey(r), null);
       invalidateVault();
-      set({ root: r, recent, issues: null, excluded: await readVaultConfig(r).then((c) => c.excluded) });
+      const vaults: Vault[] = await Promise.all(
+        mountsOf(r).map(async (m) => ({
+          name: m.name,
+          root: m.root,
+          prefix: m.name ? `${m.name}/` : "",
+          excluded: (await readVaultConfig(m.root)).excluded,
+          ignored: [],
+          isRepo: false,
+          status: null,
+          merging: false,
+        })),
+      );
+      set({ root: r, vaults, recent, issues: null, isRepo: false, status: null, merging: false });
       commit(T.emptyLayout(), {});
       await get().refreshTree();
       await get().refreshGit();
@@ -329,14 +450,30 @@ export const useApp = create<AppState>((set, get) => {
           }
         commit(layout, docs);
       }
-      if (!T.activeTab(get().layout) && (await fs.exists(r, "index.md"))) await get().openFile("index.md");
+      if (!T.activeTab(get().layout) && !isWorkspaceRoot(r) && (await fs.exists(r, "index.md"))) await get().openFile("index.md");
+    },
+
+    async addVault(path) {
+      const cur = get().root;
+      if (!cur) return get().openVault(path);
+      const roots = rootsOf(cur);
+      if (roots.includes(path)) return void toast.info(`${path} is already open in this window`);
+      await moveWorkspace(cur, [...roots, path]);
+    },
+
+    async removeVault(path) {
+      const cur = get().root;
+      if (!cur) return;
+      const roots = rootsOf(cur).filter((x) => x !== path);
+      if (!roots.length) return get().closeVault();
+      await moveWorkspace(cur, roots);
     },
 
     closeVault() {
       void get().saveAll();
       saveJSON("notey.lastVault", { path: null });
       const layout = T.emptyLayout();
-      set({ root: null, tree: [], status: null, isRepo: false, layout, docs: {}, ...mirror(layout, {}) });
+      set({ root: null, vaults: [], tree: [], status: null, isRepo: false, merging: false, layout, docs: {}, ...mirror(layout, {}) });
     },
 
     async refreshTree() {
@@ -345,10 +482,17 @@ export const useApp = create<AppState>((set, get) => {
 
     async refreshGit() {
       const r = root();
-      const isRepo = await gitApi.isRepo(r);
-      if (!isRepo) return set({ isRepo, status: null, merging: false, ignored: [] });
-      const [status, merging, ignored] = await Promise.all([gitApi.status(r), gitApi.mergeInProgress(r), gitApi.ignored(r)]);
-      set({ isRepo, status, merging, ...(ignored.join("\0") !== get().ignored.join("\0") ? { ignored } : {}) });
+      const vaults = await Promise.all(
+        get().vaults.map(async (v): Promise<Vault> => {
+          const isRepo = await gitApi.isRepo(v.root);
+          if (!isRepo) return { ...v, isRepo, status: null, merging: false, ignored: [] };
+          const [status, merging, ignored] = await Promise.all([gitApi.status(v.root), gitApi.mergeInProgress(v.root), gitApi.ignored(v.root)]);
+          // Same array when unchanged, so the tree does not re-render on every status refresh.
+          return { ...v, isRepo, status, merging, ignored: ignored.join("\0") === v.ignored.join("\0") ? v.ignored : ignored };
+        }),
+      );
+      if (get().root !== r) return; // another vault was opened meanwhile
+      set({ vaults, ...combinedGit(vaults) });
     },
 
     async openFile(path, mode, opts = {}) {
@@ -369,8 +513,9 @@ export const useApp = create<AppState>((set, get) => {
       void gcDocs();
     },
 
-    openRepoHistory() {
-      commit(T.open(get().layout, { kind: "repo-history", path: null }, { pin: true }));
+    openRepoHistory(repo) {
+      const path = isWorkspace(get()) ? (repo ?? currentVault(get())?.name ?? null) : null;
+      commit(T.open(get().layout, { kind: "repo-history", path }, { pin: true }));
       void gcDocs();
     },
 
@@ -380,7 +525,7 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     async newBlankNote() {
-      const dir = get().openPath ? dirname(get().openPath!) : "";
+      const dir = targetDir(get().openPath ? dirname(get().openPath!) : "");
       const name = await freeName(root(), dir, "Untitled.md");
       const path = okf.joinPath(dir, name);
       await fs.write(root(), path, okf.newConceptTemplate(name.replace(/\.md$/, "")));
@@ -424,7 +569,7 @@ export const useApp = create<AppState>((set, get) => {
         const b = conceptMeta(path, content);
         const metaChanged = a.title !== b.title || a.description !== b.description || a.type !== b.type || a.status !== b.status;
         // Log one Update per file and day (appendLog dedupes); refresh the index only if listing data changed.
-        if (get().settings.autoLog) await get().addLog("Update", null, bundleLink(path, b.title));
+        if (get().settings.autoLog) await get().addLog("Update", path, bundleLink(bundle(path).rel, b.title));
         if (metaChanged && get().settings.autoIndex && (await fs.exists(root(), okf.joinPath(dirname(path), "index.md"))))
           await get().rebuildIndex(dirname(path));
       }
@@ -483,6 +628,7 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     async createNote(dir, name, type) {
+      dir = targetDir(dir);
       const file = /\.mdx?$/i.test(name) ? name : `${name}.md`;
       const path = okf.joinPath(dir, file);
       if (await fs.exists(root(), path)) throw new Error(`${path} already exists`);
@@ -507,6 +653,7 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     async createFolder(dir, name) {
+      dir = targetDir(dir);
       const path = okf.joinPath(dir, name);
       await fs.mkdir(root(), path);
       if (get().settings.autoIndex && !outsideBundle(get(), path)) {
@@ -524,9 +671,16 @@ export const useApp = create<AppState>((set, get) => {
       const affected = (p: string) => p === from || p.startsWith(`${from}/`);
       for (const p of Object.keys(get().docs)) if (affected(p)) await get().saveDoc(p);
       // Links are computed on the old paths (unsaved buffers included) and written after the move.
-      const updates = get().settings.updateLinks
-        ? linkUpdatesForRename(await vaultFiles(root(), get().tree, get().docs), from, to)
-        : new Map<string, string>();
+      const src = bundle(from);
+      if (src.vault !== bundle(to).vault) throw new Error("Moving between vaults is not supported; copy the file instead");
+      let updates = new Map<string, string>();
+      if (get().settings.updateLinks) {
+        // Per vault, on vault paths: absolute links (`/a.md`) start at the vault root.
+        const p = src.vault.prefix;
+        const files = new Map<string, string>();
+        for (const [k, v] of await vaultFiles(root(), get().tree, get().docs)) if (k.startsWith(p)) files.set(k.slice(p.length), v);
+        updates = new Map([...linkUpdatesForRename(files, src.rel, bundle(to).rel)].map(([k, v]) => [p + k, v] as const));
+      }
       await fs.rename(root(), from, to);
       const move = movedPath(from, to);
       const docs: Record<string, Doc> = {};
@@ -624,7 +778,9 @@ export const useApp = create<AppState>((set, get) => {
 
     async rebuildIndex(dir) {
       const r = root();
+      dir = targetDir(dir);
       if (dir && outsideBundle(get(), dir)) throw new Error(`/${dir} is outside the bundle`);
+      const relDir = bundle(dir).rel;
       const tree = await fs.tree(r);
       const level = okf.findDir(tree, dir) ?? [];
       const subdirs = await Promise.all(
@@ -646,7 +802,7 @@ export const useApp = create<AppState>((set, get) => {
       );
       const indexPath = okf.joinPath(dir, "index.md");
       const existing = await fs.readOrNull(r, indexPath);
-      const next = okf.renderIndex(existing, dir, okf.buildIndexBlock(subdirs, concepts));
+      const next = okf.renderIndex(existing, relDir, okf.buildIndexBlock(subdirs, concepts));
       if (next !== existing) {
         await fs.write(r, indexPath, next);
         putNote(indexPath, next);
@@ -655,23 +811,29 @@ export const useApp = create<AppState>((set, get) => {
       set({ tree: await fs.tree(r) });
     },
 
-    async rebuildAllIndexes() {
-      const dirs = okf.allDirs(await fs.tree(root())).filter((d) => !d || !outsideBundle(get(), d));
+    async rebuildAllIndexes(at) {
+      const only = at === undefined ? null : bundle(at).vault;
+      const dirs = okf
+        .allDirs(await fs.tree(root()))
+        .filter((d) => (d ? !outsideBundle(get(), d) : !isWorkspace(get())))
+        .filter((d) => !only || vaultAt(get(), d)?.vault === only);
       // Deepest first so parent folder descriptions see fresh child indexes.
       for (const d of dirs.sort((a, b) => b.split("/").length - a.split("/").length)) await get().rebuildIndex(d);
       void get().refreshGit();
       toast.success(`Rebuilt ${dirs.length} index.md file${dirs.length === 1 ? "" : "s"}`);
     },
 
-    async addLog(kind, path, text) {
+    async addLog(kind, at, text) {
       const r = root();
-      const existing = await fs.readOrNull(r, "log.md");
-      const what = text ?? (path ? bundleLink(path) : "");
+      const b = bundle(at ?? "");
+      const logPath = b.at("log.md");
+      const existing = await fs.readOrNull(r, logPath);
+      const what = text ?? (at ? bundleLink(b.rel) : "");
       const next = okf.appendLog(existing, okf.today(), `**${kind}**: ${what}`);
       if (next !== existing) {
-        await fs.write(r, "log.md", next);
-        putNote("log.md", next);
-        refreshDocFromDisk("log.md", next);
+        await fs.write(r, logPath, next);
+        putNote(logPath, next);
+        refreshDocFromDisk(logPath, next);
         if (existing === null) await get().refreshTree();
       }
     },
@@ -679,27 +841,35 @@ export const useApp = create<AppState>((set, get) => {
     async validate() {
       const r = root();
       const tree = await fs.tree(r);
-      const files = new Map<string, string>();
-      await Promise.all(okf.allMarkdown(tree).map(async (p) => files.set(p, (await fs.readOrNull(r, p)) ?? "")));
-      const issues = okf.validateBundle(tree, files, new Date(), (p) => outsideBundle(get(), p));
+      const issues: okf.Issue[] = [];
+      // Each vault is its own bundle: validate it on vault paths, report window paths.
+      for (const v of get().vaults) {
+        const sub = vaultTree(tree, v.prefix);
+        const files = new Map<string, string>();
+        await Promise.all(okf.allMarkdown(sub).map(async (p) => files.set(p, (await fs.readOrNull(r, v.prefix + p)) ?? "")));
+        for (const i of okf.validateBundle(sub, files, new Date(), (p) => outsideBundle(get(), v.prefix + p))) issues.push({ ...i, path: v.prefix + i.path });
+      }
       set({ issues, rightTab: "okf", rightOpen: true, tree });
     },
 
-    async setExcluded(folder, exclude) {
-      if (folder.includes("/")) throw new Error("Only top-level folders can be kept outside the bundle");
-      const r = root();
-      const config = await readVaultConfig(r);
+    async setExcluded(path, exclude) {
+      const { vault, rel: folder } = bundle(path);
+      if (!folder || folder.includes("/")) throw new Error("Only top-level folders can be kept outside the bundle");
+      const config = await readVaultConfig(vault.root);
       const excluded = exclude ? [...new Set([...config.excluded, folder])].sort() : config.excluded.filter((f) => f !== folder);
-      await fs.write(r, VAULT_CONFIG, `${JSON.stringify({ ...config.raw, excluded }, null, 2)}\n`);
-      set({ excluded, issues: null });
+      await fs.write(vault.root, VAULT_CONFIG, `${JSON.stringify({ ...config.raw, excluded }, null, 2)}\n`);
+      set({ vaults: get().vaults.map((v) => (v === vault ? { ...v, excluded } : v)), issues: null });
       // The root index lists top-level folders.
-      if (get().settings.autoIndex && (await fs.exists(r, "index.md"))) await get().rebuildIndex("");
+      const rootDir = join(vault.prefix, "");
+      if (get().settings.autoIndex && (await fs.exists(vault.root, "index.md"))) await get().rebuildIndex(rootDir);
       void get().refreshGit();
     },
 
     async setIgnored(path, isDir, ignore) {
-      const r = root();
-      const entry = `/${path}${isDir ? "/" : ""}`;
+      const { vault, rel } = bundle(path);
+      const r = vault.root;
+      if (!rel) throw new Error("A vault folder cannot ignore itself");
+      const entry = `/${rel}${isDir ? "/" : ""}`;
       const text = (await fs.readOrNull(r, ".gitignore")) ?? "";
       const lines = text.split("\n");
       let next: string;
@@ -708,34 +878,37 @@ export const useApp = create<AppState>((set, get) => {
         next = `${text}${text && !text.endsWith("\n") ? "\n" : ""}${entry}\n`;
       } else {
         const kept = lines.filter((l) => l.trim() !== entry && l.trim() !== entry.replace(/^\//, ""));
-        if (kept.length === lines.length) throw new Error(`/${path} is ignored by a pattern, not its own line; edit .gitignore in Settings → Git`);
+        if (kept.length === lines.length) throw new Error(`/${rel} is ignored by a pattern, not its own line; edit .gitignore in Settings → Git`);
         next = kept.join("\n");
       }
       await fs.write(r, ".gitignore", next);
       // .gitignore does not apply to tracked files: stop tracking (staged, the file stays on disk).
-      if (ignore && get().isRepo && (await gitRaw(r, ["ls-files", "--error-unmatch", "--", path])).code === 0) {
-        await gitApi.untrack(r, path);
-        toast.info(`/${path} is no longer tracked (staged removal; the file stays on disk)`);
+      if (ignore && vault.isRepo && (await gitRaw(r, ["ls-files", "--error-unmatch", "--", rel])).code === 0) {
+        await gitApi.untrack(r, rel);
+        toast.info(`/${rel} is no longer tracked (staged removal; the file stays on disk)`);
       }
       // Un-ignoring undoes a still-staged untrack from above.
-      if (!ignore && get().status?.files.some((f) => (f.path === path || f.path.startsWith(`${path}/`)) && f.index === "D"))
-        await gitApi.unstage(r, [path]);
+      if (!ignore && vault.status?.files.some((f) => (f.path === rel || f.path.startsWith(`${rel}/`)) && f.index === "D"))
+        await gitApi.unstage(r, [rel]);
       await get().refreshGit();
       const dir = dirname(path);
-      if (get().settings.autoIndex && !outsideBundle(get(), dir || "") && (await fs.exists(r, okf.joinPath(dir, "index.md")))) await get().rebuildIndex(dir);
+      if (get().settings.autoIndex && !outsideBundle(get(), dir) && (await fs.exists(root(), okf.joinPath(dir, "index.md")))) await get().rebuildIndex(dir);
     },
 
-    async initBundle() {
-      const r = root();
-      if (!(await fs.exists(r, "log.md"))) {
-        await fs.write(r, "log.md", okf.appendLog(null, okf.today(), "**Creation**: Initialized OKF bundle"));
+    async initBundle(at = "") {
+      const { vault } = bundle(at);
+      if (!(await fs.exists(vault.root, "log.md"))) {
+        await fs.write(vault.root, "log.md", okf.appendLog(null, okf.today(), "**Creation**: Initialized OKF bundle"));
       }
-      await get().rebuildAllIndexes();
+      await get().rebuildAllIndexes(join(vault.prefix, ""));
       await get().refreshTree();
     },
   };
 });
 
-export function lastVault(): string | null {
-  return loadJSON<{ path: string | null }>("notey.lastVault", { path: null }).path;
+/** Vault folders of the last window that was open. */
+export function lastVault(): string[] | null {
+  const v = loadJSON<{ path: string | null; roots?: string[] }>("notey.lastVault", { path: null });
+  if (!v.path) return null;
+  return Array.isArray(v.roots) && v.roots.length ? v.roots : [v.path];
 }

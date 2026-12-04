@@ -8,9 +8,11 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 struct Session {
+    /// Label of the window the terminal belongs to; it gets the output and closing it ends the shell.
+    owner: String,
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
@@ -78,29 +80,33 @@ fn spawn(
         }
         on_exit();
     });
-    Ok(Session { master: pair.master, writer, child })
+    Ok(Session { owner: String::new(), master: pair.master, writer, child })
 }
 
 /// Opens a terminal in the vault folder `dir` (relative, "" = vault root). Returns its id.
 #[tauri::command]
-pub fn term_open(app: AppHandle, state: State<'_, TermState>, root: String, dir: String, cols: u16, rows: u16) -> Result<u32, String> {
+pub fn term_open(app: AppHandle, window: WebviewWindow, state: State<'_, TermState>, root: String, dir: String, cols: u16, rows: u16) -> Result<u32, String> {
     let cwd = resolve(&root, &dir)?;
     let cwd = if cwd.is_dir() { cwd } else { std::path::PathBuf::from(&root) };
     let id = state.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let label = window.label().to_string();
     let out = app.clone();
+    let out_label = label.clone();
+    let exit_label = label.clone();
     let sessions = state.sessions.clone();
-    let session = spawn(
+    let mut session = spawn(
         &cwd,
         cols.max(2),
         rows.max(2),
         move |data| {
-            let _ = out.emit("term://data", Data { id, data });
+            let _ = out.emit_to(out_label.as_str(), "term://data", Data { id, data });
         },
         move || {
             sessions.lock().map(|mut s| s.remove(&id)).ok();
-            let _ = app.emit("term://exit", id);
+            let _ = app.emit_to(exit_label.as_str(), "term://exit", id);
         },
     )?;
+    session.owner = label;
     state.sessions.lock().map_err(|e| e.to_string())?.insert(id, session);
     Ok(id)
 }
@@ -128,6 +134,20 @@ pub fn term_close(state: State<'_, TermState>, id: u32) -> Result<(), String> {
         let _ = s.child.kill();
     }
     Ok(())
+}
+
+impl TermState {
+    /// Ends the shells of a closed window.
+    pub fn close_window(&self, label: &str) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            let ids: Vec<u32> = sessions.iter().filter(|(_, s)| s.owner == label).map(|(id, _)| *id).collect();
+            for id in ids {
+                if let Some(mut s) = sessions.remove(&id) {
+                    let _ = s.child.kill();
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

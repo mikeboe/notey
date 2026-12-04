@@ -11,14 +11,14 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command";
-import { useApp } from "@/lib/store";
+import { currentVault, useApp } from "@/lib/store";
 import { allMarkdown, dirname, OKF_TYPES } from "@/lib/okf";
 import { lastEditor } from "@/components/editor/MarkdownEditor";
 import { insertLink, insertTable, toggleWrap } from "@/components/editor/editing";
 import { openTerminal, toggleTerminal } from "@/components/editor/TerminalPanel";
 import { newFolderFlow, newNoteFlow, renameFlow, deleteFlow } from "@/components/sidebar/FileTree";
 import { addLogFlow } from "@/components/properties/OkfPanel";
-import { pickFolder } from "@/lib/backend";
+import { pickAndOpenFolder } from "@/lib/openFolder";
 import { searchVault } from "@/lib/links";
 import { vaultFiles } from "@/lib/vault";
 
@@ -140,14 +140,18 @@ export const COMMANDS: Command[] = [
   { id: "rename", label: "Rename current note", keys: "f2", run: () => renameFlow(useApp.getState().openPath!), when: () => !!useApp.getState().openPath },
   { id: "delete", label: "Delete current note", run: () => deleteFlow(useApp.getState().openPath!), when: () => !!useApp.getState().openPath },
   { id: "settings", label: "Settings", keys: "mod+,", run: () => useApp.getState().set({ settingsOpen: true }) },
+  // With a vault open, asks whether to add the folder to this workspace or open a new window.
+  { id: "open-vault", label: "Open another vault…", keys: "mod+o", run: () => pickAndOpenFolder() },
+  { id: "add-vault", label: "Add folder to workspace…", run: () => pickAndOpenFolder("add"), when: () => !!useApp.getState().root },
+  { id: "new-window", label: "Open folder in new window…", run: () => pickAndOpenFolder("window") },
   {
-    id: "open-vault",
-    label: "Open another vault…",
-    keys: "mod+o",
-    run: async () => {
-      const p = await pickFolder();
-      if (p) await useApp.getState().openVault(p);
+    id: "remove-vault",
+    label: "Remove current note's vault from the workspace",
+    run: () => {
+      const v = currentVault(useApp.getState());
+      if (v) return useApp.getState().removeVault(v.root);
     },
+    when: () => useApp.getState().vaults.length > 1,
   },
 ];
 
