@@ -3,7 +3,8 @@
  * them, and linked with a relative Markdown link (images as `![](…)`).
  */
 import { fs } from "./backend";
-import { basename, dirname, joinPath, resolveLink } from "./okf";
+import { basename, dirname, joinPath } from "./okf";
+import { resolveVaultLink } from "./workspace";
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
 const MIME: Record<string, string> = {
@@ -91,7 +92,7 @@ const cache = new Map<string, Promise<string | null>>();
 export function imageDataUrl(root: string, notePath: string, src: string): Promise<string | null> {
   if (/^(https?:|data:)/i.test(src)) return Promise.resolve(src);
   if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return Promise.resolve(null);
-  const path = resolveLink(notePath, src);
+  const path = resolveVaultLink(root, notePath, src);
   if (!path) return Promise.resolve(null);
   const key = `${root}\n${path}`;
   let p = cache.get(key);

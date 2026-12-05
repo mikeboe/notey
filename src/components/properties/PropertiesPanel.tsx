@@ -11,7 +11,7 @@ import { Separator } from "@/components/ui/separator";
 import { splitFrontmatter, updateFrontmatter, type FrontmatterData } from "@/lib/frontmatter";
 import { OKF_STATUS, OKF_TYPES, RESERVED, allMarkdown, basename } from "@/lib/okf";
 import { fs, gitRaw } from "@/lib/backend";
-import { useApp } from "@/lib/store";
+import { repoOf, useApp } from "@/lib/store";
 import { KNOWN_KEYS, asList, fromLocalInput, nowIso, toLocalInput, trustTier, type Actor } from "./okfFields";
 
 interface Source {
@@ -132,7 +132,7 @@ export function PropertiesPanel() {
   const tier = trustTier(data.verified);
 
   const markVerified = async () => {
-    const email = root ? (await gitRaw(root, ["config", "user.email"])).stdout.trim() : "";
+    const email = root && path ? (await gitRaw(repoOf(path).root, ["config", "user.email"])).stdout.trim() : "";
     const by = `human:${email || "me"}`;
     patch({ verified: [...verified, { by, at: nowIso() }] });
   };

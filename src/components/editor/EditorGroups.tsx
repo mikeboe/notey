@@ -23,7 +23,7 @@ import { AttachmentView } from "./AttachmentView";
 import { startTabDrag, useTabDrag } from "./tabDrag";
 
 function tabTitle(t: Tab) {
-  if (t.kind === "repo-history") return "Repository history";
+  if (t.kind === "repo-history") return t.path ? `History: ${t.path}` : "Repository history";
   const name = basename(t.path ?? "").replace(/\.mdx?$/i, "");
   return t.kind === "diff" ? `${name} (${t.diff?.left.label} ↔ ${t.diff?.right.label})` : name;
 }
@@ -340,7 +340,7 @@ function GroupView({ group }: { group: Group }) {
           ) : tab.kind === "diff" ? (
             <DiffTab tab={tab} />
           ) : (
-            <HistoryView path={null} />
+            <HistoryView path={null} repo={tab.path ?? ""} />
           )}
         </ErrorBoundary>
         <DropHighlight group={group} />

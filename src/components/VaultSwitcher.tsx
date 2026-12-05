@@ -19,7 +19,7 @@ export function openVaultSwitcher(target?: Target) {
 
 /** Opens `path` in this window or a new one (a window that already shows it is focused instead). */
 async function openIn(target: Target, path: string) {
-  if (target === "new") await openWindow(path);
+  if (target === "new") await openWindow([path]);
   else await useApp.getState().openVault(path);
 }
 

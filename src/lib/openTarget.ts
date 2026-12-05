@@ -2,7 +2,8 @@
 import { toast } from "sonner";
 import { fs, isTauri } from "./backend";
 import { isImagePath } from "./attachments";
-import { isMarkdown, resolveLink } from "./okf";
+import { isMarkdown } from "./okf";
+import { resolveVaultLink } from "./workspace";
 import { useApp } from "./store";
 import type { OpenOptions } from "./tabs";
 
@@ -43,9 +44,9 @@ export async function followLink(fromPath: string, href: string) {
     if (/^(https?|mailto):/i.test(href)) return await openExternalUrl(href);
     if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return toast.info(`Not opening ${href.split(":")[0]}: links`);
     if (href.startsWith("#")) return;
-    const target = resolveLink(fromPath, href);
-    if (!target) return;
     const root = useApp.getState().root;
+    const target = root ? resolveVaultLink(root, fromPath, href) : null;
+    if (!target) return;
     if (root && !(await fs.exists(root, target))) return toast.info(`/${target} does not exist`);
     await openVaultFile(target);
   } catch (e) {

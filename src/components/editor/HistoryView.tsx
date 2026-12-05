@@ -6,7 +6,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { gitApi } from "@/lib/backend";
 import type { Commit } from "@/lib/gitparse";
-import { useApp } from "@/lib/store";
+import { repoOf, useApp, vaultAt } from "@/lib/store";
 import { DiffViewer } from "./DiffViewer";
 import { confirmAction } from "@/components/PromptDialog";
 
@@ -23,9 +23,12 @@ function relTime(iso: string) {
  * File history (when a note is open) or repository history (no note open):
  * pick a commit on the left and see what it changed on the right.
  */
-export function HistoryView({ path }: { path: string | null }) {
-  const root = useApp((s) => s.root)!;
-  const isRepo = useApp((s) => s.isRepo);
+export function HistoryView({ path, repo = "" }: { path: string | null; repo?: string }) {
+  // Git works per vault: its folder and the note's path inside it.
+  const vault = useApp((s) => (vaultAt(s, path ?? repo) ?? (s.vaults[0] ? { vault: s.vaults[0] } : null))?.vault);
+  const root = vault?.root ?? "";
+  const isRepo = !!vault?.isRepo;
+  const relPath = path === null ? null : repoOf(path).rel;
   const content = useApp((s) => (path ? (s.docs[path]?.content ?? "") : ""));
   const [commits, setCommits] = useState<Commit[]>([]);
   const [sel, setSel] = useState<Commit | null>(null);
@@ -41,11 +44,11 @@ export function HistoryView({ path }: { path: string | null }) {
     setPair(null);
     setSelFile(null);
     if (!isRepo) return;
-    void gitApi.log(root, path ?? undefined).then((c) => {
+    void gitApi.log(root, relPath ?? undefined).then((c) => {
       setCommits(c);
       setSel(c[0] ?? null);
     });
-  }, [root, path, isRepo]);
+  }, [root, relPath, isRepo]);
 
   useEffect(() => {
     if (!sel || path) return;
@@ -59,7 +62,7 @@ export function HistoryView({ path }: { path: string | null }) {
     if (!sel || !filePath) return setPair(null);
     let cancelled = false;
     void (async () => {
-      const at = path ? await gitApi.pathAt(root, sel.hash, path) : filePath;
+      const at = relPath ? await gitApi.pathAt(root, sel.hash, relPath) : filePath!;
       const right = await gitApi.show(root, sel.hash, at);
       let left: string;
       let leftLabel: string;
@@ -88,7 +91,7 @@ export function HistoryView({ path }: { path: string | null }) {
       okLabel: "Restore",
     });
     if (!ok) return;
-    const text = await gitApi.show(root, sel.hash, await gitApi.pathAt(root, sel.hash, path));
+    const text = await gitApi.show(root, sel.hash, await gitApi.pathAt(root, sel.hash, relPath!));
     const st = useApp.getState();
     st.setDocContent(path, text);
     await st.saveDoc(path);
@@ -100,7 +103,7 @@ export function HistoryView({ path }: { path: string | null }) {
     <div className="flex h-full min-h-0">
       <div className="w-72 shrink-0 overflow-auto border-r">
         <div className="sticky top-0 border-b bg-background px-3 py-2 text-xs font-semibold text-muted-foreground">
-          {path ? `History of ${path}` : "Repository history"} · {commits.length}
+          {path ? `History of ${path}` : `Repository history${repo ? ` of ${repo}` : ""}`} · {commits.length}
         </div>
         {commits.map((c) => (
           <button

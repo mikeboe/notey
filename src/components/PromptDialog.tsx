@@ -11,6 +11,8 @@ interface Req {
   confirmOnly?: boolean;
   destructive?: boolean;
   okLabel?: string;
+  /** Buttons instead of OK (see `askChoice`); the first is the default. */
+  choices?: { value: string; label: string }[];
   resolve(v: string | null): void;
 }
 
@@ -26,6 +28,13 @@ export async function confirmAction(opts: Omit<Req, "resolve" | "confirmOnly" | 
     usePrompt.setState({ req: { ...opts, confirmOnly: true, resolve } }),
   );
   return v !== null;
+}
+
+/** Asks the user to pick one of `choices` (null when cancelled). */
+export function askChoice<T extends string>(opts: { title: string; description?: string; choices: { value: T; label: string }[] }): Promise<T | null> {
+  return new Promise((resolve) =>
+    usePrompt.setState({ req: { ...opts, confirmOnly: true, resolve: resolve as (v: string | null) => void } }),
+  );
 }
 
 export function PromptDialog() {
@@ -45,7 +54,8 @@ export function PromptDialog() {
           className="space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (req?.confirmOnly) close("ok");
+            if (req?.choices) close(req.choices[0].value);
+            else if (req?.confirmOnly) close("ok");
             else if (value.trim()) close(value.trim());
           }}
         >
@@ -68,9 +78,23 @@ export function PromptDialog() {
             <Button type="button" variant="outline" onClick={() => close(null)}>
               Cancel
             </Button>
-            <Button type="submit" variant={req?.destructive ? "destructive" : "default"}>
-              {req?.okLabel ?? "OK"}
-            </Button>
+            {req?.choices ? (
+              req.choices.map((c, i) =>
+                i === 0 ? (
+                  <Button key={c.value} type="submit" autoFocus>
+                    {c.label}
+                  </Button>
+                ) : (
+                  <Button key={c.value} type="button" variant="outline" onClick={() => close(c.value)}>
+                    {c.label}
+                  </Button>
+                ),
+              )
+            ) : (
+              <Button type="submit" variant={req?.destructive ? "destructive" : "default"}>
+                {req?.okLabel ?? "OK"}
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>
