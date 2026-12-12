@@ -60,6 +60,11 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-12 | Sidecar gets hidden dev/test flags (`--test-sources`, `--test-engine scripted`); debug builds of Notey honour `NOTEY_RECORDER_PATH`, so the full flow runs on Linux with WAV sources | Makes phases 1–3 verifiable without a Mac. Class A, dev-only |
 | 2026-12-12 | The supervisor compiles on every platform (for tests); availability is gated at runtime | Testability on Linux. Class A |
 | 2026-12-12 | Specification finalized; committed on branch spec/001-meeting-transcription with a PR | User choice |
+| 2026-12-12 | Implementation: branch feat/001-meeting-transcription from 38d73f5 (diff base); Standard mode, tasks run sequentially (one Cargo workspace, 2 CPUs, tight disk); builds with CARGO_PROFILE_DEV_DEBUG=0 | Class A |
+| 2026-12-12 | Phase 1 refinements accepted: protocol JSON stream "me"/"them", t0 RFC3339 string, optional detail, free-form error.code; writer normalises whitespace; watermark = start of oldest unsubmitted chunk; idle sources report time via empty frames; WAV header flushed every ≥0.1 s; engine fed strictly in start order; list_pending returns Recoverable/DiscardOnly; discard(sessions_dir, id) validates contents; recovery skips already-finished transcripts | Reviewed and approved per task. Class A |
+| 2026-12-12 | Phase 1 drift fixes: spool refused anywhere inside the vault (not only transcripts/); VAD failure keeps degraded 20 s cuts but emits error VAD_FAILED once; untranscribedSeconds = max over streams | Drift check; privacy rule; Class A |
+| 2026-12-12 | Ledgered drift: extra error codes SOURCE_FAILED/SPOOL_FAILED/CAPTURE_FAILED/WRITE_FAILED/CLEANUP_FAILED/VAD_FAILED (non-terminal); `present` on both streams; engine retries a chunk once (model reload comes in T2.1); `recover` signature aligned with discard in T2.3; SDD to be synced with the implemented API after Phase 2 | Class A |
+| 2026-12-12 | Open (non-blocking review nits): finish fails permanently if the user writes invalid UTF-8 into a running transcript; NotASession doc wording; extra symlink tests for discard; non-UTF-8 session dir names are not offered for discard | Left for the quality loop |
 | 2026-12-12 | PRD: no telemetry; metrics read from local transcript files and a local debug log | Notey has no telemetry; personal tool. Class A |
 
 ## Context

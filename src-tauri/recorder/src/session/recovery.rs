@@ -198,7 +198,9 @@ pub struct PendingSession {
     pub id: String,
     pub transcript_path: PathBuf,
     pub started_at: DateTime<FixedOffset>,
-    /// Spooled audio not yet transcribed, summed over the streams.
+    /// Meeting time still to transcribe: the spooled audio not yet
+    /// transcribed of the stream furthest behind (streams run in parallel,
+    /// so they are not summed).
     pub untranscribed_seconds: f64,
 }
 
@@ -272,9 +274,10 @@ fn audio_bytes(session_dir: &Path) -> u64 {
         .sum()
 }
 
-/// Spooled samples past `transcribedSamples`, over the present streams. An
-/// unreadable WAV counts as none (warned): the session is still listed, so
-/// it can be discarded rather than linger.
+/// The most spooled samples past `transcribedSamples` of any present
+/// stream, in seconds: the meeting time still to transcribe. An unreadable
+/// WAV counts as none (warned): the session is still listed, so it can be
+/// discarded rather than linger.
 fn untranscribed_seconds(session_dir: &Path, record: &SessionRecord) -> f64 {
     let mut samples = 0;
     for stream in [Stream::Me, Stream::Them] {
@@ -283,7 +286,9 @@ fn untranscribed_seconds(session_dir: &Path, record: &SessionRecord) -> f64 {
             continue;
         }
         match spooled_samples(&session_dir.join(wav_file(stream))) {
-            Ok(len) => samples += len.saturating_sub(stream_record.transcribed_samples),
+            Ok(len) => {
+                samples = samples.max(len.saturating_sub(stream_record.transcribed_samples));
+            }
             Err(e) => warn!("session {}: {e}", session_dir.display()),
         }
     }

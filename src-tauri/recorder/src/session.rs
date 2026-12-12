@@ -6,7 +6,9 @@
 //! - One **capture thread per source** pulls frames, appends them to the
 //!   stream's spool WAV, feeds the stream's [`Chunker`] and sends the chunks
 //!   and the chunker's watermark to the controller. Capture never waits for
-//!   transcription, so a slow engine never stalls audio.
+//!   transcription, so a slow engine never stalls audio. If the stream's
+//!   VAD fails, it reports `VAD_FAILED` once and the chunker falls back to
+//!   hard cuts every 20 s (nothing is lost, silence is transcribed too).
 //! - One **controller thread** owns the speech engine, the transcript writer
 //!   and `session.json`. It transcribes chunks one at a time, strictly in
 //!   start order across streams: a chunk goes to the engine only once every
@@ -110,12 +112,13 @@ pub enum SessionError {
     /// A spool WAV can't be read for recovery; the session is kept.
     #[error(transparent)]
     Source(#[from] crate::source::SourceError),
+    /// Audio never goes inside the vault (the transcript's grandparent).
     #[error(
-        "the session directory {} would be inside the transcript's folder {}",
+        "the session directory {} would be inside the vault {}",
         spool.display(),
-        folder.display()
+        vault.display()
     )]
-    SpoolInTranscriptFolder { spool: PathBuf, folder: PathBuf },
+    SpoolInVault { spool: PathBuf, vault: PathBuf },
     /// Creating or finishing the transcript failed; a session that had
     /// started is kept for recovery.
     #[error(transparent)]
@@ -248,6 +251,7 @@ impl Session {
                 origin: plan.origin,
                 position: plan.origin,
                 chunked: plan.origin,
+                vad_failed: false,
             };
             let source = plan.source;
             let thread_stop = stop.clone();
@@ -377,25 +381,52 @@ fn prepare(
     Ok((spools, record, writer))
 }
 
-/// Audio must never end up in the vault: refuse a session directory inside
-/// the transcript's folder. If that folder doesn't exist, creating the
-/// transcript fails anyway.
+/// Audio must never end up in the vault (PRD Business Rule 6): refuse a
+/// session directory anywhere inside it. The transcript always lives at
+/// `<vault>/transcripts/<file>.md`, so the vault is its grandparent. Paths
+/// are compared canonicalized, through their nearest existing ancestor, so
+/// symlinks and `..` can't sneak the spool in.
 fn check_spool_location(session_dir: &Path, transcript: &Path) -> Result<(), SessionError> {
-    let folder = match transcript.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
+    let folder = transcript.parent();
+    let vault = folder
+        .and_then(Path::parent)
+        .or(folder)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let io_error = |path: &Path| {
+        let path = path.to_owned();
+        move |source| SpoolError::Io { path, source }
     };
-    let Ok(folder) = fs::canonicalize(folder) else {
-        return Ok(());
-    };
-    let spool = fs::canonicalize(session_dir).map_err(|source| SpoolError::Io {
-        path: session_dir.to_owned(),
-        source,
-    })?;
-    if spool.starts_with(&folder) {
-        return Err(SessionError::SpoolInTranscriptFolder { spool, folder });
+    let vault = canonicalize_lenient(vault).map_err(io_error(vault))?;
+    let spool = canonicalize_lenient(session_dir).map_err(io_error(session_dir))?;
+    if spool.starts_with(&vault) {
+        return Err(SessionError::SpoolInVault { spool, vault });
     }
     Ok(())
+}
+
+/// `path` made absolute, with its nearest existing ancestor canonicalized
+/// and the components that don't exist (yet) appended as they are.
+fn canonicalize_lenient(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut missing = Vec::new();
+    let mut existing = path.as_path();
+    loop {
+        match fs::canonicalize(existing) {
+            Ok(mut canonical) => {
+                canonical.extend(missing.iter().rev());
+                return Ok(canonical);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
+                    return Err(e);
+                };
+                missing.push(name);
+                existing = parent;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Capture thread → controller.
@@ -457,6 +488,8 @@ struct Capture<S> {
     position: u64,
     /// Last watermark sent.
     chunked: u64,
+    /// `VAD_FAILED` was sent: the chunker no longer filters for speech.
+    vad_failed: bool,
 }
 
 impl<S: SpeechScorer> Capture<S> {
@@ -564,6 +597,7 @@ impl<S: SpeechScorer> Capture<S> {
     }
 
     fn send_chunks(&mut self, chunks: Vec<crate::chunker::Chunk>) {
+        self.report_degraded();
         for chunk in chunks {
             self.send(Msg::Chunk {
                 stream: self.stream,
@@ -579,6 +613,25 @@ impl<S: SpeechScorer> Capture<S> {
             self.send(Msg::Chunked {
                 stream: self.stream,
                 to,
+            });
+        }
+    }
+
+    /// Reports, once, that the chunker fell back to hard cuts: nothing is
+    /// lost, but silence is transcribed too.
+    fn report_degraded(&mut self) {
+        if self.vad_failed {
+            return;
+        }
+        if let Some(e) = self.chunker.degraded() {
+            let detail = format!(
+                "{:?} voice activity detection failed: {e}; chunks are no longer filtered for speech",
+                self.stream
+            );
+            self.vad_failed = true;
+            self.send(Msg::Failed {
+                code: "VAD_FAILED",
+                detail,
             });
         }
     }

@@ -135,12 +135,13 @@ pub struct Chunk {
 ///
 /// If the audio can't be scored (the VAD fails), nothing more is dropped and
 /// the rest is cut every 20 s at the quietest frame: the audio is still
-/// transcribed, as it would be without a VAD.
+/// transcribed, as it would be without a VAD. [`Chunker::degraded`] tells
+/// whether that happened, so the caller can report it.
 pub struct Chunker<S> {
     scorer: S,
     frame: usize,
-    /// Set when scoring fails: hard cuts only, from then on.
-    failed: bool,
+    /// The VAD's error, set when scoring fails: hard cuts only, from then on.
+    vad_error: Option<String>,
     /// Audio from `start` on; everything before it is chunked or dropped.
     pending: Vec<f32>,
     /// Speech probabilities of the frames from `probs_frame` on.
@@ -162,7 +163,7 @@ impl<S: SpeechScorer> Chunker<S> {
         Self {
             scorer,
             frame,
-            failed: false,
+            vad_error: None,
             pending: Vec::new(),
             probs: Vec::new(),
             probs_frame: 0,
@@ -177,11 +178,17 @@ impl<S: SpeechScorer> Chunker<S> {
         self.start as u64
     }
 
+    /// The VAD's error if scoring failed: from then on chunks are no longer
+    /// filtered for speech, only cut every 20 s.
+    pub fn degraded(&self) -> Option<&str> {
+        self.vad_error.as_deref()
+    }
+
     /// Adds audio. Returns the chunks whose cuts this made certain, in order.
     pub fn push(&mut self, pcm: &[f32]) -> Vec<Chunk> {
         self.pending.extend_from_slice(pcm);
         self.len += pcm.len();
-        if self.failed {
+        if self.vad_error.is_some() {
             return self.hard_cuts(MAX_CHUNK_SAMPLES);
         }
         match self.score(false) {
@@ -197,7 +204,7 @@ impl<S: SpeechScorer> Chunker<S> {
     /// more is pushed after.
     pub fn finish(&mut self) -> Vec<Chunk> {
         let mut chunks = Vec::new();
-        if !self.failed {
+        if self.vad_error.is_none() {
             match self.score(true) {
                 Ok(_) => {
                     chunks = self.cut(self.len, true);
@@ -215,7 +222,7 @@ impl<S: SpeechScorer> Chunker<S> {
                 Err(e) => self.stop_scoring(&e),
             }
         }
-        if self.failed {
+        if self.vad_error.is_some() {
             chunks.extend(self.hard_cuts(MAX_CHUNK_SAMPLES + 1));
             if self.len > self.start {
                 chunks.push(self.take_until(self.len));
@@ -375,7 +382,7 @@ impl<S: SpeechScorer> Chunker<S> {
             "Voice activity detection failed at {:.1}s; cutting every 20 s from here: {e}",
             seconds(self.len)
         );
-        self.failed = true;
+        self.vad_error = Some(e.to_string());
     }
 
     fn take_until(&mut self, cut: usize) -> Chunk {

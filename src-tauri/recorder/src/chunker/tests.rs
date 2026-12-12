@@ -339,6 +339,23 @@ fn a_vad_failure_falls_back_to_hard_cuts_without_losing_audio() {
 }
 
 #[test]
+fn degraded_reports_the_vad_error_once_scoring_failed() {
+    let mut chunker = Chunker::new(FakeScorer {
+        calls: 0,
+        fail_on: Some(1),
+    });
+    chunker.push(&[SILENT; FRAME]);
+    assert_eq!(chunker.degraded(), None, "scoring still works");
+    chunker.push(&[SILENT; FRAME]);
+    assert_eq!(
+        chunker.degraded(),
+        Some("VAD returned 0 probabilities for 1 frames")
+    );
+    chunker.finish();
+    assert!(chunker.degraded().is_some(), "degraded for good");
+}
+
+#[test]
 fn silero_chunks_nothing_from_silence() {
     let vad = SileroVad::new(crate::vad::tests::MODEL).unwrap();
     let pcm = vec![0.0; s(10.0)];

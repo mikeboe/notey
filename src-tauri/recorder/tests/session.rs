@@ -565,12 +565,124 @@ fn a_spool_inside_the_transcripts_folder_is_refused() {
         |_| Ok::<_, VadError>(SpanScorer::new(Vec::new(), 0)),
     );
 
-    assert!(matches!(
-        result,
-        Err(SessionError::SpoolInTranscriptFolder { .. })
-    ));
+    assert!(matches!(result, Err(SessionError::SpoolInVault { .. })));
     assert!(!f.transcript().exists(), "no transcript is created");
     assert!(!f.dir.path().join("vault/transcripts/.sessions/s1").exists());
+}
+
+#[test]
+fn a_spool_anywhere_inside_the_vault_is_refused() {
+    let mut f = Fixture::new();
+    let me = f.source(Stream::Me, 1.0, &[]);
+    let mut config = f.config();
+    // Not created yet: the check canonicalizes the nearest existing ancestor.
+    config.sessions_dir = f.dir.path().join("vault/.cache/sessions");
+
+    let result = Session::start(
+        config,
+        vec![Box::new(me)],
+        Box::new(ScriptedEngine::new(Vec::<String>::new())),
+        |_| Ok::<_, VadError>(SpanScorer::new(Vec::new(), 0)),
+    );
+
+    assert!(matches!(result, Err(SessionError::SpoolInVault { .. })));
+    assert!(!f.transcript().exists(), "no transcript is created");
+    assert!(!f.dir.path().join("vault/.cache/sessions/s1").exists());
+}
+
+#[test]
+fn a_spool_beside_the_vault_is_accepted() {
+    let mut f = Fixture::new();
+    let me = f.source(Stream::Me, 1.0, &[]);
+    let mut config = f.config();
+    // A sibling whose name starts like the vault's is still outside it.
+    config.sessions_dir = f.dir.path().join("vault-cache/sessions");
+
+    let (session, _events) = Session::start(
+        config,
+        vec![Box::new(me)],
+        Box::new(ScriptedEngine::new(Vec::<String>::new())),
+        |_| Ok::<_, VadError>(SpanScorer::new(Vec::new(), 0)),
+    )
+    .expect("a spool outside the vault is fine");
+
+    assert_eq!(wait_session(session).expect("finishes"), FinishStatus::Done);
+    assert!(f.contents().contains("status: done\n"));
+}
+
+/// Scores `ok_calls` calls as silence, then fails every call.
+struct FailingScorer {
+    ok_calls: usize,
+}
+
+impl SpeechScorer for FailingScorer {
+    fn frame_samples(&self) -> usize {
+        FRAME
+    }
+
+    fn score(&mut self, pcm: &[f32]) -> Result<Vec<f32>, VadError> {
+        if self.ok_calls == 0 {
+            return Err(VadError::ProbabilityCount {
+                expected: pcm.len() / FRAME,
+                got: 0,
+            });
+        }
+        self.ok_calls -= 1;
+        Ok(vec![0.0; pcm.len() / FRAME])
+    }
+}
+
+#[test]
+fn a_failing_vad_is_reported_once_per_stream_and_transcription_goes_on() {
+    let mut f = Fixture::new();
+    // Silent clips: with a VAD nothing would be transcribed; degraded, every
+    // hard-cut chunk is.
+    let me = f.source(Stream::Me, 30.0, &[]);
+    let them = f.source(Stream::Them, 30.0, &[]);
+    let engine = ScriptedEngine::new(vec!["said"; 8]);
+
+    let (session, events) = Session::start(
+        f.config(),
+        vec![Box::new(me), Box::new(them)],
+        Box::new(engine),
+        |stream| {
+            // Me fails mid-stream, Them on its first call.
+            let ok_calls = if stream == Stream::Me { 3 } else { 0 };
+            Ok::<_, VadError>(FailingScorer { ok_calls })
+        },
+    )
+    .expect("start");
+    let outcome = wait_session(session);
+    let events: Vec<Event> = events.try_iter().collect();
+
+    assert_eq!(outcome.expect("session finishes"), FinishStatus::Done);
+    let vad_failed: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Error { code, detail } if code == "VAD_FAILED" => {
+                Some(detail.as_deref().expect("VAD_FAILED has a detail"))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(vad_failed.len(), 2, "one per stream: {vad_failed:?}");
+    for stream in ["Me", "Them"] {
+        let detail = vad_failed
+            .iter()
+            .find(|d| d.starts_with(stream))
+            .unwrap_or_else(|| panic!("no VAD_FAILED for {stream}: {vad_failed:?}"));
+        assert!(detail.contains("VAD returned 0 probabilities"), "{detail}");
+        assert!(
+            detail.contains("chunks are no longer filtered for speech"),
+            "{detail}"
+        );
+    }
+    let lines = line_events(&events);
+    assert!(
+        lines.iter().any(|(s, ..)| *s == Stream::Me)
+            && lines.iter().any(|(s, ..)| *s == Stream::Them),
+        "both streams are still transcribed: {lines:?}"
+    );
 }
 
 #[test]
@@ -1070,12 +1182,14 @@ fn list_pending_reports_untranscribed_audio_and_offers_broken_sessions_for_disca
     assert_eq!(s.id, "s1");
     assert_eq!(s.transcript_path, f.transcript());
     assert_eq!(s.started_at, started());
-    let left =
-        2 * 26 * 16_000 - transcribed_samples(&record, "me") - transcribed_samples(&record, "them");
+    // Meeting time still to transcribe: the stream furthest behind.
+    let left = (26 * 16_000 - transcribed_samples(&record, "me"))
+        .max(26 * 16_000 - transcribed_samples(&record, "them"));
     assert!((s.untranscribed_seconds - left as f64 / RATE).abs() < 1e-9);
     assert!(
-        s.untranscribed_seconds > 10.0,
-        "most of both streams is left"
+        s.untranscribed_seconds > 10.0 && s.untranscribed_seconds <= 26.0,
+        "most of the meeting is left, counted once: {}",
+        s.untranscribed_seconds
     );
     let discard_only: Vec<_> = pending[1..]
         .iter()

@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Transcription pipeline core"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 1
 ---
@@ -120,6 +120,6 @@ Establishes the sidecar's pipeline — audio source → spool → chunker → en
 
   **Success**: No chunk that reached the spool is lost `[ref: solution/Quality Requirements › Reliability]`
 
-- [ ] **T1.6 Phase Validation** `[activity: validate]` `[blocked_by: T1.1, T1.2, T1.3, T1.4, T1.5]`
+- [x] **T1.6 Phase Validation** `[activity: validate]` `[blocked_by: T1.1, T1.2, T1.3, T1.4, T1.5]`
 
   - Run `cargo test --workspace` and clippy on Linux. Verify writer output and chunk rules against solution-design.md and the PRD business rules. Notey's existing tests (`npm test`) still pass.

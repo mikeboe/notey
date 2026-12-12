@@ -158,7 +158,7 @@ Each phase is defined in a separate file. Every task is a vertical tracer bullet
 
 > **Tracking Principle**: Track logical units that produce verifiable outcomes. The TDD cycle is the method, not separate tracked items.
 
-- [ ] [Phase 1: Transcription pipeline core](phase-1.md)
+- [x] [Phase 1: Transcription pipeline core](phase-1.md)
 - [ ] [Phase 2: Engine, models and sidecar protocol](phase-2.md)
 - [ ] [Phase 3: Notey integration](phase-3.md)
 - [ ] [Phase 4: macOS capture and packaging](phase-4.md)
