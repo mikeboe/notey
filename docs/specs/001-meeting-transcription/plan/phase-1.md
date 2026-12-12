@@ -72,7 +72,7 @@ Establishes the sidecar's pipeline — audio source → spool → chunker → en
 
   **Success**: Chunk boundaries match the rules; first chunk is emitted ≤ 1 s after the pause `[ref: solution/Quality Requirements › Performance]`
 
-- [ ] **T1.3 Transcript writer with cross-stream ordering** `[activity: backend-rust]` `[blocked_by: T1.1]` `[parallel: true]`
+- [x] **T1.3 Transcript writer with cross-stream ordering** `[activity: backend-rust]` `[blocked_by: T1.1]` `[parallel: true]`
 
   **Slice**: Given finished chunks from two streams plus watermarks, the writer creates the transcript with frontmatter, appends `**[hh:mm:ss] Me:** …` / `**[hh:mm:ss] Them:** …` lines in start-time order, drops empty text, recreates a deleted file, and finalises `status`/`ended` `[ref: solution/Implementation Examples › Ordering]` `[ref: requirements/F2 AC order; F3 AC empty; F4 AC frontmatter, finalise; Should "recreated"]`
 

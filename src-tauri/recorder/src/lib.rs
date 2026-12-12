@@ -5,3 +5,4 @@ pub use notey_recorder_protocol as protocol;
 
 pub mod chunker;
 pub mod vad;
+pub mod writer;
