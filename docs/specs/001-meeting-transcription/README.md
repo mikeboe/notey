@@ -1,0 +1,70 @@
+# Specification: 001-meeting-transcription
+
+## Status
+
+| Field | Value |
+|-------|-------|
+| **Created** | 2026-12-12 |
+| **Current Phase** | Ready for implementation |
+| **Last Updated** | 2026-12-12 |
+
+## Documents
+
+| Document | Status | Notes |
+|----------|--------|-------|
+| product-requirements.md | completed | Synthesized from the brainstorm (docs/ideas/2026-12-12-meeting-transcription.md), no re-interview |
+| solution-design.md | completed | All ADRs confirmed |
+
+**Status values**: `pending` | `in_progress` | `completed` | `skipped`
+
+## Decomposition
+
+| Field | Value |
+|-------|-------|
+| **Tier** | Incremental |
+| **Status** | completed |
+
+**Tier values**: `Direct` (no artifacts) | `Incremental` (plan/) | `Factory` (manifest.md + units/ + scenarios/) | `None` (not yet chosen)
+
+For Incremental tier, see `plan/README.md`.
+For Factory tier, see `manifest.md`, `units/`, `scenarios/`.
+For Direct tier, no decomposition artifacts are produced — implement-direct reads product-requirements.md and solution-design.md directly.
+
+## Decisions Log
+
+| Date | Decision | Rationale |
+|------|----------|-----------|
+| 2026-12-12 | Mode: run through; start point: Requirements | User choice |
+| 2026-12-12 | Brainstorm decisions D1–D17 adopted as settled | Grilled and confirmed in brainstorm; see docs/ideas/2026-12-12-meeting-transcription.md |
+| 2026-12-12 | Research: Standard mode, 3 parallel agents (Notey integration, transcribe-cpp/Handy pipeline, macOS audio capture from Rust) | Narrow, independent questions; Agent Team not needed. Class A |
+| 2026-12-12 | D3 refined: no-source transcripts go to `currentVault()` (vault of the open note, else first vault); the "last selected in file tree" fallback is dropped | The file tree has no selection state; building one adds scope for no user-visible gain. Class A, reversible |
+| 2026-12-12 | *Transcribe* button sits in the window title row next to the view switch | Notey has no per-editor toolbar (App.tsx ViewSwitch). Class A |
+| 2026-12-12 | D18 (user, mid-spec): no transcription state in window chrome (title row, status bar) so nothing shows when screen sharing; state only in an in-note *transcription bar* (UI only) in the source note and the transcript; notices go there instead of toasts during a session. Replaces the status-bar indicator and D11's "clearly visible" | User request |
+| 2026-12-12 | Silero VAD via transcribe-cpp's VadSession (GGUF vendored, ≈1.2 MB) instead of earshot | Handy's default; one engine library for VAD and ASR. Class A |
+| 2026-12-12 | Chunker ported from Handy and retuned (target 12 s, max 20 s, lookahead 0.8 s) | Handy's 30 s / 5 s lookahead gives ≈45 s to first output; PRD needs ≤10 s. Class A |
+| 2026-12-12 | Model download by the sidecar over plain HTTPS (HF resolve URL, pinned revision) with sha256, no hf-hub fork | Fewer dependencies; integrity via catalog hashes. Class A |
+| 2026-12-12 | Protocol on a dedicated fd; native stdout redirected to stderr | ggml writes to stdout (Handy worker.rs). Class A |
+| 2026-12-12 | Sleep detected after wake via divergence of continuous vs absolute mach clocks; transcript finalised with audio up to sleep | No extra AppKit dependency; same user-visible result as stopping before sleep. Class A |
+| 2026-12-12 | System-audio permission detected heuristically (60 s exact zeros while Me has speech → rebuild tap once → notice) | macOS returns silence, not an error, when denied. Refines PRD F7. Class A |
+| 2026-12-12 | Sidecar crash while Notey runs → *Finish transcription* offered immediately (not only at next launch) | Same recovery path, earlier. Class A |
+| 2026-12-12 | Notey's backend depends on the recorder crate's `protocol` module as a library | One definition of protocol types. Class A |
+| 2026-12-12 | Fresh read: 1 FAIL (ADR-6/7 pending → asked with tier question), 19 WARN; fixed: OKF/title-row/bar terms defined, line format unified (bold labels), latency p90 after the pause in both docs, sleep wording, toolbar click while running focuses the transcript, post-session notices stay in the transcript's bar, `sourceTitle` removed, model sha256 recorded, VAD resource path, build:recorder platform check, CMake prerequisite on all platforms | Reader findings; no new product decisions |
+| 2026-12-12 | Protocol types moved to a separate `notey-recorder-protocol` crate | Notey must not link objc2/transcribe-cpp. Class A |
+| 2026-12-12 | Sidecar stderr → `transcription.log` in the app log dir (truncate at 5 MB) | Notey had no log; needed for the latency metric. Class A |
+| 2026-12-12 | Vault preparation (folder, .gitignore, exclusion) stays even if the start fails | Idempotent and harmless; the transcript file is only created after a successful start. Class A |
+| 2026-12-12 | Decomposition tier: Incremental (override) | Classifier recommended Factory (9 PRD features, ≥3 new components). User chose Incremental: one coherent feature, one developer, macOS capture must be validated on a real Mac in sequence |
+| 2026-12-12 | ADR-6: local builds signed with a stable self-signed certificate ("Notey Local"), set up once via a wizard; no notarisation. Replaces D14 "unsigned" | User decision after research: ad-hoc signing loses TCC permissions per rebuild |
+| 2026-12-12 | ADR-7: dependency list approved (transcribe-cpp, objc2 family, hound, rubato, reqwest+sha2, serde, uuid, chrono, anyhow, log; Silero VAD GGUF vendored) | User decision |
+| 2026-12-12 | Plan: 5 phases, 24 tasks; phases 1–3 testable on Linux, 4–5 on the user's Mac | Matches the Incremental override rationale. Class A |
+| 2026-12-12 | Plan discovery agents skipped | Seams, risks and test strategy already settled by the research and fresh read. Class A |
+| 2026-12-12 | Sidecar gets hidden dev/test flags (`--test-sources`, `--test-engine scripted`); debug builds of Notey honour `NOTEY_RECORDER_PATH`, so the full flow runs on Linux with WAV sources | Makes phases 1–3 verifiable without a Mac. Class A, dev-only |
+| 2026-12-12 | The supervisor compiles on every platform (for tests); availability is gated at runtime | Testability on Linux. Class A |
+| 2026-12-12 | Specification finalized; committed on branch spec/001-meeting-transcription with a PR | User choice |
+| 2026-12-12 | PRD: no telemetry; metrics read from local transcript files and a local debug log | Notey has no telemetry; personal tool. Class A |
+
+## Context
+
+macOS-only meeting transcription: mic ("Me") and system audio ("Them") captured as separate streams by a Rust sidecar, transcribed offline with transcribe-cpp + Cohere Transcribe 2, written to `transcripts/` in the vault. Design origin: docs/ideas/2026-12-12-meeting-transcription.md (brainstorm + builder check, 2026-12-12).
+
+---
+*This file is managed by the specify-meta skill.*
