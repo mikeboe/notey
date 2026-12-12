@@ -1,0 +1,277 @@
+//! What the protocol loop builds a session from: audio sources (seam S2),
+//! the speech engine (S3) and the VAD, each either real or the test fake a
+//! hidden command-line flag selects.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use notey_recorder_protocol::Stream;
+
+use crate::engine::{EngineError, ScriptedEngine, SpeechEngine, Transcription};
+use crate::native_engine::TranscribeCppEngine;
+use crate::source::{AudioSource, Frames, SourceError, WavSource};
+use crate::vad::{SileroVad, SpeechScorer, VadError};
+
+/// What `start` asks of the audio sources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceRequest {
+    pub echo_cancellation: bool,
+    /// Processes the system-audio tap must not record (Notey itself).
+    pub exclude_pids: Vec<u32>,
+}
+
+/// Why no sources could be built; becomes an `error` event with `code`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{detail}")]
+pub struct CaptureError {
+    /// Protocol error code, e.g. `CAPTURE_UNAVAILABLE` or `MIC_DENIED`.
+    pub code: &'static str,
+    pub detail: String,
+}
+
+/// Builds the audio sources of a new session (seam S2): real capture, or
+/// WAV files for tests and development.
+pub trait SourceFactory: Send {
+    /// At most one source per stream.
+    fn sources(
+        &mut self,
+        request: &SourceRequest,
+    ) -> Result<Vec<Box<dyn AudioSource>>, CaptureError>;
+}
+
+/// The platform's microphone and system audio.
+#[derive(Debug, Default)]
+pub struct SystemSources;
+
+impl SourceFactory for SystemSources {
+    fn sources(
+        &mut self,
+        _request: &SourceRequest,
+    ) -> Result<Vec<Box<dyn AudioSource>>, CaptureError> {
+        // shortcut: no real capture yet on any platform; upgrade trigger:
+        // T4.x adds the macOS microphone and process-tap sources here.
+        Err(CaptureError {
+            code: "CAPTURE_UNAVAILABLE",
+            detail: "audio capture is not available on this platform".to_owned(),
+        })
+    }
+}
+
+/// `--test-sources <me.wav>[,<them.wav>]`: WAV files delivered in real time.
+#[derive(Debug, Clone)]
+pub struct WavSources {
+    pub me: PathBuf,
+    pub them: Option<PathBuf>,
+}
+
+impl SourceFactory for WavSources {
+    fn sources(
+        &mut self,
+        _request: &SourceRequest,
+    ) -> Result<Vec<Box<dyn AudioSource>>, CaptureError> {
+        let open = |path: &Path, stream| -> Result<Box<dyn AudioSource>, CaptureError> {
+            let source = WavSource::open(path, stream).map_err(|e| CaptureError {
+                code: "CAPTURE_UNAVAILABLE",
+                detail: e.to_string(),
+            })?;
+            Ok(Box::new(source.paced()))
+        };
+        let mut sources = vec![open(&self.me, Stream::Me)?];
+        if let Some(them) = &self.them {
+            sources.push(open(them, Stream::Them)?);
+        }
+        Ok(sources)
+    }
+}
+
+/// The latest peak level of each stream, `0.0..=1.0`, as `f32` bits.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Levels {
+    me: Arc<AtomicU32>,
+    them: Arc<AtomicU32>,
+}
+
+impl Levels {
+    fn slot(&self, stream: Stream) -> &Arc<AtomicU32> {
+        match stream {
+            Stream::Me => &self.me,
+            Stream::Them => &self.them,
+        }
+    }
+
+    /// `(me, them)`.
+    pub(super) fn get(&self) -> (f32, f32) {
+        let read = |slot: &AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed));
+        (read(&self.me), read(&self.them))
+    }
+
+    /// Wraps `source` so every delivery updates its stream's level.
+    pub(super) fn tap(&self, source: Box<dyn AudioSource>) -> Box<dyn AudioSource> {
+        let level = Arc::clone(self.slot(source.stream()));
+        Box::new(LevelTap {
+            inner: source,
+            level,
+        })
+    }
+}
+
+/// Measures the peak of every delivery on the capture thread (cheap, no
+/// locks) for the `level` events.
+struct LevelTap {
+    inner: Box<dyn AudioSource>,
+    level: Arc<AtomicU32>,
+}
+
+impl AudioSource for LevelTap {
+    fn stream(&self) -> Stream {
+        self.inner.stream()
+    }
+
+    fn next_frames(&mut self) -> Result<Option<Frames>, SourceError> {
+        let frames = self.inner.next_frames();
+        let peak = match &frames {
+            Ok(Some(f)) => f.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs())),
+            _ => 0.0,
+        };
+        self.level.store(peak.min(1.0).to_bits(), Ordering::Relaxed);
+        frames
+    }
+}
+
+/// Which speech engine sessions use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineMode {
+    /// transcribe-cpp with the downloaded model.
+    Native,
+    /// `--test-engine scripted[:<file>]`: the file's lines in call order, or
+    /// `chunk 1`, `chunk 2`, … without a file.
+    Scripted(Option<Vec<String>>),
+}
+
+impl EngineMode {
+    /// The engine for the model at `model` (ignored by the fakes).
+    pub(super) fn engine(&self, model: PathBuf) -> Box<dyn SpeechEngine> {
+        match self {
+            Self::Native => Box::new(TranscribeCppEngine::spawn_load(model)),
+            Self::Scripted(Some(texts)) => Box::new(ScriptedEngine::new(texts.clone())),
+            Self::Scripted(None) => Box::new(CountingEngine(0)),
+        }
+    }
+}
+
+/// Answers `chunk 1`, `chunk 2`, … forever.
+struct CountingEngine(u64);
+
+impl SpeechEngine for CountingEngine {
+    fn transcribe(&mut self, _samples: &[f32]) -> Result<Transcription, EngineError> {
+        self.0 += 1;
+        Ok(Transcription {
+            text: format!("chunk {}", self.0),
+            language: None,
+        })
+    }
+}
+
+/// Which VAD the chunkers use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VadMode {
+    /// Silero from the command's `vadPath`.
+    #[default]
+    Silero,
+    /// `--test-vad energy`: a frame is speech when it is loud, so test tones
+    /// chunk deterministically (Silero ignores them).
+    Energy,
+}
+
+impl VadMode {
+    pub(super) fn scorer(self, vad_path: &Path) -> Result<Scorer, VadError> {
+        match self {
+            Self::Silero => SileroVad::new(vad_path).map(Scorer::Silero),
+            Self::Energy => Ok(Scorer::Energy),
+        }
+    }
+}
+
+/// The scorer of either [`VadMode`].
+pub(super) enum Scorer {
+    Silero(SileroVad),
+    Energy,
+}
+
+/// Samples per frame of the energy VAD (Silero's at 16 kHz).
+const ENERGY_FRAME: usize = 512;
+/// RMS above which a frame counts as speech.
+const ENERGY_THRESHOLD: f32 = 0.01;
+
+impl SpeechScorer for Scorer {
+    fn frame_samples(&self) -> usize {
+        match self {
+            Self::Silero(vad) => vad.frame_samples(),
+            Self::Energy => ENERGY_FRAME,
+        }
+    }
+
+    fn score(&mut self, frames: &[f32]) -> Result<Vec<f32>, VadError> {
+        match self {
+            Self::Silero(vad) => vad.score(frames),
+            Self::Energy => Ok(frames
+                .chunks(ENERGY_FRAME)
+                .map(|frame| {
+                    let power = frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32;
+                    if power.sqrt() > ENERGY_THRESHOLD {
+                        0.9
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_energy_vad_marks_loud_frames_as_speech() {
+        let mut scorer = Scorer::Energy;
+        let mut pcm = vec![0.0; ENERGY_FRAME];
+        pcm.extend(std::iter::repeat_n(0.1, ENERGY_FRAME));
+        assert_eq!(scorer.score(&pcm).expect("scores"), vec![0.0, 0.9]);
+    }
+
+    #[test]
+    fn a_level_tap_reports_the_peak_of_the_last_delivery() {
+        struct Two(u8);
+        impl AudioSource for Two {
+            fn stream(&self) -> Stream {
+                Stream::Them
+            }
+            fn next_frames(&mut self) -> Result<Option<Frames>, SourceError> {
+                self.0 += 1;
+                Ok((self.0 == 1).then(|| Frames {
+                    t0_samples: 0,
+                    samples: vec![0.1, -0.5, 0.2],
+                }))
+            }
+        }
+        let levels = Levels::default();
+        let mut tapped = levels.tap(Box::new(Two(0)));
+        tapped.next_frames().expect("frames");
+        assert_eq!(levels.get(), (0.0, 0.5));
+        tapped.next_frames().expect("end");
+        assert_eq!(levels.get(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn system_sources_are_unavailable_until_real_capture_exists() {
+        let request = SourceRequest {
+            echo_cancellation: true,
+            exclude_pids: vec![],
+        };
+        let err = SystemSources.sources(&request).err().expect("unavailable");
+        assert_eq!(err.code, "CAPTURE_UNAVAILABLE");
+    }
+}

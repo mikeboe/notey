@@ -2339,6 +2339,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hound",
+ "libc",
  "log",
  "notey-recorder-protocol",
  "reqwest",

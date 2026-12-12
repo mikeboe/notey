@@ -90,11 +90,16 @@ fn checkpoint_writes_the_documented_json_atomically() {
     let mut next = record();
     next.state = SessionState::Finishing;
     dir.checkpoint(&next).expect("checkpoint again");
-    let names: Vec<_> = fs::read_dir(dir.path())
+    let mut names: Vec<_> = fs::read_dir(dir.path())
         .expect("list")
         .map(|e| e.expect("entry").file_name())
         .collect();
-    assert_eq!(names, vec!["session.json"], "no temp file left behind");
+    names.sort();
+    assert_eq!(
+        names,
+        vec![LOCK_FILE, "session.json"],
+        "no temp file left behind"
+    );
     let read: SessionRecord =
         serde_json::from_slice(&fs::read(dir.path().join("session.json")).expect("read"))
             .expect("parse");
@@ -166,7 +171,7 @@ fn remove_deletes_the_whole_session_dir() {
 }
 
 #[test]
-fn remove_deletes_session_json_last() {
+fn remove_deletes_session_json_after_the_audio() {
     let root = tempfile::tempdir().expect("temp dir");
     let dir = SessionDir::create(root.path(), "s1").expect("create");
     dir.checkpoint(&record()).expect("checkpoint");
@@ -192,4 +197,65 @@ fn remove_leaves_a_dir_with_foreign_entries() {
 
     assert!(dir.remove().is_err());
     assert!(path.join("notes.txt").exists());
+}
+
+#[test]
+fn a_session_dir_is_locked_while_open() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    dir.checkpoint(&record()).expect("checkpoint");
+    let path = dir.path().to_owned();
+    assert!(path.join(LOCK_FILE).exists());
+
+    assert!(matches!(SessionDir::open(&path), Err(SpoolError::Busy(_))));
+    drop(dir);
+    let (again, _) = SessionDir::open(&path).expect("free once the first is gone");
+    assert!(matches!(SessionDir::open(&path), Err(SpoolError::Busy(_))));
+    again.remove().expect("remove deletes the lock file too");
+    assert!(!path.exists());
+}
+
+#[test]
+fn the_lock_file_is_deleted_last_after_session_json() {
+    // While deleting, the lock stays held on the same inode until the
+    // record is gone: a concurrent `open` is either Busy (record still
+    // there) or fails to read the record; it never locks a fresh `.lock`
+    // next to a record whose audio is being deleted.
+    let n = SESSION_ENTRIES.len();
+    assert_eq!(&SESSION_ENTRIES[n - 2..], &[SESSION_FILE, LOCK_FILE]);
+}
+
+#[test]
+fn open_during_a_removal_never_succeeds() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    dir.checkpoint(&record()).expect("checkpoint");
+    let path = dir.path().to_owned();
+    // Removal under way: audio gone, record still there, lock held.
+    fs::write(path.join("me.wav"), b"x").expect("wav");
+    fs::remove_file(path.join("me.wav")).expect("delete audio");
+    assert!(matches!(SessionDir::open(&path), Err(SpoolError::Busy(_))));
+    // Record gone, lock file still there (and held).
+    fs::remove_file(path.join(SESSION_FILE)).expect("delete record");
+    assert!(SessionDir::open(&path).is_err());
+    drop(dir);
+    // Even with the lock free, a directory without a record is no session.
+    assert!(SessionDir::open(&path).is_err());
+    assert!(!path.join(SESSION_FILE).exists());
+}
+
+#[test]
+fn a_record_that_vanished_before_the_lock_is_not_a_session() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    let path = dir.path().to_owned();
+    drop(dir);
+    // As if the record had been read, then deleted by a finishing owner,
+    // before this process locked: the re-read under the lock decides.
+    let lock = lock(&path).expect("lock");
+    assert!(matches!(
+        reread_locked(&path),
+        Err(SpoolError::NotASession(_))
+    ));
+    drop(lock);
 }

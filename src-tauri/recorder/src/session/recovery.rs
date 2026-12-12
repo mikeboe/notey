@@ -17,14 +17,15 @@ use super::{Session, SessionError, StreamPlan};
 use crate::engine::SpeechEngine;
 use crate::source::{AudioSource, Frames, SourceError, WavSource};
 use crate::spool::{
-    SESSION_ENTRIES, SessionDir, SessionRecord, SpoolError, read_record, remove_session_dir,
+    SESSION_ENTRIES, SessionDir, SessionRecord, SpoolError, lock, read_record, remove_session_dir,
     spooled_samples, validate_id, wav_file,
 };
 use crate::vad::{SAMPLE_RATE, SpeechScorer, VadError};
 use crate::writer::{Frontmatter, TranscriptWriter, finished_status};
 
 impl Session {
-    /// Finishes the session in `session_dir` from its spool, as if it had
+    /// Finishes session `id` under `sessions_dir` (addressed like
+    /// [`discard`]: `id` must be a plain name) from its spool, as if it had
     /// never stopped: each present stream's WAV is read from its
     /// `transcribedSamples` (clamped to the WAV's length, see
     /// [`StreamRecord`](crate::spool::StreamRecord)) through the same chunker
@@ -56,7 +57,8 @@ impl Session {
     /// but before the cleanup: nothing is transcribed or rewritten, the
     /// session directory is deleted and the session ends with that status.
     pub fn recover<S, F>(
-        session_dir: &Path,
+        sessions_dir: &Path,
+        id: &str,
         engine: Box<dyn SpeechEngine>,
         mut make_scorer: F,
     ) -> Result<(Self, Receiver<Event>), SessionError>
@@ -64,7 +66,9 @@ impl Session {
         S: SpeechScorer + 'static,
         F: FnMut(Stream, u64) -> Result<S, VadError>,
     {
-        let (dir, record) = SessionDir::open(session_dir)?;
+        validate_id(id)?;
+        let session_dir = sessions_dir.join(id);
+        let (dir, record) = SessionDir::open(&session_dir)?;
         if let Some(status) = finished_status(&record.transcript_path)? {
             let writer =
                 TranscriptWriter::already_finished(&record.transcript_path, frontmatter(&record));
@@ -144,7 +148,7 @@ impl AudioSource for NoAudio {
 /// or it can't be recovered); the transcript is never touched. To be sure a
 /// wrong id deletes nothing else, `id` must be a plain name (a direct child
 /// of `sessions_dir`) and the directory must hold nothing but the entries a
-/// session writes (`session.json`, its temp file, `me.wav`, `them.wav`);
+/// session writes (`session.json`, its temp file, `.lock`, `me.wav`, `them.wav`);
 /// `session.json` itself may be missing or corrupt.
 pub fn discard(sessions_dir: &Path, id: &str) -> Result<(), SpoolError> {
     validate_id(id)?;
@@ -172,6 +176,8 @@ pub fn discard(sessions_dir: &Path, id: &str) -> Result<(), SpoolError> {
             return Err(not_a_session());
         }
     }
+    // Not while another process runs or recovers it.
+    let _lock = lock(&dir)?;
     remove_session_dir(&dir)
 }
 

@@ -410,8 +410,13 @@ commands:
   status:  {}
   retry:   {}                     # retry a failed model download
 events:
-  started, phase {phase}, level {me, them}, download {received,total}, line {stream, t0, text, lang}, notice {code, detail}, finished {status}, error {code, detail}
-lifecycle: one session per process; the sidecar exits after `finished` or `discard`
+  started, phase {phase, backlogSeconds}, level {me, them}, download {received,total}, line {stream, t0, text, lang}, notice {code, detail}, finished {status}, error {code, detail}
+  # phase is re-sent at most every 5 s when backlogSeconds moved by ≥ 1 s; `status` answers with the current phase event
+  # backlogSeconds = max over streams of (chunked − transcribed) audio, same measure as untranscribedSeconds of pending sessions
+lifecycle: one session per process; the sidecar exits after `finished` (0) or `discard` (0); a session dir is held by an exclusive flock (`.lock`) while a process works on it; deletion order is WAVs, tmp, `session.json`, then `.lock`, so no second process can open a session that is being removed
+fatal errors (error event, then exit 1): INVALID_TRANSCRIPT_PATH (not absolute / parent not `transcripts/`), INVALID_START, UNKNOWN_MODEL, CAPTURE_UNAVAILABLE, MIC_DENIED, START_FAILED, RECOVER_FAILED, SESSION_BUSY (another process holds the session), SPAWN_FAILED, DISCARD_FAILED, SESSION_FAILED (engine never became available: stdin EOF during a download, or stop after DOWNLOAD_FAILED; session kept for recovery)
+non-fatal errors (process keeps running): INVALID_COMMAND, ALREADY_RUNNING, NO_SESSION, NOTHING_TO_RETRY, and session-level VAD_FAILED, SOURCE_FAILED, SPOOL_FAILED, WRITE_FAILED, CAPTURE_FAILED, CLEANUP_FAILED
+stdin EOF (Notey gone): stop the session; a running model download is cancelled
 cli: `notey-recorder models --dir <modelsDir>` prints the model list JSON and exits (used by transcription_models)
 ```
 
@@ -585,7 +590,7 @@ sequenceDiagram
 
 - **Mic permission denied** (AVAudioEngine start fails / authorization status denied): sidecar emits `error MIC_DENIED` before `started`, deletes the session, exits; UI shows how to grant it (System Settings → Privacy & Security → Microphone). The transcript file is not created.
 - **System audio silent**: macOS delivers zeros instead of an error when the permission is missing. If the *Them* stream has delivered only exact-zero samples for 60 s while *Me* has detected speech, emit `notice SYSTEM_AUDIO_SILENT` once: "No system audio received — if others are speaking, allow Notey under Screen & System Audio Recording". Transcription continues with *Me*.
-- **Model missing**: phase `downloading`; capture and spooling continue; the backlog is transcribed after verification. Download failure (network, sha mismatch): the sidecar retries 3× with backoff, then emits `notice DOWNLOAD_FAILED` and waits; the transcription bar offers *Retry* (→ `transcription_retry_download` → sidecar `retry`) and *Stop*. Captured audio is kept either way.
+- **Model missing**: phase `downloading`; capture and spooling continue; the backlog is transcribed after verification. Download failure (network, sha mismatch): the sidecar retries 3× with backoff, then emits `notice DOWNLOAD_FAILED` and waits; the transcription bar offers *Retry* (→ `transcription_retry_download` → sidecar `retry`) and *Stop*. Captured audio is kept either way. *Stop* while the download is still running keeps downloading and finishes after the backlog is transcribed; *Stop* after DOWNLOAD_FAILED ends with `error SESSION_FAILED` and the session stays recoverable. A download makes at most two full passes (a hash mismatch from byte 0 is final); retries reset only when the partial file reaches a new maximum length.
 - **Engine failure** (load error, run error): one reload attempt; then `notice ENGINE_FAILED`; capture continues so the session is recoverable later.
 - **Sidecar dies** (exit without `finished`): supervisor emits `notice INTERRUPTED` with action *Finish transcription* (→ `transcription_recover`), clears the running state.
 - **Device change**: mic: AVAudioEngineConfigurationChange → rebuild engine with voice processing; system: default-output change → rebuild tap + aggregate. Gap produces no line.

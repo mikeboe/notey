@@ -149,6 +149,8 @@ pub struct Chunker<S> {
     probs_frame: usize,
     start: usize,
     len: usize,
+    /// End of the latest speech segment found so far.
+    speech_end: usize,
 }
 
 impl<S: SpeechScorer> Chunker<S> {
@@ -169,6 +171,7 @@ impl<S: SpeechScorer> Chunker<S> {
             probs_frame: 0,
             start: 0,
             len: 0,
+            speech_end: 0,
         }
     }
 
@@ -176,6 +179,14 @@ impl<S: SpeechScorer> Chunker<S> {
     /// before it. Advances through silence.
     pub fn watermark(&self) -> u64 {
         self.start as u64
+    }
+
+    /// End (in samples) of the latest speech the VAD found so far, 0 before
+    /// any. It only moves forward, and only when new speech is heard, so a
+    /// caller can tell speech from silence (auto-stop). Not updated once the
+    /// chunker is [`degraded`](Self::degraded).
+    pub fn speech_end(&self) -> u64 {
+        self.speech_end as u64
     }
 
     /// The VAD's error if scoring failed: from then on chunks are no longer
@@ -239,6 +250,9 @@ impl<S: SpeechScorer> Chunker<S> {
         let mut chunks = Vec::new();
         loop {
             let segments = self.segments(scored);
+            if let Some(last) = segments.last() {
+                self.speech_end = self.speech_end.max(last.end);
+            }
             let Some(first) = segments.first() else {
                 // No speech: trim the silence.
                 let to = if last {

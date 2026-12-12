@@ -61,8 +61,14 @@ pub enum Event {
         version: String,
     },
     Started,
+    /// Sent when the phase changes, and while it lasts at most every 5 s
+    /// when the backlog moved by a second or more; also the answer to
+    /// `status`.
     Phase {
         phase: Phase,
+        /// Captured audio not yet transcribed, in seconds: the stream
+        /// furthest behind (streams run in parallel, so not summed).
+        backlog_seconds: f64,
     },
     /// Input levels in `0.0..=1.0`.
     Level {

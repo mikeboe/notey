@@ -193,7 +193,10 @@ fn all_events() -> Vec<Event> {
         Phase::Transcribing,
         Phase::Finishing,
     ] {
-        events.push(Event::Phase { phase });
+        events.push(Event::Phase {
+            phase,
+            backlog_seconds: 2.5,
+        });
     }
     events
 }
@@ -222,9 +225,10 @@ fn every_event_round_trips() {
 fn phase_and_status_spelling() {
     assert_eq!(
         to_value(&Event::Phase {
-            phase: Phase::Downloading
+            phase: Phase::Downloading,
+            backlog_seconds: 12.5,
         }),
-        json!({"event": "phase", "phase": "downloading"})
+        json!({"event": "phase", "phase": "downloading", "backlogSeconds": 12.5})
     );
     assert_eq!(
         to_value(&Event::Finished {

@@ -162,7 +162,7 @@ impl Fixture {
         engine: Box<dyn SpeechEngine>,
     ) -> Result<(Session, Receiver<Event>), SessionError> {
         let (me, them) = (self.me_spans.clone(), self.them_spans.clone());
-        Session::recover(&self.session_dir(), engine, move |stream, origin| {
+        Session::recover(&self.sessions_dir(), "s1", engine, move |stream, origin| {
             let spans = match stream {
                 Stream::Me => me.clone(),
                 Stream::Them => them.clone(),
@@ -1200,4 +1200,64 @@ fn list_pending_reports_untranscribed_audio_and_offers_broken_sessions_for_disca
         .collect();
     assert_eq!(discard_only, vec!["a-no-record", "corrupt"], "sorted by id");
     discard(&sessions, "a-no-record").expect("an empty dir can be discarded");
+}
+
+#[test]
+fn a_pending_engine_holds_the_backlog_and_transcribes_it_in_order_once_ready() {
+    let mut f = Fixture::new();
+    let me = f.source(Stream::Me, 14.0, &[(1.0, 3.0), (9.0, 11.0)]);
+    let them = f.source(Stream::Them, 14.0, &[(5.0, 7.0)]);
+    let (gate, engine) = notey_recorder::engine::gate();
+
+    let (session, events) = f
+        .start(vec![Box::new(me), Box::new(them)], Box::new(engine))
+        .expect("start");
+    // The sources end (as fast as they read) while the engine is pending:
+    // the session waits instead of finishing without the backlog.
+    thread::sleep(Duration::from_millis(500));
+    assert!(f.session_dir().exists(), "still waiting for the engine");
+    assert!(body(&f.contents()).is_empty());
+    // Everything chunked is backlog: Me from its first chunk (0.6 s) on.
+    let backlog = session.backlog_seconds();
+    assert!((12.0..=14.0).contains(&backlog), "backlog {backlog}");
+    gate.open(Box::new(ScriptedEngine::new(["one", "two", "three"])));
+    let outcome = wait_session(session);
+
+    assert_eq!(outcome.expect("finishes"), FinishStatus::Done);
+    assert_eq!(
+        body(&f.contents()),
+        "**[14:30:00] Me:** one\n\n\
+         **[14:30:04] Them:** two\n\n\
+         **[14:30:08] Me:** three\n"
+    );
+    let events: Vec<Event> = events.try_iter().collect();
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Notice { .. })),
+        "waiting is no engine failure: {events:?}"
+    );
+    assert!(!f.session_dir().exists());
+}
+
+#[test]
+fn a_closed_gate_keeps_the_session_for_recovery_without_engine_failed() {
+    let mut f = Fixture::new();
+    let me = f.source(Stream::Me, 8.0, &[(1.0, 3.0)]);
+    let (gate, engine) = notey_recorder::engine::gate();
+
+    let (session, events) = f
+        .start(vec![Box::new(me)], Box::new(engine))
+        .expect("start");
+    thread::sleep(Duration::from_millis(300));
+    gate.close();
+    let outcome = wait_session(session);
+
+    assert!(matches!(outcome, Err(SessionError::EngineFailed)));
+    let events: Vec<Event> = events.try_iter().collect();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Notice { .. } | Event::Finished { .. }))
+    );
+    assert!(f.session_dir().join("session.json").exists());
+    assert!(f.contents().contains("status: transcribing\n"));
 }

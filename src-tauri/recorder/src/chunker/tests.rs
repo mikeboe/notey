@@ -386,3 +386,30 @@ fn the_last_chunk_never_exceeds_twenty_seconds() {
     assert_eq!(run.chunks.len(), 1);
     assert_well_formed(&pcm, &run);
 }
+
+#[test]
+fn speech_end_moves_only_when_new_speech_is_heard() {
+    let mut chunker = fake();
+    chunker.push(&clip(&[(3.0, SILENT)]));
+    assert_eq!(chunker.speech_end(), 0, "silence is not speech");
+
+    chunker.push(&clip(&[(1.0, SPEECH)]));
+    let heard = chunker.speech_end();
+    assert!(heard > s(3.5) as u64, "speech heard: {heard}");
+
+    // Silence long enough to close the chunk: no new speech.
+    let mut before = heard;
+    for _ in 0..30 {
+        chunker.push(&clip(&[(0.1, SILENT)]));
+        assert!(chunker.speech_end() >= before, "never moves back");
+        before = chunker.speech_end();
+    }
+    // Only the speech's own padding may follow it.
+    assert!(chunker.speech_end() <= s(4.1) as u64);
+    let settled = chunker.speech_end();
+    chunker.push(&clip(&[(2.0, SILENT)]));
+    assert_eq!(chunker.speech_end(), settled);
+
+    chunker.push(&clip(&[(1.0, SPEECH)]));
+    assert!(chunker.speech_end() > settled, "the next speech moves it");
+}

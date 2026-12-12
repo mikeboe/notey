@@ -70,7 +70,7 @@ Makes `notey-recorder` a working process: real engine, model download, the JSON-
 
   **Success**: A tampered file is never used `[ref: solution/Quality Requirements › Security]`
 
-- [ ] **T2.3 Sidecar protocol loop end to end** `[activity: backend-rust]` `[blocked_by: T2.1, T2.2]`
+- [x] **T2.3 Sidecar protocol loop end to end** `[activity: backend-rust]` `[blocked_by: T2.1, T2.2]`
 
   **Slice**: Spawning `notey-recorder` yields `hello`; `start` creates the transcript and emits `started`, `phase`, `line`, `level`, `download`, `notice`, `finished`; `stop`, `status`, `recover`, `discard`, `retry` behave per the protocol; with the model missing, capture starts and the backlog is transcribed after the download `[ref: solution/Sidecar protocol; Error Handling › Model missing]` `[ref: requirements/F6 AC download, AC failure]`
 
@@ -86,7 +86,7 @@ Makes `notey-recorder` a working process: real engine, model download, the JSON-
 
   **Success**: A full session runs through the binary using only the documented protocol `[ref: solution/Seams S1]`
 
-- [ ] **T2.4 Auto-stop on silence and sleep detection** `[activity: backend-rust]` `[blocked_by: none]` `[parallel: true]`
+- [x] **T2.4 Auto-stop on silence and sleep detection** `[activity: backend-rust]` `[blocked_by: none]` `[parallel: true]`
 
   **Slice**: The session controller stops itself after 15 min without speech on either stream (`AUTO_STOPPED`) and after a sleep (`SLEEP_STOPPED`, detected by the continuous-vs-absolute clock divergence > 2 s), finalising the transcript with the audio up to the event `[ref: solution/Complex Logic › Auto-stop and sleep detection]` `[ref: requirements/F8 AC silence, AC sleep]`
 

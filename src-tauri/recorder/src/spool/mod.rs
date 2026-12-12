@@ -5,7 +5,15 @@
 //! <sessions_dir>/<session id>/   (0700, like every directory created here)
 //!   session.json                 the Session entity, rewritten atomically
 //!   me.wav, them.wav             16 kHz mono PCM16, one per present stream
+//!   .lock                        flock'ed by the process running the session
 //! ```
+//!
+//! # Locking
+//!
+//! A [`SessionDir`] holds an exclusive `flock` on `.lock` for as long as it
+//! lives, so two processes never run (or recover, or discard) the same
+//! session: the second gets [`SpoolError::Busy`]. The kernel drops the lock
+//! when the process dies, so a crash leaves nothing to clean up.
 //!
 //! # Crash safety of the WAV files
 //!
@@ -37,10 +45,20 @@ pub const SESSION_FILE: &str = "session.json";
 pub const SESSION_TMP_FILE: &str = ".session.json.tmp";
 
 /// Every entry a session directory may hold, in the order they are deleted:
-/// the audio first and `session.json` last, so a deletion that fails half
-/// way leaves a directory that is still listed (and recoverable or
-/// discardable).
-pub const SESSION_ENTRIES: [&str; 4] = ["me.wav", "them.wav", SESSION_TMP_FILE, SESSION_FILE];
+/// the audio first and `session.json` after it, so a deletion that fails
+/// half way leaves a directory that is still listed (and recoverable or
+/// discardable); the lock file last, so the lock stays held on the same
+/// file until the record is gone (see [`SessionDir::open`]).
+pub const SESSION_ENTRIES: [&str; 5] = [
+    "me.wav",
+    "them.wav",
+    SESSION_TMP_FILE,
+    SESSION_FILE,
+    LOCK_FILE,
+];
+
+/// The lock file; see the module docs.
+pub const LOCK_FILE: &str = ".lock";
 
 /// The WAV header is updated after at most this many samples (0.1 s).
 pub const FLUSH_SAMPLES: usize = SAMPLE_RATE / 10;
@@ -129,7 +147,11 @@ pub enum SpoolError {
         #[source]
         source: serde_json::Error,
     },
-    /// Refused to delete a directory without `session.json`.
+    /// Another process holds the session directory's lock.
+    #[error("the session {} is in use by another process", .0.display())]
+    Busy(PathBuf),
+    /// Refused to delete a directory without `session.json`, or its
+    /// `session.json` vanished (the session was finished meanwhile).
     #[error("{} is not a session directory", .0.display())]
     NotASession(PathBuf),
 }
@@ -146,6 +168,8 @@ pub fn wav_file(stream: Stream) -> &'static str {
 #[derive(Debug)]
 pub struct SessionDir {
     path: PathBuf,
+    /// Holds the directory's lock until dropped.
+    _lock: File,
 }
 
 impl SessionDir {
@@ -157,16 +181,28 @@ impl SessionDir {
         create_dirs(sessions_dir, true).map_err(|e| io_error(sessions_dir, e))?;
         let path = sessions_dir.join(id);
         create_dirs(&path, false).map_err(|e| io_error(&path, e))?;
-        Ok(Self { path })
+        let lock = lock(&path)?;
+        Ok(Self { path, _lock: lock })
     }
 
-    /// Opens an existing session directory (e.g. left by a crash) and reads
-    /// its `session.json`.
+    /// Opens an existing session directory (e.g. left by a crash), locks
+    /// it and reads its `session.json`.
+    ///
+    /// Against a concurrent removal (which holds the lock and deletes
+    /// `session.json` before the lock file): while the record exists the
+    /// lock is held, so this is [`SpoolError::Busy`]; once the record is
+    /// gone this fails reading it, before or (re-read under the lock) after
+    /// locking, with [`SpoolError::NotASession`] in the latter case. It
+    /// never opens a session whose audio is being deleted.
     pub fn open(path: &Path) -> Result<(Self, SessionRecord), SpoolError> {
-        let record = read_record(path)?;
+        // Only a directory with a record gets a lock file created in it.
+        read_record(path)?;
+        let lock = lock(path)?;
+        let record = reread_locked(path)?;
         Ok((
             Self {
                 path: path.to_owned(),
+                _lock: lock,
             },
             record,
         ))
@@ -227,6 +263,48 @@ impl SessionDir {
     }
 }
 
+/// Reads the record again once the lock is held: another process may have
+/// finished (and deleted) the session in between. A record gone by now
+/// means the directory is no session any more.
+pub(crate) fn reread_locked(dir: &Path) -> Result<SessionRecord, SpoolError> {
+    match read_record(dir) {
+        Err(SpoolError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            Err(SpoolError::NotASession(dir.to_owned()))
+        }
+        other => other,
+    }
+}
+
+/// Takes the exclusive lock of the session directory `dir`; the lock lasts
+/// as long as the returned file is open.
+pub fn lock(dir: &Path) -> Result<File, SpoolError> {
+    let path = dir.join(LOCK_FILE);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| io_error(&path, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `file` is open for the whole call; flock only takes the
+        // descriptor number and flags.
+        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if locked != 0 {
+            let e = io::Error::last_os_error();
+            return Err(if e.kind() == io::ErrorKind::WouldBlock {
+                SpoolError::Busy(dir.to_owned())
+            } else {
+                io_error(&path, e)
+            });
+        }
+    }
+    // shortcut: no lock on non-unix targets; upgrade trigger: the sidecar
+    // ships for a non-unix platform -> LockFileEx.
+    Ok(file)
+}
+
 /// A session id must be one plain path component (a UUID in practice), so
 /// `<sessions_dir>/<id>` is a direct child of the sessions directory.
 pub fn validate_id(id: &str) -> Result<(), SpoolError> {
@@ -237,10 +315,11 @@ pub fn validate_id(id: &str) -> Result<(), SpoolError> {
     }
 }
 
-/// Deletes a session directory's [`SESSION_ENTRIES`] in their order, then
-/// the directory itself. Fails, leaving it, if it holds anything else. After
-/// a failure `session.json` is still there unless only the final directory
-/// removal failed.
+/// Deletes a session directory's [`SESSION_ENTRIES`] in their order (audio,
+/// temp file, `session.json`, lock file), then the directory itself. Fails,
+/// leaving it, if it holds anything else. After a failure `session.json` is
+/// still there unless only the lock file's or the directory's removal
+/// failed; such a directory is listed for discarding only.
 pub fn remove_session_dir(path: &Path) -> Result<(), SpoolError> {
     for name in SESSION_ENTRIES {
         let entry = path.join(name);

@@ -1,7 +1,19 @@
 //! Speech engine (seam S3): turns one chunk of 16 kHz mono audio into text.
 //! The session calls it from a single thread, one chunk at a time.
+//!
+//! # Availability
+//!
+//! An engine may not be usable yet when the session starts: with the model
+//! missing, capture starts at once and the model is downloaded meanwhile.
+//! [`SpeechEngine::availability`] tells the session whether to call the
+//! engine at all; while it is [`Availability::Pending`] chunks just queue up
+//! (no call, so no failure counted towards `ENGINE_FAILED`). [`gate`] makes
+//! such an engine: the sidecar hands the [`GatedEngine`] to the session and
+//! [`EngineGate::open`]s it with the real engine once the model is there.
 
 use std::collections::VecDeque;
+use std::mem;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -20,9 +32,121 @@ pub enum EngineError {
     Failed(String),
 }
 
+/// Whether an engine can take a chunk now; see the [module docs](self).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    /// Calls go through (and may still fail).
+    Ready,
+    /// Not usable yet (model downloading, or a failed download waiting for
+    /// a retry): the session queues chunks without calling the engine.
+    Pending,
+    /// Will never become usable: the session stops calling it and keeps the
+    /// audio for recovery, as after `ENGINE_FAILED`, but without that notice
+    /// (whoever gave up has reported why).
+    Unavailable,
+}
+
 /// Transcribes chunks one at a time.
 pub trait SpeechEngine: Send {
     fn transcribe(&mut self, samples: &[f32]) -> Result<Transcription, EngineError>;
+
+    /// Asked before every call and while chunks wait; must not block.
+    fn availability(&mut self) -> Availability {
+        Availability::Ready
+    }
+}
+
+/// The engine a [`GatedEngine`] waits for.
+enum Slot {
+    Pending,
+    Ready(Box<dyn SpeechEngine>),
+    /// Moved into the [`GatedEngine`].
+    Taken,
+    /// Given up on.
+    Closed,
+}
+
+/// Sets the engine of the [`GatedEngine`] made with it by [`gate`].
+#[derive(Clone)]
+pub struct EngineGate(Arc<Mutex<Slot>>);
+
+/// A [`SpeechEngine`] that is [`Availability::Pending`] until its
+/// [`EngineGate`] opens it, then forwards to the engine it was opened with.
+pub struct GatedEngine {
+    slot: Arc<Mutex<Slot>>,
+    engine: Option<Box<dyn SpeechEngine>>,
+}
+
+/// A pending engine and the gate that later provides (or gives up on) it.
+pub fn gate() -> (EngineGate, GatedEngine) {
+    let slot = Arc::new(Mutex::new(Slot::Pending));
+    (
+        EngineGate(Arc::clone(&slot)),
+        GatedEngine { slot, engine: None },
+    )
+}
+
+impl EngineGate {
+    /// Makes the gated engine [`Availability::Ready`] with `engine`. Ignored
+    /// once opened or closed.
+    pub fn open(&self, engine: Box<dyn SpeechEngine>) {
+        let mut slot = lock(&self.0);
+        if matches!(*slot, Slot::Pending) {
+            *slot = Slot::Ready(engine);
+        }
+    }
+
+    /// Gives up: a still pending engine becomes
+    /// [`Availability::Unavailable`]. Ignored once opened.
+    pub fn close(&self) {
+        let mut slot = lock(&self.0);
+        if matches!(*slot, Slot::Pending) {
+            *slot = Slot::Closed;
+        }
+    }
+}
+
+/// The slot holds no invariant a panic could break: recover from poison.
+fn lock(slot: &Mutex<Slot>) -> std::sync::MutexGuard<'_, Slot> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl SpeechEngine for GatedEngine {
+    fn transcribe(&mut self, samples: &[f32]) -> Result<Transcription, EngineError> {
+        if self.availability() != Availability::Ready {
+            return Err(EngineError::Failed(
+                "the speech engine is not available".to_owned(),
+            ));
+        }
+        match &mut self.engine {
+            Some(engine) => engine.transcribe(samples),
+            None => Err(EngineError::Failed(
+                "the speech engine is not available".to_owned(),
+            )),
+        }
+    }
+
+    fn availability(&mut self) -> Availability {
+        if let Some(engine) = &mut self.engine {
+            return engine.availability();
+        }
+        let mut slot = lock(&self.slot);
+        match mem::replace(&mut *slot, Slot::Taken) {
+            Slot::Ready(mut engine) => {
+                let availability = engine.availability();
+                self.engine = Some(engine);
+                availability
+            }
+            Slot::Pending => {
+                *slot = Slot::Pending;
+                Availability::Pending
+            }
+            Slot::Closed | Slot::Taken => {
+                *slot = Slot::Closed;
+                Availability::Unavailable
+            }
+        }
+    }
 }
 
 /// Test fake: answers each call with the next scripted text, after an
@@ -90,6 +214,28 @@ mod tests {
         assert_eq!(first.text, "eins");
         assert_eq!(first.language.as_deref(), Some("de"));
         assert_eq!(engine.transcribe(&[]).expect("second").text, "zwei");
+        assert!(engine.transcribe(&[]).is_err());
+    }
+
+    #[test]
+    fn a_gated_engine_is_pending_until_opened_then_forwards() {
+        let (gate, mut engine) = gate();
+        assert_eq!(engine.availability(), Availability::Pending);
+        assert!(engine.transcribe(&[]).is_err());
+        gate.open(Box::new(ScriptedEngine::new(["eins"])));
+        assert_eq!(engine.availability(), Availability::Ready);
+        assert_eq!(engine.transcribe(&[]).expect("text").text, "eins");
+        // Opened engines stay: closing later changes nothing.
+        gate.close();
+        assert_eq!(engine.availability(), Availability::Ready);
+    }
+
+    #[test]
+    fn a_closed_gate_is_unavailable_for_good() {
+        let (gate, mut engine) = gate();
+        gate.close();
+        gate.open(Box::new(ScriptedEngine::new(["eins"])));
+        assert_eq!(engine.availability(), Availability::Unavailable);
         assert!(engine.transcribe(&[]).is_err());
     }
 

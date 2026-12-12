@@ -16,7 +16,10 @@
 //!   chunk, or its chunker's watermark, is not before it). The same rule
 //!   decides when the writer may write a line, so the engine never works on a
 //!   chunk the writer would hold back, and the order of engine calls is
-//!   deterministic.
+//!   deterministic. While the engine is [`Availability::Pending`] (the model
+//!   is still downloading) chunks only queue up, nothing counts as an engine
+//!   failure; the controller asks again every 100 ms and transcribes the
+//!   backlog in order once the engine is ready.
 //!
 //! # What the writer and the checkpoint are told
 //!
@@ -37,6 +40,15 @@
 //! directory. If the engine failed or a capture thread died, the transcript
 //! stays `transcribing` and the session directory is kept for recovery.
 //!
+//! # Auto-stop
+//!
+//! A live session (not recovery) stops itself after 15 min without speech
+//! (`notice AUTO_STOPPED`) or after the machine slept (`notice
+//! SLEEP_STOPPED`), then finishes like a user stop; see [`crate::autostop`]
+//! for the rules and exactly which audio a sleep cuts off. The capture
+//! threads mark speech and drop frames delivered after a sleep; the
+//! controller checks every tick.
+//!
 //! # Recovery
 //!
 //! [`Session::recover`] finishes a session left behind by a crash: the same
@@ -50,17 +62,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, SecondsFormat, TimeDelta};
-use log::{debug, error, warn};
+use log::{debug, error, info, warn};
 use notey_recorder_protocol::{Event, FinishStatus, NoticeCode, Phase, Stream};
 
+use crate::autostop::{AutoStop, SILENCE_TIMEOUT, Watch};
 use crate::chunker::Chunker;
-use crate::engine::{SpeechEngine, Transcription};
+use crate::engine::{Availability, SpeechEngine, Transcription};
 #[cfg(doc)]
 use crate::source::WavSource;
 use crate::source::{AudioSource, Frames};
@@ -80,6 +93,10 @@ const NANOS_PER_SAMPLE: u64 = 1_000_000_000 / SAMPLE_RATE as u64;
 
 /// Finishing the transcript is retried this often before giving up.
 const FINISH_ATTEMPTS: u32 = 3;
+
+/// How often the controller asks a [`Availability::Pending`] engine again
+/// while chunks wait for it.
+const ENGINE_POLL: Duration = Duration::from_millis(100);
 
 /// What a session is started with (the `start` command, minus what the
 /// sources and the engine need).
@@ -153,6 +170,8 @@ impl StopHandle {
 pub struct Session {
     stop: StopHandle,
     session_dir: PathBuf,
+    /// Published by the controller; see [`Session::backlog_seconds`].
+    backlog: Arc<AtomicU64>,
     controller: JoinHandle<Result<FinishStatus, SessionError>>,
     captures: Vec<JoinHandle<()>>,
 }
@@ -168,11 +187,28 @@ impl Session {
     /// notices and errors, and [`Event::Finished`] last on success.
     ///
     /// If anything fails before the threads start, nothing is left behind.
+    ///
+    /// Auto-stop runs on the system clock ([`AutoStop::default`]).
     pub fn start<S, F>(
         config: SessionConfig,
         sources: Vec<Box<dyn AudioSource>>,
         engine: Box<dyn SpeechEngine>,
+        make_scorer: F,
+    ) -> Result<(Self, Receiver<Event>), SessionError>
+    where
+        S: SpeechScorer + 'static,
+        F: FnMut(Stream) -> Result<S, VadError>,
+    {
+        Self::start_with(config, sources, engine, make_scorer, AutoStop::default())
+    }
+
+    /// [`Session::start`] with the given clock and tick for auto-stop.
+    pub fn start_with<S, F>(
+        config: SessionConfig,
+        sources: Vec<Box<dyn AudioSource>>,
+        engine: Box<dyn SpeechEngine>,
         mut make_scorer: F,
+        auto_stop: AutoStop,
     ) -> Result<(Self, Receiver<Event>), SessionError>
     where
         S: SpeechScorer + 'static,
@@ -213,12 +249,18 @@ impl Session {
                 origin: 0,
             })
             .collect();
-        Self::launch(dir, record, writer, plans, engine, FinishStatus::Done)
+        Self::launch_with(
+            dir,
+            record,
+            writer,
+            plans,
+            engine,
+            FinishStatus::Done,
+            Some(auto_stop),
+        )
     }
 
-    /// Starts one capture thread per stream and the controller, which ends
-    /// a successful session with `status`. On a spawn failure the session
-    /// directory and the transcript stay, recoverable as after a crash.
+    /// [`Session::launch_with`] without auto-stop (recovery).
     fn launch<S: SpeechScorer + 'static>(
         dir: SessionDir,
         record: SessionRecord,
@@ -227,6 +269,25 @@ impl Session {
         engine: Box<dyn SpeechEngine>,
         status: FinishStatus,
     ) -> Result<(Self, Receiver<Event>), SessionError> {
+        Self::launch_with(dir, record, writer, plans, engine, status, None)
+    }
+
+    /// Starts one capture thread per stream and the controller, which ends
+    /// a successful session with `status`. On a spawn failure the session
+    /// directory and the transcript stay, recoverable as after a crash.
+    fn launch_with<S: SpeechScorer + 'static>(
+        dir: SessionDir,
+        record: SessionRecord,
+        writer: TranscriptWriter,
+        plans: Vec<StreamPlan<S>>,
+        engine: Box<dyn SpeechEngine>,
+        status: FinishStatus,
+        auto_stop: Option<AutoStop>,
+    ) -> Result<(Self, Receiver<Event>), SessionError> {
+        let watch = auto_stop
+            .as_ref()
+            .map(|a| Arc::new(Watch::new(Arc::clone(&a.clock))));
+        let tick = auto_stop.map_or(Duration::MAX, |a| a.tick);
         let session_dir = dir.path().to_owned();
         let id = record.id.clone();
 
@@ -252,6 +313,8 @@ impl Session {
                 position: plan.origin,
                 chunked: plan.origin,
                 vad_failed: false,
+                watch: watch.clone(),
+                heard: 0,
             };
             let source = plan.source;
             let thread_stop = stop.clone();
@@ -269,7 +332,9 @@ impl Session {
         drop(msgs);
 
         let _ = events.send(Event::Started);
+        let backlog = Arc::new(AtomicU64::new(0));
         let controller = Controller {
+            backlog: Arc::clone(&backlog),
             id,
             started_at: record.started_at,
             dir: Some(dir),
@@ -283,6 +348,10 @@ impl Session {
             write_failing: false,
             finishing: false,
             status,
+            watch,
+            tick,
+            next_tick: Instant::now().checked_add(tick),
+            stop: stop.clone(),
         };
         let controller = thread::Builder::new()
             .name("transcribe".to_owned())
@@ -295,6 +364,7 @@ impl Session {
             Self {
                 stop,
                 session_dir,
+                backlog,
                 controller,
                 captures,
             },
@@ -310,6 +380,15 @@ impl Session {
     /// `<sessions_dir>/<id>`; deleted once the session finished.
     pub fn session_dir(&self) -> &Path {
         &self.session_dir
+    }
+
+    /// Captured audio whose lines are not in the transcript yet, in
+    /// seconds: of the stream furthest behind, from its chunker's watermark
+    /// back to its `transcribedSamples` (as `list_pending` counts a crashed
+    /// session's spool). Audio still inside a chunker (an open chunk) is not
+    /// counted yet.
+    pub fn backlog_seconds(&self) -> f64 {
+        self.backlog.load(Ordering::Relaxed) as f64 / SAMPLE_RATE as f64
     }
 
     /// Waits until the session has finished: the transcript is `done` (or
@@ -443,6 +522,9 @@ enum Msg {
     /// Last message of a capture thread: every chunk was sent and the WAV
     /// finalised; the stream holds `at` samples.
     Ended { stream: Stream, at: u64 },
+    /// The capture thread saw that the machine slept and ends its stream
+    /// with the audio before the sleep.
+    Slept,
     /// The capture thread died (panicked) before ending the stream. With
     /// `panic = "abort"` (release) the whole process dies instead, and the
     /// session is recovered from its spool.
@@ -490,6 +572,10 @@ struct Capture<S> {
     chunked: u64,
     /// `VAD_FAILED` was sent: the chunker no longer filters for speech.
     vad_failed: bool,
+    /// Auto-stop of a live session: speech marks and the sleep check.
+    watch: Option<Arc<Watch>>,
+    /// The chunker's speech end last reported to `watch`.
+    heard: u64,
 }
 
 impl<S: SpeechScorer> Capture<S> {
@@ -502,7 +588,15 @@ impl<S: SpeechScorer> Capture<S> {
         };
         while !stop.is_stopped() {
             match source.next_frames() {
-                Ok(Some(frames)) => self.frames(frames),
+                Ok(Some(frames)) => {
+                    if self.watch.as_ref().is_some_and(|w| w.slept()) {
+                        // Handed over after a sleep: dropped, the stream
+                        // ends with the audio before it (see `autostop`).
+                        self.send(Msg::Slept);
+                        break;
+                    }
+                    self.frames(frames);
+                }
                 Ok(None) => break,
                 Err(e) => {
                     warn!("[{}] {:?} source failed: {e}", self.id, self.stream);
@@ -575,7 +669,21 @@ impl<S: SpeechScorer> Capture<S> {
         }
         self.position += samples.len() as u64;
         let chunks = self.chunker.push(samples);
+        self.mark_speech();
         self.send_chunks(chunks);
+    }
+
+    /// Tells auto-stop when new speech was heard. A stream whose VAD failed
+    /// can't tell silence from speech, so it counts as speaking.
+    fn mark_speech(&mut self) {
+        let Some(watch) = &self.watch else {
+            return;
+        };
+        let heard = self.chunker.speech_end();
+        if heard > self.heard || self.chunker.degraded().is_some() {
+            self.heard = heard;
+            watch.speech();
+        }
     }
 
     fn finish(mut self) {
@@ -704,6 +812,8 @@ impl StreamState {
 /// The controller thread's state; see the module docs.
 struct Controller {
     id: String,
+    /// The backlog in samples, for [`Session::backlog_seconds`].
+    backlog: Arc<AtomicU64>,
     started_at: DateTime<FixedOffset>,
     /// Taken when the directory is removed.
     dir: Option<SessionDir>,
@@ -720,12 +830,21 @@ struct Controller {
     finishing: bool,
     /// How a successful session ends: `Done`, or `Recovered` for recovery.
     status: FinishStatus,
+    /// Auto-stop; `None` in recovery and once the session stops.
+    watch: Option<Arc<Watch>>,
+    /// Real time between two auto-stop checks.
+    tick: Duration,
+    /// When the next check is due (`None`: never).
+    next_tick: Option<Instant>,
+    /// Closes the sources when auto-stop fires.
+    stop: StopHandle,
 }
 
 impl Controller {
     fn run(mut self, inbox: &Receiver<Msg>) -> Result<FinishStatus, SessionError> {
         let mut disconnected = false;
         loop {
+            self.tick_if_due();
             while !disconnected {
                 match inbox.try_recv() {
                     Ok(msg) => self.handle(msg),
@@ -733,6 +852,7 @@ impl Controller {
                     Err(TryRecvError::Disconnected) => disconnected = true,
                 }
             }
+            self.publish_backlog();
             if disconnected {
                 self.all_capture_threads_gone();
             }
@@ -740,15 +860,86 @@ impl Controller {
                 self.transcribe(i);
                 continue;
             }
+            // Chunks queued for an engine that is not available yet (model
+            // still downloading): keep them, ask the engine again shortly.
+            let waiting = self.waiting_for_engine();
             if disconnected {
-                break;
+                if !waiting {
+                    break;
+                }
+                thread::sleep(ENGINE_POLL);
+                continue;
             }
-            match inbox.recv() {
+            if waiting {
+                match inbox.recv_timeout(ENGINE_POLL) {
+                    Ok(msg) => self.handle(msg),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => disconnected = true,
+                }
+                continue;
+            }
+            // Wakes for the next auto-stop check (blocks without one).
+            match inbox.recv_timeout(self.until_tick()) {
                 Ok(msg) => self.handle(msg),
-                Err(_) => disconnected = true,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => disconnected = true,
             }
         }
         self.finish()
+    }
+
+    /// Runs the auto-stop check when its tick is due.
+    fn tick_if_due(&mut self) {
+        if self.finishing || self.stop.is_stopped() || self.streams.iter().all(|s| s.ended) {
+            // Ending anyway (e.g. every source ended and the backlog waits
+            // for a pending engine): nothing left to stop.
+            self.watch = None;
+            return;
+        }
+        let now = Instant::now();
+        let Some(watch) = &self.watch else {
+            return;
+        };
+        if !self.next_tick.is_some_and(|due| now >= due) {
+            return;
+        }
+        let reason = watch.tick();
+        self.next_tick = now.checked_add(self.tick);
+        if let Some(code) = reason {
+            self.auto_stop(code);
+        }
+    }
+
+    /// How long the inbox may block before the next auto-stop check.
+    fn until_tick(&self) -> Duration {
+        match (&self.watch, self.next_tick) {
+            (Some(_), Some(due)) => due.saturating_duration_since(Instant::now()),
+            // `recv_timeout` blocks like `recv` when the deadline overflows.
+            _ => Duration::MAX,
+        }
+    }
+
+    /// Stops the session for `code` (`AUTO_STOPPED`, `SLEEP_STOPPED`), like
+    /// a user stop: the sources close, the queue drains and the transcript
+    /// finishes. Only the first reason counts; a user stop or sources that
+    /// ended on their own come first.
+    fn auto_stop(&mut self, code: NoticeCode) {
+        if self.watch.take().is_none() || self.finishing || self.stop.is_stopped() {
+            return;
+        }
+        let detail = match code {
+            NoticeCode::SleepStopped => {
+                "the computer went to sleep; the transcript ends with the audio before it"
+                    .to_owned()
+            }
+            _ => format!("no speech for {} minutes", SILENCE_TIMEOUT.as_secs() / 60),
+        };
+        info!("[{}] auto-stop: {detail}", self.id);
+        self.emit(Event::Notice {
+            code,
+            detail: Some(detail),
+        });
+        self.stop.stop();
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -779,6 +970,7 @@ impl Controller {
                 code: code.to_owned(),
                 detail: Some(detail),
             }),
+            Msg::Slept => self.auto_stop(NoticeCode::SleepStopped),
             Msg::Lost { stream } => {
                 if let Some(i) = self.index(stream)
                     && !self.streams[i].ended
@@ -849,8 +1041,8 @@ impl Controller {
 
     /// The stream whose oldest queued chunk goes to the engine next: the
     /// earliest one, once no other stream can still produce an earlier one.
-    fn next_chunk(&self) -> Option<usize> {
-        if self.engine_failed {
+    fn next_chunk(&mut self) -> Option<usize> {
+        if self.engine_failed || !self.engine_ready() {
             return None;
         }
         let (i, t0) = self
@@ -865,6 +1057,45 @@ impl Controller {
             .enumerate()
             .all(|(j, s)| j == i || s.ended || !s.queue.is_empty() || s.chunked_to >= t0);
         others_passed.then_some(i)
+    }
+
+    /// Whether the engine takes chunks now. One that will never be
+    /// available ends transcription like a failed engine: the session is
+    /// kept for recovery (whoever gave up on it reported why).
+    fn engine_ready(&mut self) -> bool {
+        match self.engine.availability() {
+            Availability::Ready => true,
+            Availability::Pending => false,
+            Availability::Unavailable => {
+                if !self.engine_failed {
+                    warn!(
+                        "[{}] the speech engine is unavailable; capture continues",
+                        self.id
+                    );
+                    self.engine_failed = true;
+                }
+                false
+            }
+        }
+    }
+
+    /// Chunks are queued and only a pending engine holds them. Goes through
+    /// [`Self::engine_ready`], so an engine that turned unavailable is marked
+    /// failed and its queued chunks are never mistaken for a finished queue.
+    fn waiting_for_engine(&mut self) -> bool {
+        let queued = self.streams.iter().any(|s| !s.queue.is_empty());
+        if !queued || self.engine_failed {
+            return false;
+        }
+        match self.engine.availability() {
+            Availability::Pending => true,
+            Availability::Ready => false,
+            Availability::Unavailable => {
+                // Marks the engine failed; nothing waits for it any more.
+                self.engine_ready();
+                false
+            }
+        }
     }
 
     fn transcribe(&mut self, i: usize) {
@@ -977,6 +1208,20 @@ impl Controller {
         }
     }
 
+    /// The backlog in samples: see [`Session::backlog_seconds`].
+    fn backlog_samples(&self) -> u64 {
+        self.streams
+            .iter()
+            .map(|s| s.chunked_to.saturating_sub(s.transcribed_samples()))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn publish_backlog(&self) {
+        self.backlog
+            .store(self.backlog_samples(), Ordering::Relaxed);
+    }
+
     fn enter_finishing(&mut self) {
         if self.finishing {
             return;
@@ -986,6 +1231,7 @@ impl Controller {
         self.checkpoint();
         self.emit(Event::Phase {
             phase: Phase::Finishing,
+            backlog_seconds: self.backlog_samples() as f64 / SAMPLE_RATE as f64,
         });
     }
 
