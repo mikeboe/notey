@@ -201,6 +201,17 @@ impl TranscriptWriter {
         Ok(())
     }
 
+    /// Start of the earliest line of `stream` not yet written (still waiting
+    /// for another stream, or for a failed append to be retried). Lines leave
+    /// in start order, so every line of `stream` before it is in the file,
+    /// or was dropped as empty.
+    pub fn oldest_pending(&self, stream: Stream) -> Option<DateTime<FixedOffset>> {
+        self.pending
+            .iter()
+            .find(|line| line.stream == stream)
+            .map(|line| line.t0)
+    }
+
     fn ensure_running(&self) -> Result<(), WriterError> {
         if self.finished {
             return Err(WriterError::Finished);
@@ -386,10 +397,7 @@ fn rfc3339(t: DateTime<FixedOffset>) -> String {
 
 /// `\n**[hh:mm:ss] Me:** text\n`, or `None` when the text is only whitespace.
 fn render_line(line: &TranscriptLine) -> Option<String> {
-    let text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        return None;
-    }
+    let text = normalize_text(&line.text)?;
     let who = match line.stream {
         Stream::Me => "Me",
         Stream::Them => "Them",
@@ -398,6 +406,13 @@ fn render_line(line: &TranscriptLine) -> Option<String> {
         "\n**[{}] {who}:** {text}\n",
         line.t0.format("%H:%M:%S")
     ))
+}
+
+/// A line's text as written: trimmed, whitespace runs (line breaks included)
+/// collapsed to one space; `None` when nothing is left.
+pub(crate) fn normalize_text(text: &str) -> Option<String> {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!text.is_empty()).then_some(text)
 }
 
 /// A YAML double-quoted scalar: escapes `\`, `"`, and every character YAML

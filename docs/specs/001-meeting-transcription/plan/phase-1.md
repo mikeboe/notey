@@ -88,7 +88,7 @@ Establishes the sidecar's pipeline — audio source → spool → chunker → en
 
   **Success**: Output byte-identical to the SDD examples `[ref: requirements/Business Rule 3]`
 
-- [ ] **T1.4 Session pipeline with spool, using fake source and engine** `[activity: backend-rust]` `[blocked_by: T1.2, T1.3]`
+- [x] **T1.4 Session pipeline with spool, using fake source and engine** `[activity: backend-rust]` `[blocked_by: T1.2, T1.3]`
 
   **Slice**: `run_session` takes audio sources (seam S2) and a speech engine (seam S3), spools each stream to `me.wav`/`them.wav` (PCM16 16 kHz), chunks, transcribes through one sequential queue, writes ordered lines, checkpoints `session.json` after every line, and on stop drains everything, finalises and deletes the session directory `[ref: solution/Primary Flow steps 4–7; Data Storage Changes]` `[ref: requirements/F1 AC stop; F9 AC deleted, never in vault]`
 

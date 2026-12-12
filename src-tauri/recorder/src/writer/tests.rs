@@ -591,3 +591,34 @@ fn a_failed_finish_keeps_ordering_for_later_results() {
     w.finish(FinishStatus::Done, t("14:31:00")).expect("finish");
     assert_eq!(f.contents(), format!("{DONE_1431}{lines}"));
 }
+
+#[test]
+fn oldest_pending_reports_the_earliest_unwritten_line_per_stream() {
+    let f = Fixture::new();
+    let mut w = f.create(BOTH);
+    assert_eq!(w.oldest_pending(Stream::Me), None);
+    w.submit(result(Stream::Me, "14:30:20", "later"))
+        .expect("submit");
+    w.submit(result(Stream::Me, "14:30:12", "first"))
+        .expect("submit");
+    w.submit(result(Stream::Them, "14:30:15", "them"))
+        .expect("submit");
+    assert_eq!(w.oldest_pending(Stream::Me), Some(t("14:30:12")));
+    assert_eq!(w.oldest_pending(Stream::Them), Some(t("14:30:15")));
+
+    // Them passes 14:30:12 only: "first" is written, "later" still waits.
+    w.watermark(Stream::Them, t("14:30:13")).expect("watermark");
+    assert_eq!(w.oldest_pending(Stream::Me), Some(t("14:30:20")));
+
+    // A whitespace-only result leaves the queue like a written one.
+    w.submit(result(Stream::Them, "14:30:16", "  "))
+        .expect("submit");
+    w.watermark(Stream::Me, t("14:30:30")).expect("watermark");
+    assert_eq!(w.oldest_pending(Stream::Them), None);
+}
+
+#[test]
+fn normalize_text_matches_what_is_written() {
+    assert_eq!(normalize_text("  a \n b\t c "), Some("a b c".to_owned()));
+    assert_eq!(normalize_text(" \n "), None);
+}

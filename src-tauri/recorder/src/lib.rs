@@ -4,5 +4,9 @@
 pub use notey_recorder_protocol as protocol;
 
 pub mod chunker;
+pub mod engine;
+pub mod session;
+pub mod source;
+pub mod spool;
 pub mod vad;
 pub mod writer;

@@ -1,0 +1,959 @@
+//! Session controller: runs one transcription session from audio sources to
+//! the finished transcript.
+//!
+//! # Threads
+//!
+//! - One **capture thread per source** pulls frames, appends them to the
+//!   stream's spool WAV, feeds the stream's [`Chunker`] and sends the chunks
+//!   and the chunker's watermark to the controller. Capture never waits for
+//!   transcription, so a slow engine never stalls audio.
+//! - One **controller thread** owns the speech engine, the transcript writer
+//!   and `session.json`. It transcribes chunks one at a time, strictly in
+//!   start order across streams: a chunk goes to the engine only once every
+//!   other present stream is known to have nothing earlier (its oldest queued
+//!   chunk, or its chunker's watermark, is not before it). The same rule
+//!   decides when the writer may write a line, so the engine never works on a
+//!   chunk the writer would hold back, and the order of engine calls is
+//!   deterministic.
+//!
+//! # What the writer and the checkpoint are told
+//!
+//! For each stream the writer's watermark is the start of the stream's oldest
+//! chunk not yet submitted (queued, or inside the engine), or the chunker's
+//! watermark when none is outstanding (the writer's watermark contract).
+//! `session.json`'s `transcribedSamples` is the start of the stream's oldest
+//! chunk whose line is not yet in the file (queued, inside the engine, or
+//! waiting in the writer), or the chunker's watermark when none is: recovery
+//! re-chunks the WAV from there and loses nothing. It is rewritten after
+//! every writer call that wrote (or dropped as empty) a line.
+//!
+//! # Ending
+//!
+//! [`StopHandle::stop`] (or every source ending) makes the capture threads
+//! cut their last chunks and finalise their WAVs; the controller drains its
+//! queue, finishes the transcript (`status: done`) and deletes the session
+//! directory. If the engine failed or a capture thread died, the transcript
+//! stays `transcribing` and the session directory is kept for recovery.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use chrono::{DateTime, FixedOffset, SecondsFormat, TimeDelta};
+use log::{debug, error, warn};
+use notey_recorder_protocol::{Event, FinishStatus, NoticeCode, Phase, Stream};
+
+use crate::chunker::Chunker;
+use crate::engine::{SpeechEngine, Transcription};
+use crate::source::{AudioSource, Frames};
+use crate::spool::{
+    SessionDir, SessionRecord, SessionState, SpoolError, SpoolWriter, StreamRecord, StreamRecords,
+};
+use crate::vad::{SAMPLE_RATE, SpeechScorer, VadError};
+use crate::writer::{Frontmatter, TranscriptLine, TranscriptWriter, WriterError, normalize_text};
+
+/// Nanoseconds per sample at 16 kHz: exact, so sample offsets and times
+/// convert both ways without rounding.
+const NANOS_PER_SAMPLE: u64 = 1_000_000_000 / SAMPLE_RATE as u64;
+
+/// Finishing the transcript is retried this often before giving up.
+const FINISH_ATTEMPTS: u32 = 3;
+
+/// What a session is started with (the `start` command, minus what the
+/// sources and the engine need).
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    /// Session id: a plain file name (a UUID).
+    pub id: String,
+    /// Absolute path of the transcript to create.
+    pub transcript_path: PathBuf,
+    /// Relative link to the source note, for the frontmatter.
+    pub source: Option<String>,
+    /// Wall-clock time of sample 0 of every stream.
+    pub started_at: DateTime<FixedOffset>,
+    pub model: String,
+    pub echo_cancellation: bool,
+    /// The app's sessions directory; the session lives in `<id>/` below it.
+    pub sessions_dir: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("a session needs at least one audio source")]
+    NoSources,
+    #[error("two audio sources feed the {0:?} stream")]
+    DuplicateStream(Stream),
+    #[error(transparent)]
+    Vad(#[from] VadError),
+    #[error(transparent)]
+    Spool(#[from] SpoolError),
+    #[error(
+        "the session directory {} would be inside the transcript's folder {}",
+        spool.display(),
+        folder.display()
+    )]
+    SpoolInTranscriptFolder { spool: PathBuf, folder: PathBuf },
+    /// Creating or finishing the transcript failed; a session that had
+    /// started is kept for recovery.
+    #[error(transparent)]
+    Writer(#[from] WriterError),
+    #[error("failed to start a session thread: {0}")]
+    Spawn(#[source] io::Error),
+    #[error("the speech engine failed; the session is kept for recovery")]
+    EngineFailed,
+    #[error("capturing the {0:?} stream stopped unexpectedly; the session is kept for recovery")]
+    CaptureFailed(Stream),
+    #[error("the session's controller panicked; the session is kept for recovery")]
+    Panicked,
+}
+
+/// Stops a session from any thread; see [`Session::stop_handle`].
+#[derive(Debug, Clone, Default)]
+pub struct StopHandle(Arc<AtomicBool>);
+
+impl StopHandle {
+    /// Closes the sources; the session then drains and finishes on its own.
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// A running session; see the [module docs](self).
+#[derive(Debug)]
+pub struct Session {
+    stop: StopHandle,
+    session_dir: PathBuf,
+    controller: JoinHandle<Result<FinishStatus, SessionError>>,
+    captures: Vec<JoinHandle<()>>,
+}
+
+impl Session {
+    /// Creates the session directory and `session.json`, the spool WAVs and
+    /// the transcript (`status: transcribing`), then starts capturing from
+    /// `sources` (at most one per stream) and transcribing with `engine`.
+    /// `make_scorer` makes each stream's fresh VAD.
+    ///
+    /// Returns the session and its events: [`Event::Started`], then
+    /// [`Event::Line`] per written line, [`Event::Phase`] when finishing,
+    /// notices and errors, and [`Event::Finished`] last on success.
+    ///
+    /// If anything fails before the threads start, nothing is left behind.
+    pub fn start<S, F>(
+        config: SessionConfig,
+        sources: Vec<Box<dyn AudioSource>>,
+        engine: Box<dyn SpeechEngine>,
+        mut make_scorer: F,
+    ) -> Result<(Self, Receiver<Event>), SessionError>
+    where
+        S: SpeechScorer + 'static,
+        F: FnMut(Stream) -> Result<S, VadError>,
+    {
+        let streams: Vec<Stream> = sources.iter().map(|s| s.stream()).collect();
+        if streams.is_empty() {
+            return Err(SessionError::NoSources);
+        }
+        for (i, stream) in streams.iter().enumerate() {
+            if streams[..i].contains(stream) {
+                return Err(SessionError::DuplicateStream(*stream));
+            }
+        }
+        let scorers = streams
+            .iter()
+            .map(|&stream| make_scorer(stream))
+            .collect::<Result<Vec<S>, _>>()?;
+
+        let dir = SessionDir::create(&config.sessions_dir, &config.id)?;
+        let (spools, record, writer) = match prepare(&dir, &config, &streams) {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                if let Err(rm) = dir.remove() {
+                    warn!("[{}] failed to remove the session dir: {rm}", config.id);
+                }
+                return Err(e);
+            }
+        };
+        let session_dir = dir.path().to_owned();
+
+        // shortcut: unbounded channels and in-memory chunk queue (~230 MB per
+        // hour of backlog per stream); upgrade trigger: long model downloads
+        // or engines slower than real time -> re-read queued chunks from the
+        // spool instead of holding them.
+        let (msgs, inbox) = mpsc::channel();
+        let (events, events_rx) = mpsc::channel();
+        let stop = StopHandle::default();
+        let mut captures = Vec::with_capacity(sources.len());
+        for ((source, scorer), spool) in sources.into_iter().zip(scorers).zip(spools) {
+            let stream = source.stream();
+            let capture = Capture {
+                id: config.id.clone(),
+                stream,
+                chunker: Chunker::new(scorer),
+                spool: Some(spool),
+                msgs: msgs.clone(),
+                position: 0,
+                chunked: 0,
+            };
+            let thread_stop = stop.clone();
+            let handle = thread::Builder::new()
+                .name(format!("capture-{}", stream_name(stream)))
+                .spawn(move || capture.run(source, &thread_stop));
+            match handle {
+                Ok(handle) => captures.push(handle),
+                Err(e) => {
+                    // The session dir and transcript stay: a recoverable
+                    // session, as after a crash.
+                    stop.stop();
+                    return Err(SessionError::Spawn(e));
+                }
+            }
+        }
+        drop(msgs);
+
+        let _ = events.send(Event::Started);
+        let controller = Controller {
+            id: config.id,
+            started_at: config.started_at,
+            dir: Some(dir),
+            record,
+            writer,
+            engine,
+            streams: streams.into_iter().map(StreamState::new).collect(),
+            events,
+            seq: 0,
+            engine_failed: false,
+            write_failing: false,
+            finishing: false,
+        };
+        let controller = thread::Builder::new()
+            .name("transcribe".to_owned())
+            .spawn(move || controller.run(&inbox))
+            .map_err(|e| {
+                stop.stop();
+                SessionError::Spawn(e)
+            })?;
+        Ok((
+            Self {
+                stop,
+                session_dir,
+                controller,
+                captures,
+            },
+            events_rx,
+        ))
+    }
+
+    /// A handle that stops this session from another thread.
+    pub fn stop_handle(&self) -> StopHandle {
+        self.stop.clone()
+    }
+
+    /// `<sessions_dir>/<id>`; deleted once the session finished.
+    pub fn session_dir(&self) -> &Path {
+        &self.session_dir
+    }
+
+    /// Waits until the session has finished: the transcript is `done` and
+    /// the session directory is gone. On error the session directory is kept
+    /// for recovery (see [`SessionError`]).
+    pub fn wait(self) -> Result<FinishStatus, SessionError> {
+        let outcome = self
+            .controller
+            .join()
+            .unwrap_or(Err(SessionError::Panicked));
+        // A capture thread's panic already shows as a missing end of its
+        // stream in `outcome`.
+        for capture in self.captures {
+            let _ = capture.join();
+        }
+        outcome
+    }
+}
+
+/// Everything on disk before capture starts, in the SDD's order:
+/// `session.json`, then the transcript last (nothing can fail after it).
+fn prepare(
+    dir: &SessionDir,
+    config: &SessionConfig,
+    streams: &[Stream],
+) -> Result<(Vec<SpoolWriter>, SessionRecord, TranscriptWriter), SessionError> {
+    check_spool_location(dir.path(), &config.transcript_path)?;
+    let spools = streams
+        .iter()
+        .map(|&stream| dir.spool(stream))
+        .collect::<Result<Vec<_>, _>>()?;
+    let present = |stream| StreamRecord {
+        transcribed_samples: 0,
+        present: streams.contains(&stream),
+    };
+    let record = SessionRecord {
+        id: config.id.clone(),
+        transcript_path: config.transcript_path.clone(),
+        source: config.source.clone(),
+        started_at: config.started_at,
+        model: config.model.clone(),
+        echo_cancellation: config.echo_cancellation,
+        streams: StreamRecords {
+            me: present(Stream::Me),
+            them: present(Stream::Them),
+        },
+        state: SessionState::Running,
+    };
+    dir.checkpoint(&record)?;
+    let writer = TranscriptWriter::create(
+        &config.transcript_path,
+        Frontmatter {
+            source: config.source.clone(),
+            started: config.started_at,
+            model: config.model.clone(),
+        },
+        streams,
+    )?;
+    Ok((spools, record, writer))
+}
+
+/// Audio must never end up in the vault: refuse a session directory inside
+/// the transcript's folder. If that folder doesn't exist, creating the
+/// transcript fails anyway.
+fn check_spool_location(session_dir: &Path, transcript: &Path) -> Result<(), SessionError> {
+    let folder = match transcript.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let Ok(folder) = fs::canonicalize(folder) else {
+        return Ok(());
+    };
+    let spool = fs::canonicalize(session_dir).map_err(|source| SpoolError::Io {
+        path: session_dir.to_owned(),
+        source,
+    })?;
+    if spool.starts_with(&folder) {
+        return Err(SessionError::SpoolInTranscriptFolder { spool, folder });
+    }
+    Ok(())
+}
+
+/// Capture thread → controller.
+enum Msg {
+    Chunk {
+        stream: Stream,
+        t0: u64,
+        samples: Vec<f32>,
+    },
+    /// The stream's chunker watermark: no later chunk starts before `to`.
+    Chunked { stream: Stream, to: u64 },
+    /// Reported as an `error` event; capture goes on.
+    Failed { code: &'static str, detail: String },
+    /// Last message of a capture thread: every chunk was sent and the WAV
+    /// finalised; the stream holds `at` samples.
+    Ended { stream: Stream, at: u64 },
+    /// The capture thread died (panicked) before ending the stream. With
+    /// `panic = "abort"` (release) the whole process dies instead, and the
+    /// session is recovered from its spool.
+    Lost { stream: Stream },
+}
+
+/// Sends [`Msg::Lost`] when dropped while armed: armed for the whole
+/// capture loop, disarmed once the stream ended normally.
+struct LostGuard {
+    msgs: Option<Sender<Msg>>,
+    stream: Stream,
+}
+
+impl LostGuard {
+    /// Drops the guard's sender without a message, so the channel still
+    /// disconnects once every capture thread is gone.
+    fn disarm(mut self) {
+        self.msgs = None;
+    }
+}
+
+impl Drop for LostGuard {
+    fn drop(&mut self) {
+        if let Some(msgs) = self.msgs.take() {
+            let _ = msgs.send(Msg::Lost {
+                stream: self.stream,
+            });
+        }
+    }
+}
+
+/// One stream's capture: source → spool → chunker → controller.
+struct Capture<S> {
+    id: String,
+    stream: Stream,
+    chunker: Chunker<S>,
+    spool: Option<SpoolWriter>,
+    msgs: Sender<Msg>,
+    /// Samples of the stream consumed (spooled and chunked) so far.
+    position: u64,
+    /// Last watermark sent.
+    chunked: u64,
+}
+
+impl<S: SpeechScorer> Capture<S> {
+    fn run(mut self, mut source: Box<dyn AudioSource>, stop: &StopHandle) {
+        // Tells the controller right away if this thread unwinds (a panic in
+        // the source, VAD or chunker), so the other stream isn't held back.
+        let guard = LostGuard {
+            msgs: Some(self.msgs.clone()),
+            stream: self.stream,
+        };
+        while !stop.is_stopped() {
+            match source.next_frames() {
+                Ok(Some(frames)) => self.frames(frames),
+                Ok(None) => break,
+                Err(e) => {
+                    warn!("[{}] {:?} source failed: {e}", self.id, self.stream);
+                    self.send(Msg::Failed {
+                        code: "SOURCE_FAILED",
+                        detail: e.to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+        // The source is closed before its audio is finished up.
+        drop(source);
+        self.finish();
+        guard.disarm();
+    }
+
+    /// Lines frames up with the stream: a gap becomes silence (so spool
+    /// position == stream position, which recovery relies on), audio before
+    /// the current position is dropped.
+    fn frames(&mut self, frames: Frames) {
+        if frames.t0_samples > self.position {
+            let gap = frames.t0_samples - self.position;
+            let seconds = gap as f64 / SAMPLE_RATE as f64;
+            if frames.samples.is_empty() {
+                // An idle source reporting time: expected, every ~100 ms.
+                debug!("[{}] {:?} idle for {seconds:.2}s", self.id, self.stream);
+            } else {
+                warn!(
+                    "[{}] {:?} gap of {seconds:.2}s filled with silence",
+                    self.id, self.stream
+                );
+            }
+            let silence = vec![0.0; SAMPLE_RATE];
+            let mut left = gap;
+            while left > 0 {
+                let n = left.min(SAMPLE_RATE as u64) as usize;
+                self.feed(&silence[..n]);
+                left -= n as u64;
+            }
+        }
+        let overlap = self.position - frames.t0_samples.min(self.position);
+        if overlap > 0 {
+            warn!(
+                "[{}] {:?} frames overlap by {overlap} samples; dropped",
+                self.id, self.stream
+            );
+        }
+        let skip = usize::try_from(overlap).unwrap_or(usize::MAX);
+        if let Some(samples) = frames.samples.get(skip..) {
+            self.feed(samples);
+        }
+    }
+
+    fn feed(&mut self, samples: &[f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        if let Some(spool) = &mut self.spool
+            && let Err(e) = spool.append(samples)
+        {
+            // Transcription goes on from memory; only recovery after a
+            // crash would miss what follows.
+            warn!("[{}] {:?} spool failed: {e}", self.id, self.stream);
+            self.spool = None;
+            self.send(Msg::Failed {
+                code: "SPOOL_FAILED",
+                detail: spool_failed_detail(&e),
+            });
+        }
+        self.position += samples.len() as u64;
+        let chunks = self.chunker.push(samples);
+        self.send_chunks(chunks);
+    }
+
+    fn finish(mut self) {
+        let chunks = self.chunker.finish();
+        self.send_chunks(chunks);
+        if let Some(spool) = self.spool.take()
+            && let Err(e) = spool.finalize()
+        {
+            warn!("[{}] {:?} spool finalize failed: {e}", self.id, self.stream);
+            self.send(Msg::Failed {
+                code: "SPOOL_FAILED",
+                detail: spool_failed_detail(&e),
+            });
+        }
+        self.send(Msg::Ended {
+            stream: self.stream,
+            at: self.chunker.watermark(),
+        });
+    }
+
+    fn send_chunks(&mut self, chunks: Vec<crate::chunker::Chunk>) {
+        for chunk in chunks {
+            self.send(Msg::Chunk {
+                stream: self.stream,
+                t0: chunk.t0_samples,
+                samples: chunk.samples,
+            });
+        }
+        // After the chunks, so the controller never sees a watermark past a
+        // chunk it has not received.
+        let to = self.chunker.watermark();
+        if to != self.chunked {
+            self.chunked = to;
+            self.send(Msg::Chunked {
+                stream: self.stream,
+                to,
+            });
+        }
+    }
+
+    fn send(&self, msg: Msg) {
+        // The controller only goes away by panicking; nothing to tell then.
+        let _ = self.msgs.send(msg);
+    }
+}
+
+struct Queued {
+    t0: u64,
+    samples: Vec<f32>,
+}
+
+/// A line handed to the writer and not yet known to be written.
+struct Submitted {
+    seq: u64,
+    t0: u64,
+    text: String,
+    lang: Option<String>,
+}
+
+struct StreamState {
+    stream: Stream,
+    /// Chunks waiting for the engine, in start order.
+    queue: VecDeque<Queued>,
+    /// The chunker's watermark (or, once ended, the stream's length).
+    chunked_to: u64,
+    ended: bool,
+    /// The capture thread went away without ending the stream.
+    lost: bool,
+    /// Removed from the writer's watermarks (ended and fully submitted).
+    removed: bool,
+    submitted: VecDeque<Submitted>,
+}
+
+impl StreamState {
+    fn new(stream: Stream) -> Self {
+        Self {
+            stream,
+            queue: VecDeque::new(),
+            chunked_to: 0,
+            ended: false,
+            lost: false,
+            removed: false,
+            submitted: VecDeque::new(),
+        }
+    }
+
+    /// Where recovery would resume: the oldest audio whose line is not in
+    /// the file yet.
+    fn transcribed_samples(&self) -> u64 {
+        let oldest_submitted = self.submitted.front().map(|s| s.t0);
+        let oldest_queued = self.queue.front().map(|q| q.t0);
+        [oldest_submitted, oldest_queued]
+            .into_iter()
+            .flatten()
+            .fold(self.chunked_to, u64::min)
+    }
+
+    /// No chunk of this stream can start before this any more (watermark
+    /// contract: queued chunks are not submitted yet).
+    fn watermark(&self) -> u64 {
+        self.queue.front().map_or(self.chunked_to, |q| q.t0)
+    }
+}
+
+/// The controller thread's state; see the module docs.
+struct Controller {
+    id: String,
+    started_at: DateTime<FixedOffset>,
+    /// Taken when the directory is removed.
+    dir: Option<SessionDir>,
+    record: SessionRecord,
+    writer: TranscriptWriter,
+    engine: Box<dyn SpeechEngine>,
+    streams: Vec<StreamState>,
+    events: Sender<Event>,
+    /// Submission counter: ties in start time keep submission order.
+    seq: u64,
+    engine_failed: bool,
+    /// The last write failed (an error event was sent for it).
+    write_failing: bool,
+    finishing: bool,
+}
+
+impl Controller {
+    fn run(mut self, inbox: &Receiver<Msg>) -> Result<FinishStatus, SessionError> {
+        let mut disconnected = false;
+        loop {
+            while !disconnected {
+                match inbox.try_recv() {
+                    Ok(msg) => self.handle(msg),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => disconnected = true,
+                }
+            }
+            if disconnected {
+                self.all_capture_threads_gone();
+            }
+            if let Some(i) = self.next_chunk() {
+                self.transcribe(i);
+                continue;
+            }
+            if disconnected {
+                break;
+            }
+            match inbox.recv() {
+                Ok(msg) => self.handle(msg),
+                Err(_) => disconnected = true,
+            }
+        }
+        self.finish()
+    }
+
+    fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Chunk {
+                stream,
+                t0,
+                samples,
+            } => {
+                if let Some(i) = self.index(stream) {
+                    let state = &mut self.streams[i];
+                    // The chunker cut here, so it is chunked up to the end,
+                    // even before its watermark message arrives.
+                    let end = t0 + samples.len() as u64;
+                    state.chunked_to = state.chunked_to.max(end);
+                    state.queue.push_back(Queued { t0, samples });
+                }
+            }
+            Msg::Chunked { stream, to } => {
+                if let Some(i) = self.index(stream) {
+                    let state = &mut self.streams[i];
+                    state.chunked_to = state.chunked_to.max(to);
+                    self.sync_watermark(i);
+                    self.lines_left_writer();
+                }
+            }
+            Msg::Failed { code, detail } => self.emit(Event::Error {
+                code: code.to_owned(),
+                detail: Some(detail),
+            }),
+            Msg::Lost { stream } => {
+                if let Some(i) = self.index(stream)
+                    && !self.streams[i].ended
+                {
+                    self.lose(i);
+                }
+            }
+            Msg::Ended { stream, at } => {
+                if let Some(i) = self.index(stream) {
+                    let state = &mut self.streams[i];
+                    state.chunked_to = state.chunked_to.max(at);
+                    state.ended = true;
+                    self.sync_watermark(i);
+                    self.lines_left_writer();
+                    if self.streams.iter().all(|s| s.ended) {
+                        self.enter_finishing();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every sender is gone: a stream that never ended lost its capture
+    /// thread (normally reported by [`Msg::Lost`] already).
+    fn all_capture_threads_gone(&mut self) {
+        for i in 0..self.streams.len() {
+            if !self.streams[i].ended {
+                self.lose(i);
+            }
+        }
+        self.enter_finishing();
+    }
+
+    /// Stream `i`'s capture died: it blocks nothing any more and the other
+    /// streams go on, but the session will be kept for recovery.
+    fn lose(&mut self, i: usize) {
+        let state = &mut self.streams[i];
+        if state.lost {
+            return;
+        }
+        let stream = state.stream;
+        error!("[{}] {stream:?} capture ended without finishing", self.id);
+        state.ended = true;
+        state.lost = true;
+        self.emit(Event::Error {
+            code: "CAPTURE_FAILED".to_owned(),
+            detail: Some(format!(
+                "{stream:?} capture stopped unexpectedly; the session will be kept for recovery"
+            )),
+        });
+        self.sync_watermark(i);
+        self.lines_left_writer();
+        if self.streams.iter().all(|s| s.ended) {
+            self.enter_finishing();
+        }
+    }
+
+    fn index(&self, stream: Stream) -> Option<usize> {
+        self.streams.iter().position(|s| s.stream == stream)
+    }
+
+    /// The stream whose oldest queued chunk goes to the engine next: the
+    /// earliest one, once no other stream can still produce an earlier one.
+    fn next_chunk(&self) -> Option<usize> {
+        if self.engine_failed {
+            return None;
+        }
+        let (i, t0) = self
+            .streams
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.queue.front().map(|q| (i, q.t0)))
+            .min_by_key(|&(i, t0)| (t0, i))?;
+        let others_passed = self
+            .streams
+            .iter()
+            .enumerate()
+            .all(|(j, s)| j == i || s.ended || !s.queue.is_empty() || s.chunked_to >= t0);
+        others_passed.then_some(i)
+    }
+
+    fn transcribe(&mut self, i: usize) {
+        let Some(chunk) = self.streams[i].queue.pop_front() else {
+            return;
+        };
+        let result = self.engine.transcribe(&chunk.samples).or_else(|e| {
+            warn!("[{}] engine failed, retrying the chunk once: {e}", self.id);
+            self.engine.transcribe(&chunk.samples)
+        });
+        match result {
+            Ok(transcription) => self.submit(i, chunk.t0, transcription),
+            Err(e) => {
+                error!("[{}] engine failed again; capture continues: {e}", self.id);
+                // Back in front: the chunk is not lost, the session stays
+                // recoverable from it.
+                self.streams[i].queue.push_front(chunk);
+                self.engine_failed = true;
+                self.emit(Event::Notice {
+                    code: NoticeCode::EngineFailed,
+                    detail: Some(e.to_string()),
+                });
+            }
+        }
+    }
+
+    fn submit(&mut self, i: usize, t0: u64, transcription: Transcription) {
+        self.seq += 1;
+        let stream = self.streams[i].stream;
+        self.streams[i].submitted.push_back(Submitted {
+            seq: self.seq,
+            t0,
+            text: transcription.text.clone(),
+            lang: transcription.language,
+        });
+        let result = self.writer.submit(TranscriptLine {
+            stream,
+            t0: at_sample(self.started_at, t0),
+            text: transcription.text,
+        });
+        self.track_write(result);
+        self.sync_watermark(i);
+        self.lines_left_writer();
+    }
+
+    /// Tells the writer stream `i`'s watermark, or removes the stream once
+    /// it ended with nothing left to submit.
+    fn sync_watermark(&mut self, i: usize) {
+        let state = &mut self.streams[i];
+        if state.removed {
+            return;
+        }
+        let result = if state.ended && state.queue.is_empty() {
+            state.removed = true;
+            self.writer.remove_stream(state.stream)
+        } else {
+            let t = at_sample(self.started_at, state.watermark());
+            self.writer.watermark(state.stream, t)
+        };
+        self.track_write(result);
+    }
+
+    /// Finds the submitted lines that left the writer (written, or dropped
+    /// as empty), emits `line` events for the written ones in file order,
+    /// and checkpoints if any left.
+    fn lines_left_writer(&mut self) {
+        let mut left = Vec::new();
+        for state in &mut self.streams {
+            let pending = self.writer.oldest_pending(state.stream);
+            while let Some(front) = state.submitted.front() {
+                if pending.is_some_and(|p| at_sample(self.started_at, front.t0) >= p) {
+                    break;
+                }
+                if let Some(line) = state.submitted.pop_front() {
+                    left.push((state.stream, line));
+                }
+            }
+        }
+        if left.is_empty() {
+            return;
+        }
+        // The writer writes in start order, ties in submission order.
+        left.sort_by_key(|(_, line)| (line.t0, line.seq));
+        self.checkpoint();
+        for (stream, line) in left {
+            if let Some(text) = normalize_text(&line.text) {
+                self.emit(Event::Line {
+                    stream,
+                    t0: at_sample(self.started_at, line.t0)
+                        .to_rfc3339_opts(SecondsFormat::AutoSi, false),
+                    text,
+                    lang: line.lang.unwrap_or_default(),
+                });
+            }
+        }
+    }
+
+    fn checkpoint(&mut self) {
+        for state in &self.streams {
+            self.record
+                .streams
+                .get_mut(state.stream)
+                .transcribed_samples = state.transcribed_samples();
+        }
+        if let Some(dir) = &self.dir
+            && let Err(e) = dir.checkpoint(&self.record)
+        {
+            // The previous checkpoint stays valid, only further behind.
+            warn!("[{}] checkpoint failed: {e}", self.id);
+        }
+    }
+
+    fn enter_finishing(&mut self) {
+        if self.finishing {
+            return;
+        }
+        self.finishing = true;
+        self.record.state = SessionState::Finishing;
+        self.checkpoint();
+        self.emit(Event::Phase {
+            phase: Phase::Finishing,
+        });
+    }
+
+    /// A failed write keeps the line pending in the writer (retried on the
+    /// next call); the first failure in a row is reported.
+    fn track_write(&mut self, result: Result<(), WriterError>) {
+        match result {
+            Ok(()) => self.write_failing = false,
+            Err(e) => {
+                warn!("[{}] transcript write failed: {e}", self.id);
+                if !self.write_failing {
+                    self.emit(Event::Error {
+                        code: "WRITE_FAILED".to_owned(),
+                        detail: Some(e.to_string()),
+                    });
+                }
+                self.write_failing = true;
+            }
+        }
+    }
+
+    fn finish(mut self) -> Result<FinishStatus, SessionError> {
+        // Reported by `lose` when it happened.
+        if let Some(lost) = self.streams.iter().find(|s| s.lost) {
+            return Err(SessionError::CaptureFailed(lost.stream));
+        }
+        if self.engine_failed {
+            return Err(SessionError::EngineFailed);
+        }
+        let end = self.streams.iter().map(|s| s.chunked_to).max().unwrap_or(0);
+        let ended = at_sample(self.started_at, end);
+        let mut attempt = 1;
+        while let Err(e) = self.writer.finish(FinishStatus::Done, ended) {
+            if attempt == FINISH_ATTEMPTS {
+                error!("[{}] finishing the transcript failed: {e}", self.id);
+                self.emit(Event::Error {
+                    code: "WRITE_FAILED".to_owned(),
+                    detail: Some(e.to_string()),
+                });
+                return Err(SessionError::Writer(e));
+            }
+            warn!(
+                "[{}] finishing the transcript failed, retrying: {e}",
+                self.id
+            );
+            thread::sleep(Duration::from_millis(500) * attempt);
+            attempt += 1;
+        }
+        // Lines `finish` wrote; checkpoints the record one last time.
+        self.lines_left_writer();
+        if let Some(dir) = self.dir.take()
+            && let Err(e) = dir.remove()
+        {
+            // The transcript is done; a leftover dir only costs disk space.
+            error!("[{}] failed to delete the session dir: {e}", self.id);
+            self.emit(Event::Error {
+                code: "CLEANUP_FAILED".to_owned(),
+                detail: Some(e.to_string()),
+            });
+        }
+        self.emit(Event::Finished {
+            status: FinishStatus::Done,
+        });
+        Ok(FinishStatus::Done)
+    }
+
+    fn emit(&self, event: Event) {
+        // Nobody listening is fine: the transcript is the result.
+        let _ = self.events.send(event);
+    }
+}
+
+/// Transcription goes on, but after a crash this stream could be recovered
+/// only up to where its WAV ends.
+fn spool_failed_detail(e: &SpoolError) -> String {
+    format!("{e}; transcription continues, but crash recovery of this stream would be incomplete")
+}
+
+/// Wall-clock time of stream sample `samples`: `started + samples / 16 kHz`.
+fn at_sample(started: DateTime<FixedOffset>, samples: u64) -> DateTime<FixedOffset> {
+    let nanos = i64::try_from(samples.saturating_mul(NANOS_PER_SAMPLE)).unwrap_or(i64::MAX);
+    // Overflows only ~292 years into a session.
+    started
+        .checked_add_signed(TimeDelta::nanoseconds(nanos))
+        .unwrap_or(started)
+}
+
+fn stream_name(stream: Stream) -> &'static str {
+    match stream {
+        Stream::Me => "me",
+        Stream::Them => "them",
+    }
+}
