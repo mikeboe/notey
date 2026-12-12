@@ -7,6 +7,9 @@ license = "MIT"
 repository = "https://github.com/mikeboe/notey"
 edition = "2024"
 
+[workspace]
+members = [".", "recorder", "recorder-protocol"]
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
@@ -30,6 +33,7 @@ notify-debouncer-mini = "0.6"
 portable-pty = "0.9"
 
 
+# Profiles apply to the whole workspace (Cargo ignores them in members).
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

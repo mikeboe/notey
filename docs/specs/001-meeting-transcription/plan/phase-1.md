@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Transcription pipeline core"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 1
 ---
@@ -40,7 +40,7 @@ phase: 1
 
 Establishes the sidecar's pipeline — audio source → spool → chunker → engine queue → ordered transcript writer — end to end with fakes, including recovery from the spool.
 
-- [ ] **T1.1 Prefactor: Cargo workspace with recorder and protocol crates** `[activity: prefactor]` `[blocked_by: none]`
+- [x] **T1.1 Prefactor: Cargo workspace with recorder and protocol crates** `[activity: prefactor]` `[blocked_by: none]`
 
   **Slice**: `src-tauri` becomes a workspace root with members `.`, `recorder` (binary `notey-recorder` + lib) and `recorder-protocol` (serde types only); Notey builds and behaves exactly as before `[ref: solution/Directory Map; Cross-Cutting › Shared Code]`
 

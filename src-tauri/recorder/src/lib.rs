@@ -1,0 +1,4 @@
+//! Notey's meeting transcription sidecar: audio capture, chunking and
+//! transcription, driven by Notey over the JSON-lines protocol.
+
+pub use notey_recorder_protocol as protocol;
