@@ -2,3 +2,6 @@
 //! transcription, driven by Notey over the JSON-lines protocol.
 
 pub use notey_recorder_protocol as protocol;
+
+pub mod chunker;
+pub mod vad;

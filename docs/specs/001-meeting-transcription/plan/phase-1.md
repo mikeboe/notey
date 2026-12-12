@@ -56,7 +56,7 @@ Establishes the sidecar's pipeline — audio source → spool → chunker → en
 
   **Success**: Notey unchanged; protocol crate compiles without objc2/transcribe-cpp `[ref: solution/ADR-7]`
 
-- [ ] **T1.2 Pause chunker with Silero VAD** `[activity: backend-rust]` `[blocked_by: T1.1]` `[parallel: true]`
+- [x] **T1.2 Pause chunker with Silero VAD** `[activity: backend-rust]` `[blocked_by: T1.1]` `[parallel: true]`
 
   **Slice**: Feeding 16 kHz mono audio produces chunks cut at pauses per the retuned rules (≥5 s then ≥0.8 s pause; hard cut at 20 s; short remark closed after 2 s silence; no-speech chunks dropped) `[ref: solution/Implementation Examples › Chunker retuning]` `[ref: requirements/F3 AC "more than 20 seconds", AC "only silence or noise"]`
 

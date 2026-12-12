@@ -15,4 +15,15 @@ name = "notey-recorder"
 path = "src/main.rs"
 
 [dependencies]
+log = "0.4"
+thiserror = "2"
 notey-recorder-protocol = { path = "../recorder-protocol" }
+
+# Silero VAD (and later the speech engine) run through transcribe-cpp. CPU-only
+# everywhere except Apple Silicon, where the engine uses Metal. Target tables
+# mirror Handy's, minus vulkan and dynamic-backends.
+[target.'cfg(not(all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["metal"] }
