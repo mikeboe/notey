@@ -15,6 +15,9 @@
 //! buffer, is lost with the process. A clean stop finalises the header.
 //! Recovery reads the file as any WAV; no header repair is needed. Data is
 //! not fsynced: a power loss may lose what the OS had not written yet.
+//! Until the first flush the header sits in the buffer too, so a crash in a
+//! stream's first 0.1 s leaves an empty file: [`spooled_samples`] counts it
+//! (and a missing file) as no audio.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
@@ -29,6 +32,15 @@ use crate::vad::SAMPLE_RATE;
 
 /// The checkpoint's file name inside the session directory.
 pub const SESSION_FILE: &str = "session.json";
+
+/// The checkpoint's temp file while it is rewritten.
+pub const SESSION_TMP_FILE: &str = ".session.json.tmp";
+
+/// Every entry a session directory may hold, in the order they are deleted:
+/// the audio first and `session.json` last, so a deletion that fails half
+/// way leaves a directory that is still listed (and recoverable or
+/// discardable).
+pub const SESSION_ENTRIES: [&str; 4] = ["me.wav", "them.wav", SESSION_TMP_FILE, SESSION_FILE];
 
 /// The WAV header is updated after at most this many samples (0.1 s).
 pub const FLUSH_SAMPLES: usize = SAMPLE_RATE / 10;
@@ -55,6 +67,13 @@ pub struct StreamRecords {
 }
 
 impl StreamRecords {
+    pub fn get(&self, stream: Stream) -> StreamRecord {
+        match stream {
+            Stream::Me => self.me,
+            Stream::Them => self.them,
+        }
+    }
+
     pub fn get_mut(&mut self, stream: Stream) -> &mut StreamRecord {
         match stream {
             Stream::Me => &mut self.me,
@@ -98,6 +117,21 @@ pub enum SpoolError {
         #[source]
         source: hound::Error,
     },
+    #[error("failed to read the spool {}: {source}", path.display())]
+    ReadWav {
+        path: PathBuf,
+        #[source]
+        source: hound::Error,
+    },
+    #[error("the session record {} is corrupt: {source}", path.display())]
+    Corrupt {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// Refused to delete a directory without `session.json`.
+    #[error("{} is not a session directory", .0.display())]
+    NotASession(PathBuf),
 }
 
 /// The WAV file name of a stream's spool.
@@ -119,17 +153,23 @@ impl SessionDir {
     /// unix. Fails if the session directory already exists: a session never
     /// writes into another's spool.
     pub fn create(sessions_dir: &Path, id: &str) -> Result<Self, SpoolError> {
-        let mut parts = Path::new(id).components();
-        if !matches!(
-            (parts.next(), parts.next()),
-            (Some(Component::Normal(_)), None)
-        ) {
-            return Err(SpoolError::InvalidId(id.to_owned()));
-        }
+        validate_id(id)?;
         create_dirs(sessions_dir, true).map_err(|e| io_error(sessions_dir, e))?;
         let path = sessions_dir.join(id);
         create_dirs(&path, false).map_err(|e| io_error(&path, e))?;
         Ok(Self { path })
+    }
+
+    /// Opens an existing session directory (e.g. left by a crash) and reads
+    /// its `session.json`.
+    pub fn open(path: &Path) -> Result<(Self, SessionRecord), SpoolError> {
+        let record = read_record(path)?;
+        Ok((
+            Self {
+                path: path.to_owned(),
+            },
+            record,
+        ))
     }
 
     pub fn path(&self) -> &Path {
@@ -139,7 +179,7 @@ impl SessionDir {
     /// Rewrites `session.json` atomically (temp file, fsync, rename).
     pub fn checkpoint(&self, record: &SessionRecord) -> Result<(), SpoolError> {
         let path = self.path.join(SESSION_FILE);
-        let tmp = self.path.join(format!(".{SESSION_FILE}.tmp"));
+        let tmp = self.path.join(SESSION_TMP_FILE);
         let result = (|| {
             let json = serde_json::to_vec_pretty(record).map_err(io::Error::other)?;
             let mut file = File::create(&tmp)?;
@@ -181,10 +221,60 @@ impl SessionDir {
         })
     }
 
-    /// Deletes the session directory with everything in it.
+    /// Deletes the session directory; see [`remove_session_dir`].
     pub fn remove(self) -> Result<(), SpoolError> {
-        fs::remove_dir_all(&self.path).map_err(|e| io_error(&self.path, e))
+        remove_session_dir(&self.path)
     }
+}
+
+/// A session id must be one plain path component (a UUID in practice), so
+/// `<sessions_dir>/<id>` is a direct child of the sessions directory.
+pub fn validate_id(id: &str) -> Result<(), SpoolError> {
+    let mut parts = Path::new(id).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err(SpoolError::InvalidId(id.to_owned())),
+    }
+}
+
+/// Deletes a session directory's [`SESSION_ENTRIES`] in their order, then
+/// the directory itself. Fails, leaving it, if it holds anything else. After
+/// a failure `session.json` is still there unless only the final directory
+/// removal failed.
+pub fn remove_session_dir(path: &Path) -> Result<(), SpoolError> {
+    for name in SESSION_ENTRIES {
+        let entry = path.join(name);
+        match fs::remove_file(&entry) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(&entry, e)),
+        }
+    }
+    fs::remove_dir(path).map_err(|e| io_error(path, e))
+}
+
+/// Reads `<session_dir>/session.json`.
+pub fn read_record(session_dir: &Path) -> Result<SessionRecord, SpoolError> {
+    let path = session_dir.join(SESSION_FILE);
+    let json = fs::read(&path).map_err(|e| io_error(&path, e))?;
+    serde_json::from_slice(&json).map_err(|source| SpoolError::Corrupt { path, source })
+}
+
+/// Samples in a spool WAV as a reader sees them (up to the last header
+/// flush). A missing or empty file holds none: the stream crashed before its
+/// first flush, or never had audio.
+pub fn spooled_samples(path: &Path) -> Result<u64, SpoolError> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.len() == 0 => return Ok(0),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(io_error(path, e)),
+    }
+    let reader = hound::WavReader::open(path).map_err(|source| SpoolError::ReadWav {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(u64::from(reader.duration()))
 }
 
 /// Appends one stream's audio to its WAV, keeping the header current.

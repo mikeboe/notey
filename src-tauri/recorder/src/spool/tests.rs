@@ -164,3 +164,32 @@ fn remove_deletes_the_whole_session_dir() {
     assert!(!path.exists());
     assert!(root.path().exists());
 }
+
+#[test]
+fn remove_deletes_session_json_last() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    dir.checkpoint(&record()).expect("checkpoint");
+    // A WAV that can't be removed as a file.
+    fs::create_dir_all(dir.path().join("me.wav").join("x")).expect("blocker");
+    let path = dir.path().to_owned();
+
+    assert!(dir.remove().is_err());
+
+    assert!(
+        path.join(SESSION_FILE).exists(),
+        "still recoverable or discardable"
+    );
+}
+
+#[test]
+fn remove_leaves_a_dir_with_foreign_entries() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    dir.checkpoint(&record()).expect("checkpoint");
+    fs::write(dir.path().join("notes.txt"), "x").expect("write");
+    let path = dir.path().to_owned();
+
+    assert!(dir.remove().is_err());
+    assert!(path.join("notes.txt").exists());
+}

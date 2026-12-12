@@ -34,6 +34,14 @@
 //! queue, finishes the transcript (`status: done`) and deletes the session
 //! directory. If the engine failed or a capture thread died, the transcript
 //! stays `transcribing` and the session directory is kept for recovery.
+//!
+//! # Recovery
+//!
+//! [`Session::recover`] finishes a session left behind by a crash: the same
+//! controller, fed by [`WavSource`]s reading the spool from each stream's
+//! `transcribedSamples` on, without spooling again; it ends with `status:
+//! recovered`. See its docs for what may repeat or come out of order.
+//! [`discard`] deletes a session instead, and [`list_pending`] finds them.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -51,12 +59,18 @@ use notey_recorder_protocol::{Event, FinishStatus, NoticeCode, Phase, Stream};
 
 use crate::chunker::Chunker;
 use crate::engine::{SpeechEngine, Transcription};
+#[cfg(doc)]
+use crate::source::WavSource;
 use crate::source::{AudioSource, Frames};
 use crate::spool::{
     SessionDir, SessionRecord, SessionState, SpoolError, SpoolWriter, StreamRecord, StreamRecords,
 };
 use crate::vad::{SAMPLE_RATE, SpeechScorer, VadError};
 use crate::writer::{Frontmatter, TranscriptLine, TranscriptWriter, WriterError, normalize_text};
+
+mod recovery;
+
+pub use recovery::{Pending, PendingSession, discard, list_pending};
 
 /// Nanoseconds per sample at 16 kHz: exact, so sample offsets and times
 /// convert both ways without rounding.
@@ -93,6 +107,9 @@ pub enum SessionError {
     Vad(#[from] VadError),
     #[error(transparent)]
     Spool(#[from] SpoolError),
+    /// A spool WAV can't be read for recovery; the session is kept.
+    #[error(transparent)]
+    Source(#[from] crate::source::SourceError),
     #[error(
         "the session directory {} would be inside the transcript's folder {}",
         spool.display(),
@@ -182,7 +199,33 @@ impl Session {
                 return Err(e);
             }
         };
+        let plans = sources
+            .into_iter()
+            .zip(scorers)
+            .zip(spools)
+            .map(|((source, scorer), spool)| StreamPlan {
+                source,
+                scorer,
+                spool: Some(spool),
+                origin: 0,
+            })
+            .collect();
+        Self::launch(dir, record, writer, plans, engine, FinishStatus::Done)
+    }
+
+    /// Starts one capture thread per stream and the controller, which ends
+    /// a successful session with `status`. On a spawn failure the session
+    /// directory and the transcript stay, recoverable as after a crash.
+    fn launch<S: SpeechScorer + 'static>(
+        dir: SessionDir,
+        record: SessionRecord,
+        writer: TranscriptWriter,
+        plans: Vec<StreamPlan<S>>,
+        engine: Box<dyn SpeechEngine>,
+        status: FinishStatus,
+    ) -> Result<(Self, Receiver<Event>), SessionError> {
         let session_dir = dir.path().to_owned();
+        let id = record.id.clone();
 
         // shortcut: unbounded channels and in-memory chunk queue (~230 MB per
         // hour of backlog per stream); upgrade trigger: long model downloads
@@ -191,18 +234,22 @@ impl Session {
         let (msgs, inbox) = mpsc::channel();
         let (events, events_rx) = mpsc::channel();
         let stop = StopHandle::default();
-        let mut captures = Vec::with_capacity(sources.len());
-        for ((source, scorer), spool) in sources.into_iter().zip(scorers).zip(spools) {
-            let stream = source.stream();
+        let mut captures = Vec::with_capacity(plans.len());
+        let mut streams = Vec::with_capacity(plans.len());
+        for plan in plans {
+            let stream = plan.source.stream();
+            streams.push(StreamState::new(stream, plan.origin));
             let capture = Capture {
-                id: config.id.clone(),
+                id: id.clone(),
                 stream,
-                chunker: Chunker::new(scorer),
-                spool: Some(spool),
+                chunker: Chunker::new(plan.scorer),
+                spool: plan.spool,
                 msgs: msgs.clone(),
-                position: 0,
-                chunked: 0,
+                origin: plan.origin,
+                position: plan.origin,
+                chunked: plan.origin,
             };
+            let source = plan.source;
             let thread_stop = stop.clone();
             let handle = thread::Builder::new()
                 .name(format!("capture-{}", stream_name(stream)))
@@ -210,8 +257,6 @@ impl Session {
             match handle {
                 Ok(handle) => captures.push(handle),
                 Err(e) => {
-                    // The session dir and transcript stay: a recoverable
-                    // session, as after a crash.
                     stop.stop();
                     return Err(SessionError::Spawn(e));
                 }
@@ -221,18 +266,19 @@ impl Session {
 
         let _ = events.send(Event::Started);
         let controller = Controller {
-            id: config.id,
-            started_at: config.started_at,
+            id,
+            started_at: record.started_at,
             dir: Some(dir),
             record,
             writer,
             engine,
-            streams: streams.into_iter().map(StreamState::new).collect(),
+            streams,
             events,
             seq: 0,
             engine_failed: false,
             write_failing: false,
             finishing: false,
+            status,
         };
         let controller = thread::Builder::new()
             .name("transcribe".to_owned())
@@ -262,8 +308,8 @@ impl Session {
         &self.session_dir
     }
 
-    /// Waits until the session has finished: the transcript is `done` and
-    /// the session directory is gone. On error the session directory is kept
+    /// Waits until the session has finished: the transcript is `done` (or
+    /// `recovered`) and the session directory is gone. On error the session directory is kept
     /// for recovery (see [`SessionError`]).
     pub fn wait(self) -> Result<FinishStatus, SessionError> {
         let outcome = self
@@ -277,6 +323,16 @@ impl Session {
         }
         outcome
     }
+}
+
+/// One stream as [`Session::launch`] runs it.
+struct StreamPlan<S> {
+    source: Box<dyn AudioSource>,
+    scorer: S,
+    /// `None` when the audio is already in the spool (recovery).
+    spool: Option<SpoolWriter>,
+    /// Stream position of the source's first sample.
+    origin: u64,
 }
 
 /// Everything on disk before capture starts, in the SDD's order:
@@ -394,7 +450,10 @@ struct Capture<S> {
     chunker: Chunker<S>,
     spool: Option<SpoolWriter>,
     msgs: Sender<Msg>,
-    /// Samples of the stream consumed (spooled and chunked) so far.
+    /// Stream position of the chunker's first sample: the chunker counts
+    /// from 0, chunks and watermarks are reported in stream positions.
+    origin: u64,
+    /// Stream position up to which audio was consumed (spooled and chunked).
     position: u64,
     /// Last watermark sent.
     chunked: u64,
@@ -500,7 +559,7 @@ impl<S: SpeechScorer> Capture<S> {
         }
         self.send(Msg::Ended {
             stream: self.stream,
-            at: self.chunker.watermark(),
+            at: self.origin + self.chunker.watermark(),
         });
     }
 
@@ -508,13 +567,13 @@ impl<S: SpeechScorer> Capture<S> {
         for chunk in chunks {
             self.send(Msg::Chunk {
                 stream: self.stream,
-                t0: chunk.t0_samples,
+                t0: self.origin + chunk.t0_samples,
                 samples: chunk.samples,
             });
         }
         // After the chunks, so the controller never sees a watermark past a
         // chunk it has not received.
-        let to = self.chunker.watermark();
+        let to = self.origin + self.chunker.watermark();
         if to != self.chunked {
             self.chunked = to;
             self.send(Msg::Chunked {
@@ -558,11 +617,12 @@ struct StreamState {
 }
 
 impl StreamState {
-    fn new(stream: Stream) -> Self {
+    /// A stream whose audio before `origin` is already transcribed.
+    fn new(stream: Stream, origin: u64) -> Self {
         Self {
             stream,
             queue: VecDeque::new(),
-            chunked_to: 0,
+            chunked_to: origin,
             ended: false,
             lost: false,
             removed: false,
@@ -605,6 +665,8 @@ struct Controller {
     /// The last write failed (an error event was sent for it).
     write_failing: bool,
     finishing: bool,
+    /// How a successful session ends: `Done`, or `Recovered` for recovery.
+    status: FinishStatus,
 }
 
 impl Controller {
@@ -699,6 +761,13 @@ impl Controller {
 
     /// Stream `i`'s capture died: it blocks nothing any more and the other
     /// streams go on, but the session will be kept for recovery.
+    ///
+    /// Ordering: from here on the other streams' later lines are written
+    /// without waiting for this one. Recovery later appends this stream's
+    /// missing lines after them, so they may start before lines already in
+    /// the file; the body is never rewritten to sort them in. Capture threads
+    /// only unwind with `panic = "unwind"` (dev builds); in release a panic
+    /// aborts the process and every stream resumes from its checkpoint.
     fn lose(&mut self, i: usize) {
         let state = &mut self.streams[i];
         if state.lost {
@@ -896,7 +965,7 @@ impl Controller {
         let end = self.streams.iter().map(|s| s.chunked_to).max().unwrap_or(0);
         let ended = at_sample(self.started_at, end);
         let mut attempt = 1;
-        while let Err(e) = self.writer.finish(FinishStatus::Done, ended) {
+        while let Err(e) = self.writer.finish(self.status, ended) {
             if attempt == FINISH_ATTEMPTS {
                 error!("[{}] finishing the transcript failed: {e}", self.id);
                 self.emit(Event::Error {
@@ -925,9 +994,9 @@ impl Controller {
             });
         }
         self.emit(Event::Finished {
-            status: FinishStatus::Done,
+            status: self.status,
         });
-        Ok(FinishStatus::Done)
+        Ok(self.status)
     }
 
     fn emit(&self, event: Event) {

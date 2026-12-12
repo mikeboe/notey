@@ -104,7 +104,7 @@ Establishes the sidecar's pipeline — audio source → spool → chunker → en
 
   **Success**: End-to-end transcript from two WAV fixtures matches expected text `[ref: requirements/Detailed Feature Specifications › User Flow]`
 
-- [ ] **T1.5 Recovery and discard from the spool** `[activity: backend-rust]` `[blocked_by: T1.4]`
+- [x] **T1.5 Recovery and discard from the spool** `[activity: backend-rust]` `[blocked_by: T1.4]`
 
   **Slice**: A session killed mid-run can be finished from its spool (`recover`: continue from `transcribedSamples`, `status: recovered`, delete audio) or discarded (delete audio, transcript untouched) `[ref: solution/Complex Logic › Recovery]` `[ref: requirements/F9 AC crash, AC decline]`
 

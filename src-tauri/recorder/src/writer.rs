@@ -116,20 +116,51 @@ impl TranscriptWriter {
             io::ErrorKind::AlreadyExists => WriterError::Exists(path.to_owned()),
             _ => io_error(path, source),
         })?;
+        Ok(Self::new(path, frontmatter, streams))
+    }
 
+    /// Attaches to a transcript an earlier writer created (recovery after a
+    /// crash): its content stays as it is and lines are appended after it.
+    /// If the file is gone, it is recreated with `frontmatter`, as a live
+    /// writer recreates a deleted transcript.
+    pub fn open_existing(
+        path: &Path,
+        frontmatter: Frontmatter,
+        streams: &[Stream],
+    ) -> Result<Self, WriterError> {
+        match create_with_frontmatter(path, &frontmatter) {
+            Ok(_) => log::warn!("transcript to recover was missing; recreated it"),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io_error(path, e)),
+        }
+        Ok(Self::new(path, frontmatter, streams))
+    }
+
+    /// A writer for a transcript that is already finished (a crash hit
+    /// after `finish` but before the session was cleaned up): [`finish`]
+    /// is a no-op, so the file stays exactly as it is.
+    ///
+    /// [`finish`]: Self::finish
+    pub(crate) fn already_finished(path: &Path, frontmatter: Frontmatter) -> Self {
+        let mut writer = Self::new(path, frontmatter, &[]);
+        writer.finished = true;
+        writer
+    }
+
+    fn new(path: &Path, frontmatter: Frontmatter, streams: &[Stream]) -> Self {
         let mut watermarks = Vec::with_capacity(streams.len());
         for &stream in streams {
             if !watermarks.iter().any(|(s, _)| *s == stream) {
                 watermarks.push((stream, frontmatter.started));
             }
         }
-        Ok(Self {
+        Self {
             path: path.to_owned(),
             frontmatter,
             watermarks,
             pending: Vec::new(),
             finished: false,
-        })
+        }
     }
 
     /// Queues a transcribed chunk and writes every line that is now safe.
@@ -297,6 +328,27 @@ impl TranscriptWriter {
         out.push_str(body(&current));
         write_atomically(path, out.as_bytes())
     }
+}
+
+/// The `status` a finished transcript's frontmatter records, or `None` while
+/// it is `transcribing`, has no recognisable frontmatter, or is missing.
+pub fn finished_status(path: &Path) -> Result<Option<FinishStatus>, WriterError> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(path, e)),
+    };
+    let Some(rest) = content.strip_prefix("---\n") else {
+        return Ok(None);
+    };
+    let Some(end) = rest.find("\n---\n") else {
+        return Ok(None);
+    };
+    Ok(rest[..end].lines().find_map(|line| match line {
+        "status: done" => Some(FinishStatus::Done),
+        "status: recovered" => Some(FinishStatus::Recovered),
+        _ => None,
+    }))
 }
 
 /// Creates `path` (never replacing anything) holding the transcribing

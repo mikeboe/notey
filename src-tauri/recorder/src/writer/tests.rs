@@ -622,3 +622,61 @@ fn normalize_text_matches_what_is_written() {
     assert_eq!(normalize_text("  a \n b\t c "), Some("a b c".to_owned()));
     assert_eq!(normalize_text(" \n "), None);
 }
+
+#[test]
+fn open_existing_keeps_the_body_and_appends() {
+    let f = Fixture::new();
+    let mut w = f.create(BOTH);
+    w.submit(result(Stream::Me, "14:30:12", "Hallo"))
+        .expect("submit");
+    w.remove_stream(Stream::Them).expect("remove");
+    drop(w);
+    let before = f.contents();
+
+    let mut w = TranscriptWriter::open_existing(
+        &f.path,
+        frontmatter(Some("../meetings/weekly.md")),
+        &[Stream::Me],
+    )
+    .expect("open existing");
+    assert_eq!(f.contents(), before, "opening writes nothing");
+    w.submit(result(Stream::Me, "14:30:20", "Weiter"))
+        .expect("submit");
+    w.finish(FinishStatus::Recovered, t("14:31:00"))
+        .expect("finish");
+
+    let contents = f.contents();
+    assert!(contents.contains("status: recovered\n"));
+    assert!(contents.ends_with("---\n\n**[14:30:12] Me:** Hallo\n\n**[14:30:20] Me:** Weiter\n"));
+}
+
+#[test]
+fn open_existing_recreates_a_missing_transcript_with_the_frontmatter() {
+    let f = Fixture::new();
+    let mut w =
+        TranscriptWriter::open_existing(&f.path, frontmatter(Some("../meetings/weekly.md")), BOTH)
+            .expect("open existing");
+    assert_eq!(f.contents(), HEADER);
+    w.remove_stream(Stream::Them).expect("remove");
+    w.submit(result(Stream::Me, "14:30:20", "Weiter"))
+        .expect("submit");
+    assert_eq!(
+        f.contents(),
+        format!("{HEADER}\n**[14:30:20] Me:** Weiter\n")
+    );
+}
+
+#[test]
+fn finished_status_reads_the_frontmatter() {
+    let f = Fixture::new();
+    assert_eq!(finished_status(&f.path).expect("missing"), None);
+    let mut w = f.create(BOTH);
+    assert_eq!(finished_status(&f.path).expect("read"), None);
+    w.finish(FinishStatus::Done, t("14:31:00")).expect("finish");
+    assert_eq!(
+        finished_status(&f.path).expect("read"),
+        Some(FinishStatus::Done)
+    );
+    fs::write(&f.path, "no frontmatter\nstatus: done\n").expect("write");
+    assert_eq!(finished_status(&f.path).expect("read"), None);
+}

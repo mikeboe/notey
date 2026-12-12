@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, FixedOffset};
 use notey_recorder::engine::{EngineError, ScriptedEngine, SpeechEngine, Transcription};
 use notey_recorder::protocol::{Event, FinishStatus, NoticeCode, Stream};
-use notey_recorder::session::{Session, SessionConfig, SessionError};
+use notey_recorder::session::{
+    Pending, PendingSession, Session, SessionConfig, SessionError, discard, list_pending,
+};
 use notey_recorder::source::{AudioSource, Frames, SourceError, WavSource};
 use notey_recorder::vad::{SpeechScorer, VadError};
 use tempfile::TempDir;
@@ -29,6 +31,18 @@ fn started() -> DateTime<FixedOffset> {
 struct SpanScorer {
     spans: Vec<(f64, f64)>,
     frames: usize,
+    /// Stream sample of the first scored sample (recovery starts mid-stream).
+    offset: u64,
+}
+
+impl SpanScorer {
+    fn new(spans: Vec<(f64, f64)>, offset: u64) -> Self {
+        Self {
+            spans,
+            frames: 0,
+            offset,
+        }
+    }
 }
 
 impl SpeechScorer for SpanScorer {
@@ -40,7 +54,7 @@ impl SpeechScorer for SpanScorer {
         let n = pcm.len() / FRAME;
         let probs = (self.frames..self.frames + n)
             .map(|i| {
-                let mid = (i * FRAME + FRAME / 2) as f64 / RATE;
+                let mid = (self.offset as f64 + (i * FRAME + FRAME / 2) as f64) / RATE;
                 let speech = self.spans.iter().any(|&(a, b)| (a..b).contains(&mid));
                 if speech { 0.9 } else { 0.0 }
             })
@@ -138,7 +152,22 @@ impl Fixture {
                 Stream::Me => me.clone(),
                 Stream::Them => them.clone(),
             };
-            Ok::<_, VadError>(SpanScorer { spans, frames: 0 })
+            Ok::<_, VadError>(SpanScorer::new(spans, 0))
+        })
+    }
+
+    /// Recovers the session from its spool with the same speech spans.
+    fn recover(
+        &self,
+        engine: Box<dyn SpeechEngine>,
+    ) -> Result<(Session, Receiver<Event>), SessionError> {
+        let (me, them) = (self.me_spans.clone(), self.them_spans.clone());
+        Session::recover(&self.session_dir(), engine, move |stream, origin| {
+            let spans = match stream {
+                Stream::Me => me.clone(),
+                Stream::Them => them.clone(),
+            };
+            Ok::<_, VadError>(SpanScorer::new(spans, origin))
         })
     }
 
@@ -150,7 +179,7 @@ impl Fixture {
         engine: Box<dyn SpeechEngine>,
     ) -> (Result<FinishStatus, SessionError>, Vec<Event>) {
         let (session, events) = self.start(sources, engine).expect("start");
-        let outcome = session.wait();
+        let outcome = wait_session(session);
         (outcome, events.try_iter().collect())
     }
 
@@ -196,6 +225,16 @@ fn wait_for(events: &Receiver<Event>, want: impl Fn(&Event) -> bool) -> Event {
             Err(e) => panic!("no matching event within 10 s: {e}"),
         }
     }
+}
+
+/// `session.wait()` that fails the test after 10 s instead of hanging.
+fn wait_session(session: Session) -> Result<FinishStatus, SessionError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(session.wait());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("session did not end within 10 s")
 }
 
 fn samples_since_start(t: DateTime<FixedOffset>) -> u64 {
@@ -523,12 +562,7 @@ fn a_spool_inside_the_transcripts_folder_is_refused() {
         config,
         vec![Box::new(me)],
         Box::new(ScriptedEngine::new(Vec::<String>::new())),
-        |_| {
-            Ok::<_, VadError>(SpanScorer {
-                spans: Vec::new(),
-                frames: 0,
-            })
-        },
+        |_| Ok::<_, VadError>(SpanScorer::new(Vec::new(), 0)),
     );
 
     assert!(matches!(
@@ -660,4 +694,396 @@ fn a_panicking_capture_thread_does_not_stall_the_other_stream() {
             .any(|e| matches!(e, Event::Error { code, .. } if code == "CAPTURE_FAILED")),
         "reported once"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Recovery (T1.5)
+
+/// Me speaks at 2, 10 and 18 s, Them at 6, 14 and 22 s of 26 s: six chunks,
+/// alternating, one line each.
+const SIX: [&str; 6] = ["one", "two", "three", "four", "five", "six"];
+
+fn six_sources(f: &mut Fixture) -> Vec<Box<dyn AudioSource>> {
+    let me = f.source(Stream::Me, 26.0, &[(2.0, 4.0), (10.0, 12.0), (18.0, 20.0)]);
+    let them = f.source(
+        Stream::Them,
+        26.0,
+        &[(6.0, 8.0), (14.0, 16.0), (22.0, 24.0)],
+    );
+    vec![Box::new(me), Box::new(them)]
+}
+
+/// Answers `answers` calls like the script, keeping a copy of `session.json`
+/// as it is at every call, then panics: the controller dies inside the
+/// engine like a crashed process, leaving the session dir, the WAVs and
+/// `session.json` behind.
+struct CrashingEngine {
+    inner: ScriptedEngine,
+    answers: usize,
+    session_dir: PathBuf,
+    checkpoints: Arc<Mutex<Vec<String>>>,
+}
+
+impl SpeechEngine for CrashingEngine {
+    fn transcribe(&mut self, samples: &[f32]) -> Result<Transcription, EngineError> {
+        let json = fs::read_to_string(self.session_dir.join("session.json")).expect("checkpoint");
+        self.checkpoints.lock().expect("lock").push(json);
+        if self.answers == 0 {
+            panic!("simulated crash (expected by this test)");
+        }
+        self.answers -= 1;
+        self.inner.transcribe(samples)
+    }
+}
+
+/// Runs the six-line session until the engine crashes after `lines`
+/// answers; returns the checkpoint seen at every engine call.
+fn crash_after(f: &mut Fixture, lines: usize) -> Vec<String> {
+    let checkpoints = Arc::new(Mutex::new(Vec::new()));
+    let engine = CrashingEngine {
+        inner: ScriptedEngine::new(SIX),
+        answers: lines,
+        session_dir: f.session_dir(),
+        checkpoints: Arc::clone(&checkpoints),
+    };
+    let sources = six_sources(f);
+    let (session, _events) = f.start(sources, Box::new(engine)).expect("start");
+    assert!(matches!(wait_session(session), Err(SessionError::Panicked)));
+    assert!(f.session_dir().join("session.json").exists());
+    assert!(f.contents().contains("status: transcribing\n"));
+    assert_eq!(body(&f.contents()).matches("**[").count(), lines);
+    let checkpoints = checkpoints.lock().expect("lock");
+    checkpoints.clone()
+}
+
+/// The transcript a live session writes from the same six-line input.
+fn live_six() -> String {
+    let mut f = Fixture::new();
+    let sources = six_sources(&mut f);
+    let (outcome, _) = f.run(sources, Box::new(ScriptedEngine::new(SIX)));
+    assert_eq!(outcome.expect("live session finishes"), FinishStatus::Done);
+    f.contents()
+}
+
+fn recover_all(f: &Fixture, script: &[&str]) -> (Result<FinishStatus, SessionError>, Vec<Event>) {
+    let engine = ScriptedEngine::new(script.iter().copied());
+    let (session, events) = f.recover(Box::new(engine)).expect("recover");
+    let outcome = wait_session(session);
+    (outcome, events.try_iter().collect())
+}
+
+fn recoverable(pending: &[Pending]) -> Vec<&PendingSession> {
+    pending
+        .iter()
+        .filter_map(|p| match p {
+            Pending::Recoverable(s) => Some(s),
+            Pending::DiscardOnly { .. } => None,
+        })
+        .collect()
+}
+
+fn ended_line(contents: &str) -> &str {
+    contents
+        .lines()
+        .find(|l| l.starts_with("ended: "))
+        .expect("ended in frontmatter")
+}
+
+fn transcribed_samples(record: &serde_json::Value, stream: &str) -> u64 {
+    record["streams"][stream]["transcribedSamples"]
+        .as_u64()
+        .expect("transcribedSamples")
+}
+
+fn read_record(f: &Fixture) -> serde_json::Value {
+    let json = fs::read_to_string(f.session_dir().join("session.json")).expect("session.json");
+    serde_json::from_str(&json).expect("session.json is JSON")
+}
+
+fn write_record(f: &Fixture, record: &serde_json::Value) {
+    let json = serde_json::to_string_pretty(record).expect("serialize");
+    fs::write(f.session_dir().join("session.json"), json).expect("write session.json");
+}
+
+#[test]
+fn recover_appends_only_the_missing_lines_with_live_timestamps() {
+    let live = live_six();
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+
+    let (outcome, events) = recover_all(&f, &["four", "five", "six"]);
+
+    assert_eq!(outcome.expect("recovers"), FinishStatus::Recovered);
+    let contents = f.contents();
+    // The crash hit inside an engine call: nothing repeats, and every line
+    // carries the time a live session gives it.
+    assert_eq!(body(&contents), body(&live));
+    assert_eq!(ended_line(&contents), ended_line(&live));
+    assert!(contents.contains("status: recovered\n"));
+    assert!(!f.session_dir().exists(), "audio deleted after recovery");
+    assert!(f.sessions_dir().exists());
+    assert_eq!(
+        line_events(&events)
+            .iter()
+            .map(|(_, _, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["four", "five", "six"]
+    );
+    assert_eq!(
+        events.last(),
+        Some(&Event::Finished {
+            status: FinishStatus::Recovered
+        })
+    );
+}
+
+#[test]
+fn only_lines_written_after_the_last_checkpoint_repeat() {
+    let mut f = Fixture::new();
+    let checkpoints = crash_after(&mut f, 3);
+    // As if the crash hit after "three" was appended but before the
+    // checkpoint that follows it: session.json as the third call saw it.
+    fs::write(f.session_dir().join("session.json"), &checkpoints[2]).expect("roll back");
+
+    let (outcome, _) = recover_all(&f, &["three", "four", "five", "six"]);
+
+    assert_eq!(outcome.expect("recovers"), FinishStatus::Recovered);
+    assert_eq!(
+        body(&f.contents()),
+        "**[14:30:01] Me:** one\n\n\
+         **[14:30:05] Them:** two\n\n\
+         **[14:30:09] Me:** three\n\n\
+         **[14:30:09] Me:** three\n\n\
+         **[14:30:13] Them:** four\n\n\
+         **[14:30:17] Me:** five\n\n\
+         **[14:30:21] Them:** six\n"
+    );
+}
+
+#[test]
+fn recovery_recreates_a_deleted_transcript_from_session_json() {
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+    fs::remove_file(f.transcript()).expect("user deletes the transcript");
+
+    let (outcome, _) = recover_all(&f, &["four", "five", "six"]);
+
+    assert_eq!(outcome.expect("recovers"), FinishStatus::Recovered);
+    assert_eq!(
+        f.contents(),
+        "---\n\
+         source: \"../meetings/weekly.md\"\n\
+         started: 2026-12-12T14:30:00+01:00\n\
+         ended: 2026-12-12T14:30:26+01:00\n\
+         model: \"cohere-transcribe-2.0\"\n\
+         status: recovered\n\
+         ---\n\n\
+         **[14:30:13] Them:** four\n\n\
+         **[14:30:17] Me:** five\n\n\
+         **[14:30:21] Them:** six\n"
+    );
+    assert!(!f.session_dir().exists());
+}
+
+#[test]
+fn transcribed_samples_past_the_wav_end_are_clamped() {
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+    let mut record = read_record(&f);
+    record["streams"]["me"]["transcribedSamples"] = serde_json::json!(u64::MAX);
+    write_record(&f, &record);
+
+    let listed = list_pending(&f.sessions_dir());
+    let pending = recoverable(&listed);
+    let them = 26 * 16_000 - transcribed_samples(&record, "them");
+    assert_eq!(pending.len(), 1);
+    assert!((pending[0].untranscribed_seconds - them as f64 / RATE).abs() < 1e-9);
+
+    // Me has nothing left; only Them's lines follow.
+    let (outcome, _) = recover_all(&f, &["four", "six"]);
+
+    assert_eq!(outcome.expect("recovers"), FinishStatus::Recovered);
+    assert_eq!(
+        body(&f.contents()),
+        "**[14:30:01] Me:** one\n\n\
+         **[14:30:05] Them:** two\n\n\
+         **[14:30:09] Me:** three\n\n\
+         **[14:30:13] Them:** four\n\n\
+         **[14:30:21] Them:** six\n"
+    );
+    // The end is the spool's end, not the bogus position.
+    assert_eq!(
+        ended_line(&f.contents()),
+        "ended: 2026-12-12T14:30:26+01:00"
+    );
+    assert!(!f.session_dir().exists());
+}
+
+#[test]
+fn an_empty_spool_wav_counts_as_no_audio() {
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+    // A crash before the first header flush leaves the WAV empty.
+    fs::File::create(f.session_dir().join("them.wav")).expect("truncate them.wav");
+    let record = read_record(&f);
+
+    let listed = list_pending(&f.sessions_dir());
+    let pending = recoverable(&listed);
+    let me = 26 * 16_000 - transcribed_samples(&record, "me");
+    assert!((pending[0].untranscribed_seconds - me as f64 / RATE).abs() < 1e-9);
+
+    let (outcome, _) = recover_all(&f, &["five"]);
+
+    assert_eq!(outcome.expect("recovers"), FinishStatus::Recovered);
+    assert!(body(&f.contents()).ends_with("**[14:30:17] Me:** five\n"));
+}
+
+#[test]
+fn a_failed_recovery_keeps_the_session_for_another_try() {
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+
+    let (session, _) = f.recover(Box::new(BrokenEngine)).expect("recover starts");
+
+    assert!(matches!(
+        wait_session(session),
+        Err(SessionError::EngineFailed)
+    ));
+    assert!(f.session_dir().join("session.json").exists());
+    assert!(f.contents().contains("status: transcribing\n"));
+    let (outcome, _) = recover_all(&f, &["four", "five", "six"]);
+    assert_eq!(
+        outcome.expect("second try recovers"),
+        FinishStatus::Recovered
+    );
+    assert_eq!(body(&f.contents()), body(&live_six()));
+}
+
+#[test]
+fn discard_removes_the_session_and_leaves_the_transcript_byte_identical() {
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+    let before = fs::read(f.transcript()).expect("transcript");
+
+    discard(&f.sessions_dir(), "s1").expect("discard");
+
+    assert!(!f.session_dir().exists());
+    assert!(f.sessions_dir().exists());
+    assert_eq!(fs::read(f.transcript()).expect("transcript"), before);
+}
+
+#[test]
+fn discard_refuses_ids_that_leave_the_sessions_dir() {
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+
+    for id in ["", ".", "..", "../sessions/s1", "s1/me.wav", "/tmp"] {
+        assert!(discard(&f.sessions_dir(), id).is_err(), "{id:?}");
+    }
+    assert!(f.session_dir().join("session.json").exists());
+}
+
+#[test]
+fn discard_refuses_a_directory_with_a_foreign_entry() {
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+    fs::write(f.session_dir().join("notes.txt"), "not ours").expect("write");
+
+    assert!(discard(&f.sessions_dir(), "s1").is_err());
+
+    for name in ["session.json", "me.wav", "them.wav", "notes.txt"] {
+        assert!(f.session_dir().join(name).exists(), "{name} kept");
+    }
+}
+
+#[test]
+fn a_corrupt_session_is_listed_discard_only_and_can_be_discarded() {
+    let f = Fixture::new();
+    let dir = f.sessions_dir().join("corrupt");
+    fs::create_dir_all(&dir).expect("dir");
+    fs::write(dir.join("session.json"), "{ not json").expect("write");
+    fs::write(dir.join("me.wav"), vec![0u8; 1000]).expect("write");
+
+    let pending = list_pending(&f.sessions_dir());
+
+    assert!(
+        matches!(
+            pending.as_slice(),
+            [Pending::DiscardOnly { id, audio_bytes: 1000, reason }]
+                if id == "corrupt" && reason.contains("corrupt")
+        ),
+        "{pending:?}"
+    );
+    discard(&f.sessions_dir(), "corrupt").expect("discard");
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_finished_transcript_is_not_transcribed_again() {
+    let mut f = Fixture::new();
+    crash_after(&mut f, 3);
+    // As if the crash hit after the writer finished but before the session
+    // dir was deleted: the transcript is complete.
+    let finished = f.contents().replace(
+        "status: transcribing\n",
+        "ended: 2026-12-12T14:30:26+01:00\nstatus: done\n",
+    );
+    fs::write(f.transcript(), &finished).expect("write");
+
+    // An empty script: any engine call would fail the recovery.
+    let (outcome, events) = recover_all(&f, &[]);
+
+    assert_eq!(outcome.expect("cleans up"), FinishStatus::Done);
+    assert_eq!(f.contents(), finished, "transcript untouched");
+    assert!(!f.session_dir().exists());
+    assert!(line_events(&events).is_empty());
+    assert_eq!(
+        events.last(),
+        Some(&Event::Finished {
+            status: FinishStatus::Done
+        })
+    );
+}
+
+#[test]
+fn list_pending_reports_untranscribed_audio_and_offers_broken_sessions_for_discard() {
+    let mut f = Fixture::new();
+    assert!(
+        list_pending(&f.sessions_dir()).is_empty(),
+        "no sessions dir yet"
+    );
+    crash_after(&mut f, 3);
+    let sessions = f.sessions_dir();
+    fs::create_dir(sessions.join("corrupt")).expect("dir");
+    fs::write(sessions.join("corrupt/session.json"), "{ not json").expect("write");
+    // A crash between creating the dir and the first checkpoint.
+    fs::create_dir(sessions.join("a-no-record")).expect("dir");
+    fs::write(sessions.join("stray-file"), "x").expect("write");
+    let record = read_record(&f);
+
+    let pending = list_pending(&sessions);
+
+    assert_eq!(pending.len(), 3, "{pending:?}");
+    let Pending::Recoverable(s) = &pending[0] else {
+        panic!("recoverable sessions come first: {pending:?}");
+    };
+    assert_eq!(s.id, "s1");
+    assert_eq!(s.transcript_path, f.transcript());
+    assert_eq!(s.started_at, started());
+    let left =
+        2 * 26 * 16_000 - transcribed_samples(&record, "me") - transcribed_samples(&record, "them");
+    assert!((s.untranscribed_seconds - left as f64 / RATE).abs() < 1e-9);
+    assert!(
+        s.untranscribed_seconds > 10.0,
+        "most of both streams is left"
+    );
+    let discard_only: Vec<_> = pending[1..]
+        .iter()
+        .map(|p| match p {
+            Pending::DiscardOnly { id, .. } => id.as_str(),
+            Pending::Recoverable(s) => panic!("unexpected {s:?}"),
+        })
+        .collect();
+    assert_eq!(discard_only, vec!["a-no-record", "corrupt"], "sorted by id");
+    discard(&sessions, "a-no-record").expect("an empty dir can be discarded");
 }
