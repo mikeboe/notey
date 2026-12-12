@@ -38,7 +38,7 @@ phase: 2
 
 Makes `notey-recorder` a working process: real engine, model download, the JSON-lines protocol and the session controller's automatic stops.
 
-- [ ] **T2.1 Real speech engine (transcribe-cpp)** `[activity: backend-rust]` `[blocked_by: none]` `[parallel: true]`
+- [x] **T2.1 Real speech engine (transcribe-cpp)** `[activity: backend-rust]` `[blocked_by: none]` `[parallel: true]`
 
   **Slice**: `TranscribeCppEngine` loads a GGUF model (Metal on macOS ARM, CPU elsewhere) on a background thread and transcribes chunks with no language hint, returning text and detected language `[ref: solution/ADR-3; Seams S3]` `[ref: requirements/F3 AC languages, AC offline]`
 
@@ -54,7 +54,7 @@ Makes `notey-recorder` a working process: real engine, model download, the JSON-
 
   **Success**: Both languages transcribed without a hint `[ref: requirements/F3]`
 
-- [ ] **T2.2 Model store: catalog, presence, verified download** `[activity: backend-rust]` `[blocked_by: none]` `[parallel: true]`
+- [x] **T2.2 Model store: catalog, presence, verified download** `[activity: backend-rust]` `[blocked_by: none]` `[parallel: true]`
 
   **Slice**: The sidecar knows both models, reports presence and size, downloads `https://huggingface.co/{repo}/resolve/{rev}/{file}` into `.part` with Range resume and progress, verifies sha256, renames; `notey-recorder models --dir <modelsDir>` prints the list as JSON `[ref: solution/ModelEntry; Integration Points]` `[ref: requirements/F6 AC settings state]`
 

@@ -329,7 +329,7 @@ impl SpoolWriter {
 }
 
 /// Creates `path` (with missing parents when `all`), user-only on unix.
-fn create_dirs(path: &Path, all: bool) -> io::Result<()> {
+pub(crate) fn create_dirs(path: &Path, all: bool) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(all);
     #[cfg(unix)]
