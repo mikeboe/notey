@@ -10,7 +10,7 @@ Stack: **Tauri 2** (Rust) · **Vite + React 19 + TypeScript** · **shadcn/ui** (
 
 ```bash
 npm install
-npm run tauri dev                         # desktop app
+npm run tauri:dev                         # desktop app (builds the transcription sidecar first on macOS)
 npm test && (cd src-tauri && cargo test)  # unit tests
 npm run build:cli                         # CLI / MCP server → dist-cli/notey.mjs
 
@@ -20,6 +20,13 @@ NOTEY_VAULT=~/notes npm run dev        # real folder + real git via a dev-only V
 ```
 
 `npm run tauri build` produces the `.app`/`.dmg`.
+
+On macOS (Apple Silicon), run `npm run build:recorder` once before the first
+`tauri dev` and before any cargo build or test there: Tauri needs the
+transcription sidecar (`src-tauri/binaries/notey-recorder-aarch64-apple-darwin`)
+to exist, and the first sidecar build takes longer than `tauri dev` waits for
+the dev server. `npm run tauri:dev` does this for you. Signed builds need the
+"Notey Local" certificate once: `bash scripts/setup-signing-certificate.sh`.
 
 ## Features
 
