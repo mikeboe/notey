@@ -144,3 +144,21 @@ macOS-only meeting transcription: mic ("Me") and system audio ("Them") captured 
 | SEC-002 transcribe-cpp 0.6 age | Accepted: SDD names 0.6 (repo standard wins) | — |
 | SEC-003 chrono "unmaintained" advisory | Fixed: confirmed via OSV (RUSTSEC-2026-0543); replaced by jiff 0.2.38 | chrono→jiff commit |
 | Not verifiable on Linux | macOS-only code (capture, version gate, signing, HTTPS download with older TLS) | Mac checklist in PR #2 |
+
+### Closure evidence (code locations at a183577)
+
+| Finding | Evidence |
+|---|---|
+| ROB-003 shared session-id check | `recorder-protocol/src/spool.rs:137` `is_valid_session_id` |
+| ROB-004 ReadError mirror removed | `recorder/src/spool/mod.rs:85` `#[error(transparent)] Read` |
+| ROB-005 pid test-only | `src/transcription/supervisor.rs:330,354` `#[cfg(test)]` |
+| ROB-006 single libc | one `libc` entry in `recorder/Cargo.toml` |
+| ROB-007 sizeSuffix | `src/lib/transcription.ts:751` |
+| Test F1 source from frontmatter | `src/lib/transcription.store.test.ts:1189` |
+| Test F2 finished reloads buffer | `src/lib/transcription.store.test.ts:1207` |
+| Test F3 stop before attach | `src-tauri/src/transcription/tests.rs:853` |
+| Test F4 quit window order / last window | `src-tauri/src/transcription/tests.rs:888,900` |
+| Test F5 offer order | `src/lib/transcription.store.test.ts:1217` |
+| Test F6 re-locate after vault change | `src/lib/transcription.store.test.ts:1236` |
+| Wire contract | `src-tauri/src/transcription/fixtures/wire.json`, `src/lib/transcription.wire.test.ts` |
+| macOS-only code not checkable on Linux | `cargo check -p notey --target aarch64-apple-darwin` fails: `objc2-exception-helper` build script needs the Apple SDK |
