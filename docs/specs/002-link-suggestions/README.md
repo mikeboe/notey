@@ -70,6 +70,7 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Phase 1 drift check (Drift, Alignment, Consistency validators): no code defects; spec text aligned (memoisation, boost, prefix/scope, linkInsertion `state`, okf.ts additions, noteRefs removed, 300 ms in phase 4) | Consistency FAILs were spec-internal contradictions left by earlier review fixes |
 | 2026-12-13 | Accepted interim gaps: bare `[[` shows nothing until T3.1; `](` note rows lack titles until T2.1 | Closed within this branch before merge |
 | 2026-12-13 | Phase 1 completed | T1.1, T1.2 approved; T1.3 validation done; manual app checks deferred to T4.3 |
+| 2026-12-13 | T2.1 APPROVED (review round 2): cursor after following `)`, encoded file matching, escaped `\](` ignored | 117 tests |
 
 ## Context
 

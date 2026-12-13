@@ -163,13 +163,23 @@ export interface LinkTargets {
 
 /** A recognised link trigger and the document range a pick replaces. */
 export interface LinkTrigger {
-  /** `[[query`: becomes a standard Markdown link. */
-  kind: "wiki";
-  /** Start of `[[`. */
+  /**
+   * - `wiki`: `[[query`, becomes a standard Markdown link;
+   * - `inline-target`: `[text](p` (or `![alt](p`), only `p` is replaced;
+   * - `bare-target`: `](p` without a recoverable `[text`, only `p` is replaced.
+   */
+  kind: "wiki" | "inline-target" | "bare-target";
+  /** Start of `[[`, or start of the typed target `p`. */
   from: number;
-  /** End of the typed query (a following `]]` is swallowed as well). */
+  /** End of the typed query or target (for `wiki` a following `]]` is swallowed as well). */
   to: number;
 }
+
+/** `[text](p` before the cursor; `text` follows the bracket rule of `INLINE_LINK` in `links.ts`. */
+const INLINE_TARGET = /!?\[((?:[^\]\\]|\\.)*)\]\(([^)\s]*)$/;
+/** `](p` before the cursor, not an escaped `\](`. */
+const BARE_TARGET = /(?:^|[^\\])\]\(([^)\s]*)$/;
+const FILES_MAX = 20;
 
 const DETAIL_MAX = 40;
 
@@ -178,10 +188,19 @@ function shortenLeft(path: string): string {
   return path.length <= DETAIL_MAX ? path : `…${path.slice(path.length - DETAIL_MAX + 1)}`;
 }
 
-/** The single change a pick dispatches: `[Title](relative/path.md)` over the trigger, cursor after it. */
+/**
+ * The single change a pick dispatches, cursor after the inserted text (and after a `)` that follows a target):
+ * `[Title](relative/path.md)` over a `wiki` trigger, or just the encoded relative path over a typed target.
+ */
 export function linkInsertion(trigger: LinkTrigger, note: Pick<NoteSuggestion, "path" | "title">, from: string, state: EditorState): TransactionSpec {
+  const target = encodeLink(relativePath(from, note.path));
+  if (trigger.kind !== "wiki") {
+    // Step over a closing `)` (typed or auto-closed) so writing continues after the link.
+    const close = state.sliceDoc(trigger.to, trigger.to + 1) === ")" ? 1 : 0;
+    return { changes: { from: trigger.from, to: trigger.to, insert: target }, selection: { anchor: trigger.from + target.length + close } };
+  }
   const end = state.sliceDoc(trigger.to, trigger.to + 2) === "]]" ? trigger.to + 2 : trigger.to;
-  const insert = `[${note.title}](${encodeLink(relativePath(from, note.path))})`;
+  const insert = `[${note.title}](${target})`;
   return { changes: { from: trigger.from, to: end, insert }, selection: { anchor: trigger.from + insert.length } };
 }
 
@@ -197,49 +216,82 @@ function renderContext(completion: Completion): Node | null {
   return line;
 }
 
+/** One row per note: title, shortened vault-relative path, context line below. */
+function noteOptions(notes: NoteSuggestion[], t: LinkTargets, kind: LinkTrigger["kind"], start: number): Completion[] {
+  return notes.map((n): Completion => {
+    const option: Completion = {
+      label: n.title,
+      detail: shortenLeft(n.path.startsWith(t.prefix) ? n.path.slice(t.prefix.length) : n.path),
+      type: "text",
+      apply: (view, _c, _from, to) => view.dispatch(linkInsertion({ kind, from: start, to }, n, t.from, view.state)),
+    };
+    if (n.context) contexts.set(option, n.context);
+    return option;
+  });
+}
+
 /**
- * The completion source behind `linkCompletion`, exported for tests:
+ * Non-note files of the vault whose path relative to the note contains `typed` (case-insensitive),
+ * either as encoded for the link (`my%20lo`) or as is, at most 20.
+ */
+function fileOptions(t: LinkTargets, typed: string, kind: LinkTrigger["kind"], start: number): Completion[] {
+  const needle = typed.toLocaleLowerCase();
+  const options: Completion[] = [];
+  for (const path of t.files) {
+    if (options.length >= FILES_MAX) break;
+    if (path === t.from || isMarkdown(path)) continue;
+    const rel = relativePath(t.from, path);
+    if (!encodeLink(rel).toLocaleLowerCase().includes(needle) && !rel.toLocaleLowerCase().includes(needle)) continue;
+    options.push({
+      label: rel,
+      type: "variable",
+      apply: (view, _c, _from, to) => view.dispatch(linkInsertion({ kind, from: start, to }, { path, title: rel }, t.from, view.state)),
+    });
+  }
+  return options;
+}
+
+/** The `](` trigger before the cursor: where the target starts, what was typed, and the ranking terms. */
+function targetTrigger(ctx: CompletionContext): { kind: "inline-target" | "bare-target"; from: number; typed: string; terms: string[] } | null {
+  const inline = ctx.matchBefore(INLINE_TARGET);
+  const m = inline && INLINE_TARGET.exec(inline.text);
+  if (m) {
+    const [, text = "", typed = ""] = m;
+    const terms = [text, typed].filter((term) => term.trim());
+    return { kind: "inline-target", from: ctx.pos - typed.length, typed, terms: terms.length ? terms : [typed] };
+  }
+  const bare = ctx.matchBefore(BARE_TARGET);
+  const b = bare && BARE_TARGET.exec(bare.text);
+  if (!b) return null;
+  const typed = b[1] ?? "";
+  return { kind: "bare-target", from: ctx.pos - typed.length, typed, terms: [typed] };
+}
+
+/**
+ * The completion source behind `linkCompletion`, exported for tests. Checked in this order:
  * - `[[query` lists the ranked notes of the current vault and inserts `[Title](relative/path.md)`
  *   (OKF uses no wikilinks);
- * - inside `](…` the relative path of any file of the current vault is offered.
+ * - `[text](p` (also `![alt](p`) lists notes ranked by the link text and `p`, then the vault's other
+ *   files matching `p`; a pick fills only the target;
+ * - a bare `](p` does the same, ranked by `p` alone.
+ * Options keep the array order (`filter: false`); no `validFor`, so every keystroke re-ranks.
  */
 export function linkCompletionSource(targets: () => Promise<LinkTargets | null>) {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     const wiki = ctx.matchBefore(/\[\[[^\]\n]*$/);
-    const path = wiki ? null : ctx.matchBefore(/\]\([^)\s]*$/);
-    if (!wiki && !path) return null;
+    const target = wiki ? null : targetTrigger(ctx);
+    if (!wiki && !target) return null;
     const t = await targets();
     if (!t || ctx.aborted) return null;
     if (wiki) {
-      const start = wiki.from;
       const notes = t.suggest([wiki.text.slice(2)]);
       if (!notes.length) return null;
-      // With filter off CodeMirror keeps the options in array order (boost is ignored), so the ranking holds.
-      return {
-        from: start + 2,
-        filter: false,
-        options: notes.map((n): Completion => {
-          const option: Completion = {
-            label: n.title,
-            detail: shortenLeft(n.path.startsWith(t.prefix) ? n.path.slice(t.prefix.length) : n.path),
-            type: "text",
-            apply: (view, _c, _from, to) => view.dispatch(linkInsertion({ kind: "wiki", from: start, to }, n, t.from, view.state)),
-          };
-          if (n.context) contexts.set(option, n.context);
-          return option;
-        }),
-      };
+      return { from: wiki.from + 2, filter: false, options: noteOptions(notes, t, "wiki", wiki.from) };
     }
-    return {
-      from: path!.from + 2,
-      filter: true,
-      options: t.files
-        .filter((p) => p !== t.from)
-        .map((p) => {
-          const rel = relativePath(t.from, p);
-          return { label: rel, type: isMarkdown(p) ? "text" : "variable", apply: encodeLink(rel) };
-        }),
-    };
+    if (!target) return null;
+    const options = [...noteOptions(t.suggest(target.terms), t, target.kind, target.from), ...fileOptions(t, target.typed, target.kind, target.from)];
+    if (!options.length) return null;
+    return { from: target.from, filter: false, options };
   };
 }
 

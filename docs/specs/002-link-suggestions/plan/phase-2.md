@@ -34,7 +34,7 @@ phase: 2
 
 Delivers suggestions from the words of the link the writer is typing: `[the kickoff with ACME](` lists the kickoff note first and fills in only the target.
 
-- [ ] **T2.1 Rank `](` targets by the link text** `[activity: frontend-ui]` `[blocked_by: none]`
+- [x] **T2.1 Rank `](` targets by the link text** `[activity: frontend-ui]` `[blocked_by: none]`
 
   **Slice**: In the app, typing `[some text](` or `[some text](part` shows notes ranked by the terms `[some text, part]`, then matching non-note files; Enter fills only the target with the encoded relative path; bare `](p` still works; no popup without a trigger `[ref: requirements/Feature 3 AC2–AC7]`
 
