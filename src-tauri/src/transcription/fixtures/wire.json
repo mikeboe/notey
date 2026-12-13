@@ -1,0 +1,236 @@
+{
+  "$comment": [
+    "Golden wire contract between Notey's backend (src-tauri/src/transcription*.rs) and the webview.",
+    "Checked by src-tauri/src/transcription/wire_tests.rs; keys are camelCase and stable.",
+    "events: Tauri event name -> sample payloads (every payload shape).",
+    "commands: Tauri command -> args the webview sends (deserialized by the backend) and what it returns.",
+    "enums: every value of the enums inside the payloads.",
+    "Regenerate on purpose with NOTEY_UPDATE_WIRE_FIXTURE=1 cargo test -p notey --lib wire, then update the frontend."
+  ],
+  "commands": {
+    "transcription_confirm_quit": {
+      "args": [
+        {
+          "choice": "stop_and_finish"
+        },
+        {
+          "choice": "cancel"
+        }
+      ]
+    },
+    "transcription_model_cancel": {
+      "args": {
+        "modelId": "cohere-transcribe-2.0-nano"
+      }
+    },
+    "transcription_model_delete": {
+      "args": {
+        "modelId": "cohere-transcribe-2.0-nano"
+      },
+      "err": [
+        {
+          "code": "MODEL_IN_USE"
+        },
+        {
+          "code": "MODEL_BUSY"
+        }
+      ]
+    },
+    "transcription_model_download": {
+      "args": {
+        "modelId": "cohere-transcribe-2.0-nano"
+      }
+    },
+    "transcription_models": {
+      "args": {},
+      "ok": [
+        {
+          "bytes": 2352361856,
+          "downloaded": true,
+          "id": "cohere-transcribe-2.0",
+          "name": "Cohere Transcribe 2"
+        },
+        {
+          "bytes": 527797280,
+          "download": {
+            "received": 104857600,
+            "total": 527797280
+          },
+          "downloaded": false,
+          "id": "cohere-transcribe-2.0-nano",
+          "name": "Cohere Transcribe 2 Nano"
+        },
+        {
+          "bytes": 527797280,
+          "downloaded": false,
+          "error": {
+            "code": "DOWNLOAD_FAILED",
+            "detail": "download of cohere-transcribe-2.0-nano failed after 4 attempt(s): HTTP 503"
+          },
+          "id": "cohere-transcribe-2.0-nano",
+          "name": "Cohere Transcribe 2 Nano"
+        }
+      ]
+    },
+    "transcription_start": {
+      "args": {
+        "request": {
+          "echoCancellation": true,
+          "model": "cohere-transcribe-2.0",
+          "source": "../meetings/weekly.md",
+          "transcriptPath": "/Users/me/vault/transcripts/2026-12-12 1430 Weekly.md"
+        }
+      },
+      "err": [
+        {
+          "code": "ALREADY_RUNNING",
+          "transcriptPath": "/Users/me/vault/transcripts/2026-12-12 1430 Weekly.md"
+        },
+        {
+          "code": "START_FAILED",
+          "detail": "the sidecar did not start"
+        }
+      ],
+      "ok": {
+        "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10"
+      }
+    },
+    "transcription_status": {
+      "args": {},
+      "ok": [
+        {
+          "backlogSeconds": 2.5,
+          "model": "cohere-transcribe-2.0",
+          "phase": "transcribing",
+          "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10",
+          "startedAt": "2026-12-12T14:30:00+01:00",
+          "streams": {
+            "me": true,
+            "them": true
+          },
+          "transcriptPath": "/Users/me/vault/transcripts/2026-12-12 1430 Weekly.md"
+        },
+        null
+      ]
+    }
+  },
+  "enums": {
+    "finishStatus": [
+      "done",
+      "recovered"
+    ],
+    "noticeCode": [
+      "MIC_DENIED",
+      "SYSTEM_AUDIO_SILENT",
+      "SYSTEM_AUDIO_UNAVAILABLE",
+      "DOWNLOAD_FAILED",
+      "AUTO_STOPPED",
+      "SLEEP_STOPPED",
+      "ENGINE_FAILED",
+      "INTERRUPTED",
+      "WRITE_FAILED",
+      "CAPTURE_FAILED"
+    ],
+    "phase": [
+      "starting",
+      "downloading",
+      "transcribing",
+      "finishing"
+    ]
+  },
+  "events": {
+    "transcription://discarded": [
+      {
+        "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10"
+      }
+    ],
+    "transcription://download": [
+      {
+        "modelId": "cohere-transcribe-2.0",
+        "received": 1048576,
+        "total": 4194304
+      }
+    ],
+    "transcription://error": [
+      {
+        "code": "SESSION_FAILED",
+        "detail": "the speech engine failed; the session is kept for recovery",
+        "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10",
+        "transcriptPath": "/Users/me/vault/transcripts/2026-12-12 1430 Weekly.md"
+      },
+      {
+        "code": "SESSION_FAILED",
+        "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10",
+        "transcriptPath": "/Users/me/vault/transcripts/2026-12-12 1430 Weekly.md"
+      }
+    ],
+    "transcription://finished": [
+      {
+        "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10",
+        "status": "done",
+        "transcriptPath": "/Users/me/vault/transcripts/2026-12-12 1430 Weekly.md"
+      }
+    ],
+    "transcription://level": [
+      {
+        "me": 0.5,
+        "them": 0.25
+      }
+    ],
+    "transcription://model": [
+      {
+        "download": {
+          "received": 104857600,
+          "total": 527797280
+        },
+        "downloaded": false,
+        "id": "cohere-transcribe-2.0-nano"
+      },
+      {
+        "downloaded": true,
+        "id": "cohere-transcribe-2.0-nano"
+      },
+      {
+        "downloaded": false,
+        "error": {
+          "code": "DOWNLOAD_FAILED",
+          "detail": "download of cohere-transcribe-2.0-nano failed after 4 attempt(s): HTTP 503"
+        },
+        "id": "cohere-transcribe-2.0-nano"
+      }
+    ],
+    "transcription://notice": [
+      {
+        "code": "ENGINE_FAILED",
+        "detail": "the speech engine failed: …"
+      },
+      {
+        "code": "INTERRUPTED",
+        "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10"
+      },
+      {
+        "code": "WRITE_FAILED",
+        "detail": "disk full",
+        "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10"
+      }
+    ],
+    "transcription://quit-requested": [
+      {}
+    ],
+    "transcription://state": [
+      {
+        "backlogSeconds": 2.5,
+        "model": "cohere-transcribe-2.0",
+        "phase": "transcribing",
+        "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10",
+        "startedAt": "2026-12-12T14:30:00+01:00",
+        "streams": {
+          "me": true,
+          "them": true
+        },
+        "transcriptPath": "/Users/me/vault/transcripts/2026-12-12 1430 Weekly.md"
+      },
+      null
+    ]
+  }
+}

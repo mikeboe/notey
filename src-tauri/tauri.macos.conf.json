@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeDevCommand": "npm run build:recorder && npm run dev",
+    "beforeBuildCommand": "npm run build:recorder && npm run build"
+  },
+  "bundle": {
+    "externalBin": ["binaries/notey-recorder"],
+    "resources": {
+      "resources/silero-vad-v6.2-F32.gguf": "resources/silero-vad-v6.2-F32.gguf"
+    },
+    "macOS": {
+      "signingIdentity": "0BCE74852B9E85AE75B1088F799638F9FD7BD488",
+      "entitlements": "Entitlements.plist"
+    }
+  }
+}

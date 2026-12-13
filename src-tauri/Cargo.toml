@@ -7,6 +7,9 @@ license = "MIT"
 repository = "https://github.com/mikeboe/notey"
 edition = "2024"
 
+[workspace]
+members = [".", "recorder", "recorder-protocol"]
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
@@ -28,8 +31,23 @@ base64 = "0.23.1"
 tauri-plugin-dialog = "2"
 notify-debouncer-mini = "0.6"
 portable-pty = "0.9"
+# Transcription supervisor (src/transcription*): the sidecar protocol types,
+# session ids, and startedAt with the local offset (the protocol's
+# `time::OffsetTime`). All already in the lockfile.
+notey-recorder-protocol = { path = "recorder-protocol", features = ["spool"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+# Writes the spool WAVs of pending-session fixtures in
+# src/transcription/tests.rs.
+hound = "3.5"
+# The test model catalog's hash in src/transcription/tests.rs; the
+# recorder's sha2, already in the lockfile.
+sha2 = "0.10.9"
 
 
+# Profiles apply to the whole workspace (Cargo ignores them in members).
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
@@ -37,3 +55,13 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# The recorder sidecar must be built with `--profile release-recorder`
+# (the phase-4 build:recorder script uses it): it relies on unwinding.
+# `panic = "abort"` above would turn the engine-load `catch_unwind` in
+# recorder/src/sidecar/model.rs and the capture-thread panic
+# handling (`SessionError::Panicked`, the lost-stream guard) in
+# recorder/src/session.rs into a process abort that loses the session.
+[profile.release-recorder]
+inherits = "release"
+panic = "unwind"

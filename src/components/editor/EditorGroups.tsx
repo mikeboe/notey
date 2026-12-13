@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { BookOpen, Columns2, FileImage, FilePlus, FileText, GitCompare, History, ScrollText, Search, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -14,6 +14,8 @@ import { noteSuggester } from "@/lib/vault";
 import { copyFiles, imageDataUrl, saveFiles } from "@/lib/attachments";
 import { followLink, revealInFinder } from "@/lib/openTarget";
 import { MAX_GROUPS, type Group, type Tab } from "@/lib/tabs";
+import { isReadOnly } from "@/lib/transcription";
+import { TranscriptionBar } from "./TranscriptionBar";
 import { MarkdownEditor } from "./MarkdownEditor";
 import { Preview } from "./Preview";
 import { HistoryView } from "./HistoryView";
@@ -180,6 +182,8 @@ function NoteView({ tab, path }: { tab: Tab; path: string }) {
   const content = useApp((s) => s.docs[path]?.content);
   const livePreview = useApp((s) => s.settings.livePreview);
   const reveal = useApp((s) => (s.reveal?.tabId === tab.id ? s.reveal : null));
+  // The running transcript is written by the sidecar (derived from the store, not the tab).
+  const readOnly = useApp((s) => isReadOnly(s.transcription, path));
   if (content === undefined) return null;
   const st = useApp.getState;
 
@@ -195,6 +199,7 @@ function NoteView({ tab, path }: { tab: Tab; path: string }) {
       value={content}
       onChange={(text) => st().setDocContent(path, text)}
       onSave={() => void st().saveDoc(path)}
+      readOnly={readOnly}
       hideSyntax={livePreview}
       resolveImage={(src) => imageDataUrl(root, path, src)}
       openLink={(href) => void followLink(path, href)}
@@ -216,15 +221,19 @@ function NoteView({ tab, path }: { tab: Tab; path: string }) {
       }
     />
   );
+  let body: ReactNode;
   switch (tab.mode) {
     case "history":
-      return <HistoryView path={path} />;
+      body = <HistoryView path={path} />;
+      break;
     case "conflict":
-      return <ConflictResolver path={path} />;
+      body = <ConflictResolver path={path} />;
+      break;
     case "preview":
-      return <Preview path={path} text={content} />;
+      body = <Preview path={path} text={content} />;
+      break;
     case "split":
-      return (
+      body = (
         <ResizablePanelGroup orientation="horizontal">
           <ResizablePanel minSize="25%">{editor}</ResizablePanel>
           <ResizableHandle />
@@ -233,9 +242,17 @@ function NoteView({ tab, path }: { tab: Tab; path: string }) {
           </ResizablePanel>
         </ResizablePanelGroup>
       );
+      break;
     default:
-      return editor;
+      body = editor;
   }
+  // Always the same wrapper, so the editor is not remounted when the transcription bar appears.
+  return (
+    <div className="flex h-full flex-col">
+      <TranscriptionBar path={path} />
+      <div className="min-h-0 flex-1">{body}</div>
+    </div>
+  );
 }
 
 function DiffTab({ tab }: { tab: Tab }) {

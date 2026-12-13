@@ -45,6 +45,19 @@ export const dirname = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexO
 export const basename = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 export const joinPath = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
+/** `name`, or the first free `<stem> <n><ext>` with n = first, first + 1 … where `taken` says a name is used. */
+export async function uniqueName(name: string, taken: (name: string) => boolean | Promise<boolean>, first = 1): Promise<string> {
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  if (!(await taken(name))) return name;
+  for (let i = first; i < first + 1000; i++) {
+    const candidate = `${stem} ${i}${ext}`;
+    if (!(await taken(candidate))) return candidate;
+  }
+  throw new Error(`no free file name for ${name}`);
+}
+
 /**
  * Top-level folders kept outside the bundle (stored in `.notey.json`): no index.md,
  * no log entries, no validation. Only root-level folders can be excluded so a bundle

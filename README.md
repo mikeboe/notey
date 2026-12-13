@@ -10,7 +10,7 @@ Stack: **Tauri 2** (Rust) · **Vite + React 19 + TypeScript** · **shadcn/ui** (
 
 ```bash
 npm install
-npm run tauri dev                         # desktop app
+npm run tauri:dev                         # desktop app (builds the transcription sidecar first on macOS)
 npm test && (cd src-tauri && cargo test)  # unit tests
 npm run build:cli                         # CLI / MCP server → dist-cli/notey.mjs
 
@@ -20,6 +20,17 @@ NOTEY_VAULT=~/notes npm run dev        # real folder + real git via a dev-only V
 ```
 
 `npm run tauri build` produces the `.app`/`.dmg`.
+
+On macOS (Apple Silicon), run `npm run build:recorder` once before the first
+`tauri dev` and before any cargo build or test there: Tauri needs the
+transcription sidecar (`src-tauri/binaries/notey-recorder-aarch64-apple-darwin`)
+to exist, and the first sidecar build takes longer than `tauri dev` waits for
+the dev server. `npm run tauri:dev` does this for you. On Intel Macs it
+writes a stub instead and transcription stays hidden. Signed builds use the
+code-signing identity in `src-tauri/tauri.macos.conf.json` (`bundle.macOS.signingIdentity`):
+put your own Apple certificate's SHA-1 there (`security find-identity -v -p codesigning`),
+or create a self-signed "Notey Local" certificate once with
+`bash scripts/setup-signing-certificate.sh` and use that name.
 
 ## Features
 
@@ -41,6 +52,7 @@ NOTEY_VAULT=~/notes npm run dev        # real folder + real git via a dev-only V
 | **Outside the bundle** | Top-level folders can be kept out of the OKF bundle (tree context menu *Keep outside the bundle*, or *Settings → OKF bundle*): no index.md, no log entries, no validation, not listed in the root index. Only root-level folders qualify, so a bundle never mixes checked and unchecked parts. The list is stored in `.notey.json` and committed with the vault. |
 | **.gitignore** | Right-click a file or folder → *Add to .gitignore* (writes `/path` or `/path/` to the root `.gitignore`; an already tracked file is untracked with `git rm --cached`, staged, file kept). *Remove from .gitignore* reverses it. Ignored paths show dimmed and italic in the tree and are outside the bundle as well: no index.md entries, log entries or validation. *Settings → Git* has a `.gitignore` editor with a syntax cheat sheet. |
 | **Terminal** | **⌃`** shows or hides a terminal below the editor, opened in the current note's folder (your login shell, `$SHELL -l`, in a real PTY via `portable-pty`). **⌃⇧`** or **+** adds another one; *Open in terminal* in the tree's context menu starts one in that folder. Each terminal is a tab; shells keep running while the panel is hidden. In the browser dev mode (`NOTEY_VAULT`), `scripts/devPty.py` provides the PTY. |
+| **Transcription** (macOS, Apple Silicon) | *Transcribe* in a note's title row (or ⌘K → *Start transcription*) transcribes your microphone (*Me*) and the system audio (*Them*) offline with Cohere Transcribe 2 (or Nano, *Settings → Transcription*). The transcript is written live to `transcripts/YYYY-MM-DD HHmm <title>.md` in the note's vault, opens read-only to the right and links back to the note via `source:`; `transcripts/` is gitignored and outside the OKF bundle. State, notices and *Stop* live only in a bar inside the note and the transcript — nothing in the window chrome changes, so screen sharing gives nothing away. Stops itself after 15 min of silence or when the Mac sleeps; ⌘Q asks *Stop & finish / Cancel*; an interrupted session can be finished or discarded (also offered at the next launch). Audio is spooled to the app-data folder and deleted after finishing. Models download on first use. Setup: a stable code-signing identity in `tauri.macos.conf.json` (an Apple certificate, or the self-signed "Notey Local" one from `bash scripts/setup-signing-certificate.sh`), so macOS keeps the microphone and system-audio permissions across rebuilds, then `npm run tauri build`. Log: `~/Library/Logs/io.github.mikeboe.notey/transcription.log` (no transcript text). Hidden on other platforms. |
 | **Settings** | ⌘, opens sections for General (theme, vault), Editor (live preview, auto-save), Files, OKF bundle (automatic log.md / index.md), Git (add, edit and remove **remotes**, edit `.gitignore`, or initialize a repository; with several vaults, pick the repository first) and Shortcuts. |
 | **File tree** | `index.md` and `log.md` are shown dimmed; the eye button in the Explorer header (or *Settings → Files*) hides them, and a folder's index stays reachable via *Open index.md* in its context menu. Drag a file or folder onto another folder (or the empty area for the vault root) to move it; links are updated. *New note from template* (context menu or ⌘K) starts a note with sections for its OKF type, e.g. Decision, Meeting Note or Playbook. |
 | **Editing** | ⌘B bold, ⌘I italic, ⌘⇧X strikethrough, ⌘⇧C inline code, ⌘⇧K link. Pasting a URL over selected text makes it a link. In tables, Tab / ⇧Tab move between cells and realign the columns, and Tab in the last cell adds a row; *Insert table* is in ⌘K. The status bar shows words and reading time. |

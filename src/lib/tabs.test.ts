@@ -113,6 +113,59 @@ describe("tabs (VS Code semantics)", () => {
     expect([...T.openNotePaths(l)]).toEqual(["c.md"]);
   });
 
+  it("opens to the side: the group right of the source, created if needed", () => {
+    let l = T.open(T.emptyLayout(), note("weekly.md"), { pin: true });
+    const g1 = l.groups[0].id;
+    l = T.openToSide(l, "transcripts/t.md", g1);
+    expect(titles(l)).toEqual(["weekly.md*", "transcripts/t.md*"]);
+    // Focus stays on the source note, which the user keeps typing in.
+    expect(l.activeGroup).toBe(g1);
+    // An existing right neighbour is reused, not another group added.
+    l = T.openToSide(l, "transcripts/u.md", g1);
+    expect(titles(l)).toEqual(["weekly.md*", "transcripts/t.md transcripts/u.md*"]);
+    // Opening it again only focuses it.
+    l = T.openToSide(l, "transcripts/t.md", g1);
+    expect(titles(l)).toEqual(["weekly.md*", "transcripts/t.md* transcripts/u.md"]);
+  });
+
+  it("opens to the side of the active group when the given group is gone", () => {
+    let l = T.emptyLayout();
+    for (const p of ["a.md", "b.md"]) l = T.open(l, note(p), { pin: true });
+    l = T.move(l, l.groups[0].id, l.groups[0].tabs[1].id, "new");
+    const active = l.groups[1].id;
+    l = T.openToSide(l, "t.md", "gone");
+    expect(titles(l)).toEqual(["a.md*", "b.md*", "t.md*"]);
+    expect(l.activeGroup).toBe(active);
+  });
+
+  it("opens to the side in the middle of several groups", () => {
+    let l = T.emptyLayout();
+    for (const p of ["a.md", "b.md"]) l = T.open(l, note(p), { pin: true });
+    const g1 = l.groups[0].id;
+    l = T.move(l, g1, l.groups[0].tabs[1].id, "new");
+    expect(titles(l)).toEqual(["a.md*", "b.md*"]);
+    l = T.openToSide(l, "t.md", l.groups[1].id);
+    expect(titles(l)).toEqual(["a.md*", "b.md*", "t.md*"]);
+    expect(l.activeGroup).toBe(l.groups[1].id);
+  });
+
+  it("at MAX_GROUPS opens to the side in the right neighbour, or the left one from the rightmost group", () => {
+    let l = T.emptyLayout();
+    for (const p of ["a.md", "b.md", "c.md", "d.md"]) l = T.open(l, note(p), { pin: true });
+    const g1 = l.groups[0].id;
+    for (const p of ["b.md", "c.md", "d.md"]) l = T.split(l, g1, l.groups[0].tabs.find((t) => t.path === p)!.id, g1, "right");
+    expect(titles(l)).toEqual(["a.md*", "d.md*", "c.md*", "b.md*"]);
+    l = T.openToSide(l, "t.md", g1);
+    expect(titles(l)).toEqual(["a.md*", "d.md t.md*", "c.md*", "b.md*"]);
+    expect(l.groups[1].tabs[1].preview).toBe(false);
+    expect(l.activeGroup).toBe(g1);
+    // From the rightmost group the transcript never hides the source: it goes to the left neighbour.
+    const last = l.groups[3].id;
+    l = T.openToSide(T.activate(l, last), "u.md", last);
+    expect(titles(l)).toEqual(["a.md*", "d.md t.md*", "c.md u.md*", "b.md*"]);
+    expect(l.activeGroup).toBe(last);
+  });
+
   it("serialises without diff tabs", () => {
     let l = T.open(T.emptyLayout(), note("a.md"), { pin: true });
     l = T.open(l, { kind: "diff", path: "a.md", diff: { path: "a.md", left: { label: "HEAD", text: "x" }, right: { label: "W", text: "y" } } });

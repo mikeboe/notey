@@ -1,0 +1,67 @@
+[package]
+name = "notey-recorder"
+version = "0.1.0"
+description = "Notey's meeting transcription sidecar"
+authors = ["mikeboe"]
+license = "MIT"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[lib]
+name = "notey_recorder"
+
+[[bin]]
+name = "notey-recorder"
+path = "src/main.rs"
+
+[dependencies]
+# Durations and "now" for line times; the same jiff as
+# notey-recorder-protocol's `time::OffsetTime`.
+jiff = "0.2.38"
+log = "0.4"
+thiserror = "2"
+notey-recorder-protocol = { path = "../recorder-protocol", features = ["spool"] }
+hound = "3.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Model download (models.rs): blocking reqwest over rustls (aws-lc-rs
+# provider, platform verifier), no OpenSSL/native-tls; reqwest is already in
+# the lockfile through Tauri.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+sha2 = "0.10.9"
+# Resampling the capture rate (typically 48 kHz) to 16 kHz (source/live.rs;
+# ADR-7). 5.1.0, not the 3-day-old 5.1.1.
+rubato = "5.1.0"
+
+# Protocol fd setup and `_exit` in main.rs (sidecar protocol mode), the
+# spool's flock (spool/mod.rs), and on Linux sleep detection (autostop.rs):
+# CLOCK_BOOTTIME vs CLOCK_MONOTONIC. macOS declares the mach clocks itself
+# (libc lacks mach_continuous_time).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+# Silero VAD (and later the speech engine) run through transcribe-cpp. CPU-only
+# everywhere except Apple Silicon, where the engine uses Metal. Target tables
+# mirror Handy's, minus vulkan and dynamic-backends.
+[target.'cfg(not(all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["metal"] }
+
+# Real capture (source/mic.rs, source/system.rs; ADR-7): AVAudioEngine for the
+# microphone, a Core Audio process tap on a private aggregate device for the
+# system audio. objc2 0.6.5, objc2-foundation 0.3.2 and block2 0.6.2 are
+# already in the lockfile through Tauri; the audio crates are their 0.3.2
+# siblings. Only the features the sources use.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSString", "NSUUID", "NSValue"] }
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "block2", "AVAudioApplication", "AVAudioBuffer", "AVAudioEngine", "AVAudioFormat", "AVAudioIONode", "AVAudioNode", "AVAudioTime", "AVAudioTypes"] }
+block2 = "0.6.2"

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   backlinks,
+  walkPath,
   headings,
   linkUpdatesForRename,
   noteTags,
@@ -198,6 +199,15 @@ describe("folders outside the bundle", () => {
     const without = validateBundle(tree, files, new Date(), (p) => isExcluded(p, ["drafts"])).map((i) => i.path);
     expect(without.some((p) => p.startsWith("drafts/"))).toBe(false);
     expect(without).toContain("docs/index.md");
+  });
+});
+
+describe("walkPath", () => {
+  it("resolves a literal relative path without decoding or cutting at #", () => {
+    expect(walkPath("transcripts/t.md", "../meetings/a%20b #1.md")).toBe("meetings/a%20b #1.md");
+    expect(walkPath("a/b/c.md", "./../d.md")).toBe("a/d.md");
+    expect(walkPath("a/b.md", "/x/y.md")).toBe("x/y.md");
+    expect(walkPath("a/b.md", "../../x.md")).toBeNull();
   });
 });
 

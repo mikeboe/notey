@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { TerminalPanel, toggleTerminal } from "@/components/editor/TerminalPanel";
 import {
+  AudioLines,
   Columns2,
   Eye,
   EyeOff,
@@ -32,7 +33,9 @@ import { cn } from "@/lib/utils";
 import { currentVault, useApp, lastVault, windowRoots, type LeftTab, type NoteMode } from "@/lib/store";
 import { Kbd } from "@/components/Kbd";
 import { EditorGroups } from "@/components/editor/EditorGroups";
-import { devVault, fs, isTauri, onVaultChange, pickFolder, setWindowTitle, startupRoots } from "@/lib/backend";
+import { devVault, fs, isTauri, onVaultChange, pickFolder, setWindowTitle, startupRoots, transcription } from "@/lib/backend";
+import { quitRequestHandler } from "@/lib/transcription";
+import { confirmQuit } from "@/components/confirmQuit";
 import { openFolder, pickAndOpenFolder } from "@/lib/openFolder";
 import { isWorkspaceRoot, mountsOf } from "@/lib/workspace";
 import { FileTree, newFolderFlow, newNoteFlow, toggleBundleFiles } from "@/components/sidebar/FileTree";
@@ -46,6 +49,8 @@ import { PromptDialog } from "@/components/PromptDialog";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { initTheme } from "@/lib/themes";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { TranscriptionRecovery } from "@/components/TranscriptionRecovery";
+import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
 import { VaultSwitcher, openVaultSwitcher } from "@/components/VaultSwitcher";
 
 function Welcome() {
@@ -114,6 +119,32 @@ function ViewSwitch() {
       {btn("preview", Eye, "Preview")}
       {btn("history", History, "History")}
     </div>
+  );
+}
+
+/**
+ * Starts a transcription of the open note (desktop with the transcription sidecar only). Looks the
+ * same whether or not a session runs (D18: the window chrome must not reveal it while screen
+ * sharing); while one runs, clicking it shows the running transcript instead. Hence the neutral
+ * name "Transcribe" (also its accessible name), right in both cases.
+ */
+function TranscribeButton() {
+  const available = useApp((s) => s.transcription.available);
+  const openPath = useApp((s) => s.openPath);
+  if (!available) return null;
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={TRANSCRIPTION_TEXT.transcribe}
+      title={TRANSCRIPTION_TEXT.transcribe}
+      disabled={!openPath}
+      onClick={() => {
+        if (openPath) void useApp.getState().startTranscription(openPath);
+      }}
+    >
+      <AudioLines />
+    </Button>
   );
 }
 
@@ -283,6 +314,54 @@ export default function App() {
     if (roots) void useApp.getState().openWorkspace(roots).catch(() => useApp.getState().closeVault());
   }, []);
 
+  // Meeting transcription: availability, the backend's events, and a session that outlived a reload.
+  useEffect(() => {
+    let off: (() => void) | null = null;
+    let disposed = false;
+    void useApp
+      .getState()
+      .initTranscription()
+      .then((f) => {
+        if (disposed) return f();
+        off = f;
+        // Interrupted sessions are offered once per launch, in the launch window only (not in
+        // windows opened later with "New window", which bring their folders). It also offers kept
+        // audio of sessions that end in this run while their transcript is not open here.
+        if (!startupRoots())
+          void useApp
+            .getState()
+            .loadPendingTranscriptions()
+            .catch((e) => console.warn("notey: cannot list interrupted transcriptions:", e));
+      })
+      .catch((e) => console.warn("notey: transcription unavailable:", e));
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, []);
+
+  // Quitting during a transcription (⌘Q, closing the last window): the backend asks this window;
+  // the question goes away (as Cancel) when the session ends meanwhile.
+  useEffect(() => {
+    const offs: (() => void)[] = [];
+    let disposed = false;
+    const quit = quitRequestHandler(confirmQuit, transcription.confirmQuit);
+    const keep = (f: () => void) => (disposed ? f() : offs.push(f));
+    void Promise.all([
+      transcription.onQuitRequested(() => void quit.request()).then(keep),
+      transcription.onEvent((e) => e.kind === "state" && e.status === null && quit.sessionEnded()).then(keep),
+    ]).catch((e) => console.warn("notey: cannot listen for quit requests:", e));
+    return () => {
+      disposed = true;
+      offs.forEach((f) => f());
+    };
+  }, []);
+
+  // The running transcript's window path depends on this window's vaults.
+  useEffect(() => {
+    if (root) void useApp.getState().refreshTranscription().catch(() => undefined);
+  }, [root]);
+
   // Pick up external edits (git pull in a terminal, other editors) when the window regains focus.
   // The desktop app also gets them instantly from the file watcher below.
   useEffect(() => {
@@ -346,6 +425,7 @@ export default function App() {
                 <Kbd keys={["⌘", "K"]} className="ml-auto" />
               </button>
               <ViewSwitch />
+              <TranscribeButton />
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -464,6 +544,7 @@ export default function App() {
       <SettingsDialog />
       <VaultSwitcher />
       <Toaster position="bottom-right" />
+      <TranscriptionRecovery />
     </TooltipProvider>
   );
 }

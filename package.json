@@ -7,9 +7,11 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "build:cli": "vite build --config vite.cli.config.ts",
+    "build:recorder": "node scripts/build-recorder.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
-    "test": "vitest run",
+    "tauri:dev": "npm run build:recorder && tauri dev",
+    "test": "vitest run && node --test scripts/build-recorder.test.mjs",
     "notey": "node dist-cli/notey.mjs"
   },
   "dependencies": {

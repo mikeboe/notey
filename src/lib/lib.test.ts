@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { splitFrontmatter, updateFrontmatter } from "./frontmatter";
-import { appendLog, buildIndexBlock, escapeLinkText, localLinks, renderIndex, resolveLink, validateBundle, conceptMeta, type TreeNode } from "./okf";
+import { appendLog, buildIndexBlock, escapeLinkText, localLinks, renderIndex, resolveLink, uniqueName, validateBundle, conceptMeta, type TreeNode } from "./okf";
 import { hasConflictMarkers, parseConflicts, resolveSegments } from "./conflict";
 import { parseLog, parseStatus } from "./gitparse";
 
@@ -162,5 +162,15 @@ describe("git parsing", () => {
     expect(parseLog("h1\x1fs1\x1fMe\x1f2026-01-01T00:00:00+01:00\x1fmsg\x1fHEAD -> main\x1e\n")).toEqual([
       { hash: "h1", short: "s1", author: "Me", date: "2026-01-01T00:00:00+01:00", subject: "msg", refs: "HEAD -> main" },
     ]);
+  });
+});
+
+describe("uniqueName", () => {
+  it("adds ` 1`, ` 2` … before the extension, from `first`", async () => {
+    const taken = new Set(["a.md", "a 1.md", "a 2.md"]);
+    expect(await uniqueName("b.md", (n) => taken.has(n))).toBe("b.md");
+    expect(await uniqueName("a.md", (n) => taken.has(n))).toBe("a 3.md");
+    expect(await uniqueName("x.md", async (n) => n === "x.md", 2)).toBe("x 2.md");
+    expect(await uniqueName("noext", (n) => n === "noext")).toBe("noext 1");
   });
 });

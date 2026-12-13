@@ -4,10 +4,23 @@
  * be developed without the native shell.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { TreeNode } from "./okf";
 import { LOG_FORMAT, parseLog, parseStatus, type Commit, type StatusResult } from "./gitparse";
 import { isWorkspaceRoot, locate, mountsOf, prefixTree, rootsOf, splitPath } from "./workspace";
+import {
+  TRANSCRIPTION_EVENTS,
+  parseModels,
+  parseStartResponse,
+  parseTranscriptionEvent,
+  parsePendingSessions,
+  parseTranscriptionStatus,
+  type QuitChoice,
+  type StartRequest,
+  type PendingSession,
+  type TranscriptionEvent,
+  type TranscriptionStatus,
+} from "./transcription";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -259,6 +272,56 @@ export const term = {
       : Promise.resolve((termListeners.exit.add(cb), () => void termListeners.exit.delete(cb))),
 };
 
+/**
+ * Meeting transcription (desktop only, SDD Internal API Changes): commands of the transcription
+ * supervisor and its `transcription://*` events, broadcast to every window. Responses and events
+ * are parsed here; the rest of the app gets typed values. Hidden in the browser (also with the dev
+ * bridge): `available` is false there.
+ */
+export const transcription = {
+  available: async (): Promise<boolean> => (isTauri ? call<boolean>("transcription_available").then((v) => v === true, () => false) : false),
+  start: async (request: StartRequest) => parseStartResponse(await call<unknown>("transcription_start", { request })),
+  /** Resolves once `stop` is sent; the end arrives as `finished` or `error`. */
+  stop: () => call<void>("transcription_stop"),
+  status: async (): Promise<TranscriptionStatus | null> => parseTranscriptionStatus(await call<unknown>("transcription_status")) ?? null,
+  /** The models with their backend state: downloaded, a running Settings download, the last failure. */
+  models: async () => parseModels(await call<unknown>("transcription_models")),
+  /** Starts a Settings download in the backend (joined if it runs); progress arrives as `transcription://model`. */
+  downloadModel: (modelId: string) => call<void>("transcription_model_download", { modelId }),
+  /** Cancels a Settings download; the partial file stays, so the next download resumes. */
+  cancelModelDownload: (modelId: string) => call<void>("transcription_model_cancel", { modelId }),
+  /** Deletes a downloaded model; refused (MODEL_IN_USE, MODEL_BUSY) while a session or download uses it. */
+  deleteModel: (modelId: string) => call<void>("transcription_model_delete", { modelId }),
+  /** Interrupted sessions left in the sessions folder (not the running one), recoverable first. */
+  pendingSessions: async (): Promise<PendingSession[]> => parsePendingSessions(await call<unknown>("transcription_pending_sessions")),
+  /** Finishes an interrupted session as the running session; resolves once it started. */
+  recover: (sessionId: string) => call<void>("transcription_recover", { sessionId }),
+  discard: (sessionId: string) => call<void>("transcription_discard", { sessionId }),
+  /** Resolves once `retry` is sent (no acknowledgement); offered only after DOWNLOAD_FAILED. */
+  retryDownload: () => call<void>("transcription_retry_download"),
+  /** The answer to `transcription://quit-requested` (Stop & finish quits once the session ended). */
+  confirmQuit: (choice: QuitChoice) => call<void>("transcription_confirm_quit", { choice }),
+  /**
+   * ⌘Q or closing the last window during a session: the backend asks this window (the focused
+   * one) and holds the quit until `confirmQuit`.
+   */
+  onQuitRequested: async (cb: () => void): Promise<UnlistenFn> => (isTauri ? windowListen<unknown>("transcription://quit-requested", () => cb()) : () => {}),
+  /** Every well-formed `transcription://*` event (malformed payloads are dropped with a warning). */
+  onEvent: async (cb: (e: TranscriptionEvent) => void): Promise<UnlistenFn> => {
+    if (!isTauri) return () => {};
+    const offs = await Promise.all(
+      TRANSCRIPTION_EVENTS.map((name) =>
+        listen<unknown>(name, ({ event, payload }) => {
+          const e = parseTranscriptionEvent({ event, payload });
+          if (e) cb(e);
+          else console.warn(`notey: ignoring malformed ${event}`, payload);
+        }),
+      ),
+    );
+    return () => offs.forEach((off) => off());
+  },
+};
+
 export async function pickFolder(title?: string): Promise<string | null> {
   if (!isTauri) return devVault ?? "/demo-vault";
   const { open } = await import("@tauri-apps/plugin-dialog");
@@ -363,6 +426,8 @@ export const gitApi = {
     }
     return [...seen].map(([name, url]) => ({ name, url }));
   },
+  /** Git tracks `path` (a file, or a folder with at least one tracked file in it). */
+  tracks: async (root: string, path: string) => (await gitRaw(root, ["ls-files", "--error-unmatch", "--", path])).code === 0,
   /** Stops tracking `path` without deleting it (`git rm --cached`). */
   untrack: (root: string, path: string) => git(root, ["rm", "-r", "--cached", "-q", "--", path]),
   addRemote: (root: string, name: string, url: string) => git(root, ["remote", "add", name, url]),

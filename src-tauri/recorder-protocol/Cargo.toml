@@ -1,0 +1,23 @@
+[package]
+name = "notey-recorder-protocol"
+version = "0.1.0"
+description = "JSON-lines protocol between Notey and the notey-recorder sidecar"
+authors = ["mikeboe"]
+license = "MIT"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[features]
+# The session spool's on-disk record and the pending-session listing, shared
+# by the sidecar and Notey's supervisor (no audio or engine code).
+spool = ["dep:jiff", "dep:hound"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# RFC 3339 times with their offset (time.rs). 0.2.38 is the version already
+# in the lockfile (through serde_with); default features read the system
+# time zone and the platform tzdb.
+jiff = { version = "0.2.38", optional = true }
+hound = { version = "3.5", optional = true }

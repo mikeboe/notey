@@ -23,6 +23,8 @@ import { openVaultSwitcher } from "@/components/VaultSwitcher";
 import { pickAndOpenFolder } from "@/lib/openFolder";
 import { searchVault } from "@/lib/links";
 import { vaultFiles } from "@/lib/vault";
+import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
+import { startCommandLabel } from "@/lib/transcription";
 
 interface Command {
   id: string;
@@ -134,6 +136,24 @@ export const COMMANDS: Command[] = [
       const s = useApp.getState();
       s.updateSettings({ showBundleFiles: !s.settings.showBundleFiles });
     },
+  },
+  // Meeting transcription (desktop with the sidecar). ⌘K is the spontaneous-call path: it always starts
+  // without a source note, in the current vault (the note's *Transcribe* button links the note);
+  // while a session runs it shows the running transcript.
+  {
+    id: "transcription.start",
+    // Read when the palette renders: "Transcribe" while a session runs (it then shows the transcript).
+    get label() {
+      return startCommandLabel(!!useApp.getState().transcription.session);
+    },
+    run: () => useApp.getState().startTranscription(null),
+    when: () => useApp.getState().transcription.available,
+  },
+  {
+    id: "transcription.stop",
+    label: TRANSCRIPTION_TEXT.stop,
+    run: () => useApp.getState().stopTranscription(),
+    when: () => !!useApp.getState().transcription.session,
   },
   { id: "terminal", label: "Toggle terminal", keys: "ctrl+`", run: toggleTerminal },
   { id: "new-terminal", label: "New terminal in the current note's folder", keys: "ctrl+shift+`", run: () => openTerminal() },
