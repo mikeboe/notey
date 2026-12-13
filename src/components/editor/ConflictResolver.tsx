@@ -61,7 +61,7 @@ export function ConflictResolver({ path }: { path: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b px-4 py-2 text-sm">
-        <FileWarning className="size-4 text-red-600" />
+        <FileWarning className="size-4 text-destructive" />
         <span className="font-medium">Resolve conflicts</span>
         <span className="text-muted-foreground">
           {resolvedCount}/{conflictIdx.length} resolved
@@ -103,10 +103,10 @@ export function ConflictResolver({ path }: { path: string }) {
               {s.text}
             </pre>
           ) : (
-            <div key={i} className={cn("my-2 rounded-lg border-2 font-sans", choices.has(i) ? "border-emerald-500/50" : "border-red-500/50")}>
+            <div key={i} className={cn("my-2 rounded-lg border-2 font-sans", choices.has(i) ? "border-success/50" : "border-destructive/50")}>
               <div className="grid grid-cols-2 divide-x">
-                <Side title={`Mine · ${s.oursLabel || "HEAD"}`} text={s.ours} active={choices.get(i) === "ours"} tone="sky" />
-                <Side title={`Theirs · ${s.theirsLabel || "incoming"}`} text={s.theirs} active={choices.get(i) === "theirs"} tone="violet" />
+                <Side title={`Mine · ${s.oursLabel || "HEAD"}`} text={s.ours} active={choices.get(i) === "ours"} tone="current" />
+                <Side title={`Theirs · ${s.theirsLabel || "incoming"}`} text={s.theirs} active={choices.get(i) === "theirs"} tone="incoming" />
               </div>
               <div className="flex flex-wrap items-center gap-1 border-t bg-muted/30 p-1.5">
                 {CHOICES.map((c) => (
@@ -143,10 +143,10 @@ export function ConflictResolver({ path }: { path: string }) {
   );
 }
 
-function Side({ title, text, active, tone }: { title: string; text: string; active: boolean; tone: "sky" | "violet" }) {
+function Side({ title, text, active, tone }: { title: string; text: string; active: boolean; tone: "current" | "incoming" }) {
   return (
-    <div className={cn("min-w-0", active && (tone === "sky" ? "bg-sky-500/10" : "bg-violet-500/10"))}>
-      <div className={cn("px-2 py-1 text-[11px] font-semibold", tone === "sky" ? "text-sky-700 dark:text-sky-300" : "text-violet-700 dark:text-violet-300")}>
+    <div className={cn("min-w-0", active && (tone === "current" ? "bg-merge-current/10" : "bg-merge-incoming/10"))}>
+      <div className={cn("px-2 py-1 text-[11px] font-semibold", tone === "current" ? "text-merge-current" : "text-merge-incoming")}>
         {title}
       </div>
       <pre className="overflow-auto px-2 pb-2 font-mono text-[13px] whitespace-pre-wrap">{text || <span className="text-muted-foreground italic">(empty)</span>}</pre>

@@ -1,5 +1,6 @@
 //! Integrated terminal: the user's login shell in a pseudo terminal, started in a vault
-//! folder. Output is streamed to the UI as `term://data` events, exit as `term://exit`.
+//! folder. Output is streamed to the window that opened it as `term://data` events, exit as
+//! `term://exit`. Closing a window ends its shells.
 
 use crate::fsops::resolve;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};

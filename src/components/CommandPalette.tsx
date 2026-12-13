@@ -18,6 +18,8 @@ import { insertLink, insertTable, toggleWrap } from "@/components/editor/editing
 import { openTerminal, toggleTerminal } from "@/components/editor/TerminalPanel";
 import { newFolderFlow, newNoteFlow, renameFlow, deleteFlow } from "@/components/sidebar/FileTree";
 import { addLogFlow } from "@/components/properties/OkfPanel";
+import { isTauri, openWindow } from "@/lib/backend";
+import { openVaultSwitcher } from "@/components/VaultSwitcher";
 import { pickAndOpenFolder } from "@/lib/openFolder";
 import { searchVault } from "@/lib/links";
 import { vaultFiles } from "@/lib/vault";
@@ -31,6 +33,10 @@ interface Command {
   keys?: string;
   run(): unknown;
   when?(): boolean;
+  /** Also works on the welcome screen (no vault open). */
+  always?: boolean;
+  /** The key goes to the native app menu on macOS, which runs the command itself. */
+  menu?: boolean;
 }
 
 const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
@@ -96,7 +102,7 @@ export const COMMANDS: Command[] = [
   },
   { id: "outline", label: "Show outline and backlinks", keys: "mod+shift+o", run: () => useApp.getState().set({ rightOpen: true, rightTab: "outline" }) },
   ...editorCommands(),
-  { id: "new-folder", label: "New folder in current folder", keys: "mod+shift+n", run: () => newFolderFlow(currentDir()) },
+  { id: "new-folder", label: "New folder in current folder", run: () => newFolderFlow(currentDir()) },
   { id: "save", label: "Save", keys: "mod+s", run: () => useApp.getState().save() },
   {
     id: "toggle-preview",
@@ -118,6 +124,7 @@ export const COMMANDS: Command[] = [
     },
   },
   { id: "split", label: "Show editor and preview side by side", run: () => useApp.getState().setView("split") },
+  { id: "theme", label: "Color theme…", always: true, run: () => useApp.getState().set({ settingsOpen: true, settingsTab: "general" }) },
   { id: "history", label: "File history", keys: "mod+shift+h", run: () => useApp.getState().setView("history"), when: () => !!useApp.getState().openPath },
   { id: "repo-history", label: "Repository history", run: () => useApp.getState().openRepoHistory() },
   { id: "git", label: "Show git panel", keys: "mod+shift+g", run: () => useApp.getState().set({ leftTab: "git", leftOpen: true }) },
@@ -161,9 +168,9 @@ export const COMMANDS: Command[] = [
   { id: "delete", label: "Delete current note", run: () => deleteFlow(useApp.getState().openPath!), when: () => !!useApp.getState().openPath },
   { id: "settings", label: "Settings", keys: "mod+,", run: () => useApp.getState().set({ settingsOpen: true }) },
   // With a vault open, asks whether to add the folder to this workspace or open a new window.
-  { id: "open-vault", label: "Open another vault…", keys: "mod+o", run: () => pickAndOpenFolder() },
+  { id: "open-folder", label: "Open another vault…", run: () => pickAndOpenFolder() },
   { id: "add-vault", label: "Add folder to workspace…", run: () => pickAndOpenFolder("add"), when: () => !!useApp.getState().root },
-  { id: "new-window", label: "Open folder in new window…", run: () => pickAndOpenFolder("window") },
+  { id: "open-in-new-window", label: "Open folder in new window…", run: () => pickAndOpenFolder("window") },
   {
     id: "remove-vault",
     label: "Remove current note's vault from the workspace",
@@ -173,6 +180,8 @@ export const COMMANDS: Command[] = [
     },
     when: () => useApp.getState().vaults.length > 1,
   },
+  { id: "open-vault", label: "Switch vault (this or a new window)…", keys: "mod+o", run: () => openVaultSwitcher() },
+  { id: "new-window", label: "New window", keys: "mod+shift+n", run: () => openWindow(), always: true, menu: true },
 ];
 
 /** Formatting commands for the palette; the same keys work directly in the editor. */
@@ -211,14 +220,17 @@ function matches(e: KeyboardEvent, keys: string) {
 export function useGlobalShortcuts() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!useApp.getState().root) return;
+      const root = useApp.getState().root;
       for (const c of COMMANDS) {
+        if (!root && !c.always) continue;
+        if (c.menu && isTauri && isMac) continue;
         if (c.keys && c.id !== "save" && matches(e, c.keys) && (!c.when || c.when())) {
           e.preventDefault();
           void guard(c.run)();
           return;
         }
       }
+      if (!root) return;
       if (matches(e, "mod+s") || matches(e, "mod+p")) {
         e.preventDefault();
         if (e.key.toLowerCase() === "p") useApp.getState().set({ paletteOpen: true });
@@ -297,7 +309,7 @@ export function CommandPalette() {
                     {hit && (
                       <div className="truncate text-xs text-muted-foreground">
                         {hit.text.slice(Math.max(0, hit.from - 30), hit.from).trimStart()}
-                        <mark className="rounded-sm bg-amber-200/70 text-foreground dark:bg-amber-500/40">{hit.text.slice(hit.from, hit.to)}</mark>
+                        <mark className="rounded-sm bg-highlight text-foreground">{hit.text.slice(hit.from, hit.to)}</mark>
                         {hit.text.slice(hit.to, hit.to + 80)}
                       </div>
                     )}

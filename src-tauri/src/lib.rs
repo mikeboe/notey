@@ -24,6 +24,11 @@ pub fn run() {
             if event.id() == QUIT_MENU_ID {
                 transcription::quit_from_menu(app);
             }
+            if event.id() == "new-window" {
+                if let Err(e) = window::new_window(app, vec![]) {
+                    eprintln!("new window: {e}");
+                }
+            }
         })
         .on_window_event(|window, event| match event {
             // Closing the last window quits: during a transcription it asks
@@ -125,6 +130,12 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
             &quit,
         ],
     )?;
+    let file = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[&MenuItem::with_id(app, "new-window", "New Window", true, Some("CmdOrCtrl+Shift+N"))?],
+    )?;
     // Edit items keep ⌘C / ⌘V / ⌘Z working in the webview.
     let edit = Submenu::with_items(
         app,
@@ -146,5 +157,5 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         true,
         &[&P::minimize(app, None)?, &P::maximize(app, None)?, &P::separator(app)?, &P::fullscreen(app, None)?],
     )?;
-    Menu::with_items(app, &[&app_menu, &edit, &window])
+    Menu::with_items(app, &[&app_menu, &file, &edit, &window])
 }

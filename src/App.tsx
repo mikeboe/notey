@@ -22,6 +22,7 @@ import {
   ListTree,
   Search,
   SquareTerminal,
+  ArrowLeftRight,
 } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -29,10 +30,10 @@ import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { currentVault, useApp, lastVault, type LeftTab, type NoteMode } from "@/lib/store";
+import { currentVault, useApp, lastVault, windowRoots, type LeftTab, type NoteMode } from "@/lib/store";
 import { Kbd } from "@/components/Kbd";
 import { EditorGroups } from "@/components/editor/EditorGroups";
-import { devVault, fs, isTauri, onVaultChange, pickFolder, startupRoots, transcription } from "@/lib/backend";
+import { devVault, fs, isTauri, onVaultChange, pickFolder, setWindowTitle, startupRoots, transcription } from "@/lib/backend";
 import { quitRequestHandler } from "@/lib/transcription";
 import { confirmQuit } from "@/components/confirmQuit";
 import { openFolder, pickAndOpenFolder } from "@/lib/openFolder";
@@ -45,10 +46,12 @@ import { PropertiesPanel } from "@/components/properties/PropertiesPanel";
 import { OkfPanel } from "@/components/properties/OkfPanel";
 import { CommandPalette, useGlobalShortcuts } from "@/components/CommandPalette";
 import { PromptDialog } from "@/components/PromptDialog";
-import { SettingsDialog, applyTheme } from "@/components/SettingsDialog";
+import { SettingsDialog } from "@/components/SettingsDialog";
+import { initTheme } from "@/lib/themes";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { TranscriptionRecovery } from "@/components/TranscriptionRecovery";
 import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
+import { VaultSwitcher, openVaultSwitcher } from "@/components/VaultSwitcher";
 
 function Welcome() {
   const recent = useApp((s) => s.recent);
@@ -237,9 +240,17 @@ function ActivityBar() {
       {item("search", Search, "Search (⌘⇧F)")}
       {item("git", GitBranch, "Source control (⌘⇧G)", changes)}
       <button
+        aria-label="Switch vault"
+        title="Switch vault (⌘O)"
+        className="mt-auto flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-[18px]"
+        onClick={() => openVaultSwitcher()}
+      >
+        <ArrowLeftRight />
+      </button>
+      <button
         aria-label="Settings"
         title="Settings (⌘,)"
-        className="mt-auto flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-[18px]"
+        className="flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-[18px]"
         onClick={() => set({ settingsOpen: true })}
       >
         <Settings />
@@ -271,7 +282,7 @@ function StatusBar() {
         {status && status.branch.ahead > 0 && <span>↑{status.branch.ahead}</span>}
         {status && status.branch.behind > 0 && <span>↓{status.branch.behind}</span>}
       </button>
-      {merging && <span className="font-medium text-amber-600">MERGING</span>}
+      {merging && <span className="font-medium text-warning">MERGING</span>}
       <span className="ml-auto">{openPath && (content === saved ? "saved" : "unsaved")}</span>
       {openPath && (
         <span title={`${content.length} characters`}>
@@ -295,9 +306,11 @@ export default function App() {
   useGlobalShortcuts();
 
   useEffect(() => {
-    applyTheme();
-    // A window opened by "New window" brings its folders; the first window restores the last workspace.
-    const roots = startupRoots() ?? (isTauri ? lastVault() : [devVault ?? "/demo-vault"]);
+    initTheme();
+    // A reloaded window keeps its folders; a window opened by "New window" brings its folders
+    // (none: welcome screen); the first window restores the last workspace.
+    const own = windowRoots() ?? startupRoots();
+    const roots = own ? (own.length ? own : null) : isTauri ? lastVault() : [devVault ?? "/demo-vault"];
     if (roots) void useApp.getState().openWorkspace(roots).catch(() => useApp.getState().closeVault());
   }, []);
 
@@ -362,6 +375,12 @@ export default function App() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, []);
+
+  // Name each window after its vault (Window menu, Mission Control, ⌘`).
+  useEffect(() => {
+    const name = root && (isWorkspaceRoot(root) ? mountsOf(root).map((m) => m.name).join(", ") : root.split("/").pop());
+    setWindowTitle(name ? `${name} — Notey` : "Notey");
+  }, [root]);
 
   useEffect(() => {
     if (!root) return;
@@ -523,6 +542,7 @@ export default function App() {
       <CommandPalette />
       <PromptDialog />
       <SettingsDialog />
+      <VaultSwitcher />
       <Toaster position="bottom-right" />
       <TranscriptionRecovery />
     </TooltipProvider>

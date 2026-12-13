@@ -6,16 +6,31 @@ use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, Debouncer};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
+struct Watch {
+    root: PathBuf,
+    _debouncer: Debouncer<RecommendedWatcher>,
+}
+
 /// Watchers per window label: each window watches the vault folders it shows.
 #[derive(Default)]
-pub struct WatchState(Mutex<HashMap<String, Vec<Debouncer<RecommendedWatcher>>>>);
+pub struct WatchState(Mutex<HashMap<String, Vec<Watch>>>);
 
 impl WatchState {
+    /// Label of a window that shows exactly the vault `root` (and nothing else).
+    pub fn window_with(&self, root: &Path) -> Option<String> {
+        let root = root.canonicalize().ok()?;
+        let watches = self.0.lock().ok()?;
+        watches
+            .iter()
+            .find(|(_, w)| w.len() == 1 && w[0].root == root)
+            .map(|(label, _)| label.clone())
+    }
+
     /// Stops the watchers of a closed window.
     pub fn forget(&self, label: &str) {
         if let Ok(mut m) = self.0.lock() {
@@ -48,7 +63,7 @@ fn classify(rel: &str) -> Option<bool> {
     Some(false)
 }
 
-fn watch_root(app: AppHandle, label: String, root: String) -> Result<Debouncer<RecommendedWatcher>, String> {
+fn watch_root(app: AppHandle, label: String, root: String) -> Result<Watch, String> {
     let base = PathBuf::from(&root).canonicalize().map_err(|e| e.to_string())?;
     let prefix = base.clone();
     let mut debouncer = new_debouncer(Duration::from_millis(250), move |res: DebounceEventResult| {
@@ -72,7 +87,7 @@ fn watch_root(app: AppHandle, label: String, root: String) -> Result<Debouncer<R
         .watcher()
         .watch(&base, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
-    Ok(debouncer)
+    Ok(Watch { root: base, _debouncer: debouncer })
 }
 
 /// Starts watching the vault folders `roots` for the calling window (replacing its previous watchers).

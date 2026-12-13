@@ -33,7 +33,7 @@ function Snippet({ hit }: { hit: SearchHit }) {
     <span className="truncate">
       {start > 0 && "…"}
       {text.slice(start, hit.from).trimStart()}
-      <mark className="rounded-sm bg-amber-200/70 text-foreground dark:bg-amber-500/40">{text.slice(hit.from, hit.to)}</mark>
+      <mark className="rounded-sm bg-highlight text-foreground">{text.slice(hit.from, hit.to)}</mark>
       {text.slice(hit.to, hit.to + 120)}
     </span>
   );

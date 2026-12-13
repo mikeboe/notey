@@ -40,6 +40,18 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
+    --color-success: var(--success);
+    --color-warning: var(--warning);
+    --color-info: var(--info);
+    --color-link: var(--link);
+    --color-highlight: var(--highlight);
+    --color-git-added: var(--git-added);
+    --color-git-modified: var(--git-modified);
+    --color-git-deleted: var(--git-deleted);
+    --color-git-renamed: var(--git-renamed);
+    --color-git-conflict: var(--git-conflict);
+    --color-merge-current: var(--merge-current);
+    --color-merge-incoming: var(--merge-incoming);
     --radius-sm: calc(var(--radius) * 0.6);
     --radius-md: calc(var(--radius) * 0.8);
     --radius-lg: var(--radius);
@@ -83,6 +95,33 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
+    /* App semantics (themes override these, see src/lib/themes.ts). */
+    --success: oklch(0.596 0.145 163.225);
+    --warning: oklch(0.666 0.179 58.318);
+    --info: oklch(0.588 0.158 241.966);
+    --link: var(--primary);
+    --highlight: oklch(0.924 0.12 95.746 / 70%);
+    --selection: color-mix(in oklch, var(--primary) 18%, transparent);
+    --line-highlight: color-mix(in oklch, var(--muted) 50%, transparent);
+    --git-added: var(--success);
+    --git-modified: var(--warning);
+    --git-deleted: oklch(0.577 0.245 27.325);
+    --git-renamed: var(--info);
+    --git-conflict: var(--git-deleted);
+    --merge-current: var(--info);
+    --merge-incoming: oklch(0.541 0.281 293.009);
+    /* Markdown and code; currentColor = plain text colour. */
+    --syntax-heading: currentColor;
+    --syntax-strong: currentColor;
+    --syntax-emphasis: currentColor;
+    --syntax-code: oklch(0.55 0.15 30);
+    --syntax-quote: var(--muted-foreground);
+    --syntax-url: var(--muted-foreground);
+    --syntax-keyword: oklch(0.55 0.18 290);
+    --syntax-string: oklch(0.55 0.14 150);
+    --syntax-number: oklch(0.55 0.15 250);
+    --syntax-property: oklch(0.5 0.12 250);
+    --syntax-comment: var(--muted-foreground);
 }
 
 .dark {
@@ -117,6 +156,17 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+    --success: oklch(0.765 0.177 163.223);
+    --warning: oklch(0.828 0.189 84.429);
+    --info: oklch(0.746 0.16 232.661);
+    --highlight: oklch(0.769 0.188 70.08 / 40%);
+    --git-deleted: oklch(0.704 0.191 22.216);
+    --merge-incoming: oklch(0.702 0.183 293.541);
+    --syntax-code: oklch(0.75 0.13 30);
+    --syntax-keyword: oklch(0.75 0.14 290);
+    --syntax-string: oklch(0.75 0.13 150);
+    --syntax-number: oklch(0.75 0.12 250);
+    --syntax-property: oklch(0.72 0.1 250);
 }
 
 @layer base {
@@ -136,3 +186,163 @@ html.tab-dragging * {
   cursor: grabbing !important;
   user-select: none !important;
 }
+
+/* ------------------------------------------------------------------ Markdown content
+ * One set of rules for both renderings of a note: the live-preview editor (.cm-lp-*,
+ * src/components/editor/livePreview.ts) and the preview (.prose, Preview.tsx).
+ * Colours come from the theme tokens only.
+ */
+.prose {
+  --tw-prose-body: var(--color-foreground);
+  --tw-prose-headings: var(--syntax-heading);
+  --tw-prose-lead: var(--color-muted-foreground);
+  --tw-prose-links: var(--color-link);
+  --tw-prose-bold: var(--syntax-strong);
+  --tw-prose-counters: var(--color-muted-foreground);
+  --tw-prose-bullets: var(--color-muted-foreground);
+  --tw-prose-hr: var(--color-border);
+  --tw-prose-quotes: var(--syntax-quote);
+  --tw-prose-quote-borders: var(--color-border);
+  --tw-prose-captions: var(--color-muted-foreground);
+  --tw-prose-kbd: var(--color-foreground);
+  --tw-prose-code: var(--syntax-code);
+  --tw-prose-pre-code: var(--color-foreground);
+  --tw-prose-pre-bg: color-mix(in oklch, var(--color-muted) 60%, transparent);
+  --tw-prose-th-borders: var(--color-border);
+  --tw-prose-td-borders: var(--color-border);
+  color: var(--color-foreground);
+}
+.prose :where(em):not(:where(.not-prose *)) { color: var(--syntax-emphasis); }
+.prose :where(pre):not(:where(.not-prose *)) { border-radius: var(--radius-lg); }
+.prose :where(blockquote):not(:where(.not-prose *)) {
+  font-style: normal;
+  font-weight: inherit;
+  border-left-width: 3px;
+}
+.prose :where(blockquote p):not(:where(.not-prose *))::before,
+.prose :where(blockquote p):not(:where(.not-prose *))::after,
+.prose :where(code):not(:where(.not-prose *))::before,
+.prose :where(code):not(:where(.not-prose *))::after {
+  content: none;
+}
+
+/* Headings (editor lines get the class; sizes match the preview's rhythm loosely). */
+.cm-lp-h { font-weight: 700; line-height: 1.35; }
+.cm-lp-h1 { padding-top: 0.5em; }
+.cm-lp-h2 { padding-top: 0.4em; }
+.cm-lp-h3 { padding-top: 0.3em; }
+.cm-lp-h1, .prose :where(h1):not(:where(.not-prose *)) { font-size: 1.75em; font-weight: 700; }
+.cm-lp-h2, .prose :where(h2):not(:where(.not-prose *)) { font-size: 1.45em; font-weight: 700; }
+.cm-lp-h3, .prose :where(h3):not(:where(.not-prose *)) { font-size: 1.2em; font-weight: 700; }
+.cm-lp-h4, .cm-lp-h5, .cm-lp-h6,
+.prose :where(h4, h5, h6):not(:where(.not-prose *)) { font-size: 1.05em; font-weight: 700; }
+
+/* Inline code */
+.cm-lp-code,
+.prose :where(:not(pre) > code):not(:where(.not-prose *)) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  font-weight: inherit;
+  color: var(--syntax-code);
+  background-color: color-mix(in oklch, var(--color-muted) 80%, transparent);
+  border-radius: var(--radius-sm);
+  padding: 0.1em 0.3em;
+}
+
+.cm-lp-strike { text-decoration: line-through; }
+.cm-lp-link { color: var(--color-link); text-decoration: underline; cursor: pointer; }
+.cm-lp-link * { color: inherit; }
+.cm-lp-h6 { color: var(--color-muted-foreground); }
+
+/* Blockquotes: one bar per nesting level, drawn as inset shadows so text needs no extra markup. */
+.cm-line.cm-lp-quote { color: var(--syntax-quote); }
+.cm-line.cm-lp-quote-1 { padding-left: 16px; box-shadow: inset 3px 0 0 var(--color-border); }
+.cm-line.cm-lp-quote-2 {
+  padding-left: 30px;
+  box-shadow: inset 3px 0 0 var(--color-border), inset 14px 0 0 var(--color-background), inset 17px 0 0 var(--color-border);
+}
+.cm-line.cm-lp-quote-3 {
+  padding-left: 44px;
+  box-shadow: inset 3px 0 0 var(--color-border), inset 14px 0 0 var(--color-background), inset 17px 0 0 var(--color-border),
+    inset 28px 0 0 var(--color-background), inset 31px 0 0 var(--color-border);
+}
+
+/* Code blocks: one padded, rounded box; fence lines are slim and show only the language. */
+.cm-line.cm-lp-codeblock {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  line-height: 1.6;
+  background-color: color-mix(in oklch, var(--color-muted) 60%, transparent);
+  padding: 0 16px;
+}
+.cm-line.cm-lp-codeblock-first { border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); padding-top: 8px; }
+.cm-line.cm-lp-codeblock-last { border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg); padding-bottom: 8px; }
+.cm-line.cm-lp-fence { font-size: 0.75em; color: var(--color-muted-foreground); }
+.cm-line.cm-lp-fence.cm-lp-codeblock-first { padding-top: 6px; }
+.cm-line.cm-lp-fence.cm-lp-codeblock-last { padding-bottom: 4px; }
+.cm-lp-codeinfo { color: var(--color-muted-foreground); letter-spacing: 0.02em; }
+
+/* Lists: marker box of fixed width; the line's negative text indent makes wrapped lines hang. */
+.cm-lp-li { display: inline-block; box-sizing: border-box; text-indent: 0; white-space: nowrap; }
+.cm-lp-li-mark { display: inline-block; width: 100%; color: var(--color-muted-foreground); }
+.cm-lp-li-bullet { text-align: center; font-weight: 700; }
+.cm-lp-li-ordered { text-align: right; padding-right: 0.45em; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.cm-lp-li-task { text-align: center; }
+
+.cm-lp-task,
+.prose .task-list-item input[type="checkbox"] { margin: 0 0.4em 0 0; vertical-align: middle; accent-color: var(--color-primary); }
+.cm-lp-task { cursor: pointer; margin: 0; vertical-align: -0.1em; }
+.prose li.task-list-item { list-style: none; }
+.cm-lp-hr { display: inline-block; width: 100%; border-top: 1px solid var(--color-border); vertical-align: middle; }
+.cm-lp-img { display: block; padding: 4px 0; }
+.cm-lp-img img, .prose img { max-width: 100%; max-height: 480px; border-radius: var(--radius-lg); }
+.cm-lp-img-missing { color: var(--color-muted-foreground); font-style: italic; }
+.cm-lp-table-src { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+
+/* Tables. The wrapper scrolls a wide table instead of widening the page
+   (width 0 + min-width 100% keeps it out of the parent's min-content width). */
+.md-table {
+  width: 0;
+  min-width: 100%;
+  overflow-x: auto;
+  padding: 4px 0;
+}
+.prose .md-table { margin: 1.25em 0; }
+.md-table table {
+  margin: 0;
+  width: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  font-size: 0.9375em;
+  line-height: 1.5;
+  /* The editor's line wrapping (overflow-wrap: anywhere) would let columns collapse to one letter. */
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+  hyphens: auto;
+}
+.md-table th,
+.md-table td {
+  padding: 0.4em 0.75em;
+  text-align: left;
+  vertical-align: top;
+  border: 0;
+  border-right: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+}
+.cm-editor .md-table th, .cm-editor .md-table td { cursor: text; }
+.md-table tr > :last-child { border-right: 0; }
+.md-table tbody tr:last-child > * { border-bottom: 0; }
+.md-table strong { color: var(--syntax-strong); }
+.md-table em { color: var(--syntax-emphasis); }
+.md-table th {
+  font-weight: 600;
+  color: var(--color-foreground);
+  background-color: color-mix(in oklch, var(--color-muted) 60%, transparent);
+}
+.md-table thead tr:first-child > :first-child { border-top-left-radius: var(--radius-lg); }
+.md-table thead tr:first-child > :last-child { border-top-right-radius: var(--radius-lg); }
+.md-table tbody tr:last-child > :first-child { border-bottom-left-radius: var(--radius-lg); }
+.md-table tbody tr:last-child > :last-child { border-bottom-right-radius: var(--radius-lg); }

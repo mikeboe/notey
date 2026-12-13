@@ -199,27 +199,39 @@ export async function onVaultChange(cb: (c: VaultChange) => void): Promise<Unlis
 }
 
 /**
- * Opens vault folders in a new window. The window starts with them as its workspace
- * (see `startupRoots`).
+ * Opens vault folders in a new window; no folders opens the welcome screen. The window starts
+ * with them as its workspace (see `startupRoots`). On the desktop, a single vault that is already
+ * open on its own in another window focuses that window instead.
  */
-export async function openWindow(roots: string[]): Promise<void> {
+export async function openWindow(roots: string[] = []): Promise<void> {
   if (isTauri) return call<void>("open_window", { roots });
   window.open(`${location.pathname}?workspace=${encodeURIComponent(JSON.stringify(roots))}`, "_blank");
 }
 
-/** Vault folders this window was opened with by `openWindow`, if any. */
-export function startupRoots(): string[] | null {
+/**
+ * Vault folders this window was opened with by `openWindow`: `[]` for a new window on the
+ * welcome screen, `undefined` when it was not opened that way (the first window).
+ */
+export function startupRoots(): string[] | undefined {
   const w = window as { __NOTEY_WORKSPACE__?: unknown };
   let v: unknown = w.__NOTEY_WORKSPACE__;
-  if (!v) {
+  if (v === undefined) {
     const q = new URLSearchParams(location.search).get("workspace");
     try {
-      v = q ? JSON.parse(q) : null;
+      v = q ? JSON.parse(q) : undefined;
     } catch {
-      v = null;
+      v = undefined;
     }
   }
-  return Array.isArray(v) && v.length && v.every((x) => typeof x === "string") ? (v as string[]) : null;
+  return Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined;
+}
+
+/** Sets the native window title (desktop only). */
+export function setWindowTitle(title: string) {
+  if (!isTauri) return;
+  void import("@tauri-apps/api/webviewWindow")
+    .then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().setTitle(title))
+    .catch(() => undefined);
 }
 
 /** Events the backend sends to this window only (each window has its own vaults and terminals). */

@@ -688,6 +688,7 @@ export const useApp = create<AppState>((set, get) => {
       const recent = [...roots, ...get().recent.filter((x) => !roots.includes(x))].slice(0, Math.max(8, roots.length));
       saveJSON("notey.recent", { list: recent });
       saveJSON("notey.lastVault", { path: roots[0], roots });
+      saveWindowRoots(roots);
       // Read the saved tabs before anything commits (commit persists the layout).
       let layout = loadJSON<Layout | null>(layoutKey(r), null);
       invalidateVault();
@@ -741,6 +742,7 @@ export const useApp = create<AppState>((set, get) => {
     closeVault() {
       void get().saveAll();
       saveJSON("notey.lastVault", { path: null });
+      saveWindowRoots([]);
       const layout = T.emptyLayout();
       set({
         root: null,
@@ -1519,4 +1521,26 @@ export function lastVault(): string[] | null {
   const v = loadJSON<{ path: string | null; roots?: string[] }>("notey.lastVault", { path: null });
   if (!v.path) return null;
   return Array.isArray(v.roots) && v.roots.length ? v.roots : [v.path];
+}
+
+const WINDOW_ROOTS = "notey.windowRoots";
+
+/** Remembers the vault folders of this window (sessionStorage is per window and survives reloads). */
+function saveWindowRoots(roots: string[]) {
+  try {
+    sessionStorage.setItem(WINDOW_ROOTS, JSON.stringify(roots));
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** The vault folders this window showed before a reload (`[]`: none), or `undefined` for a fresh window. */
+export function windowRoots(): string[] | undefined {
+  try {
+    const own = sessionStorage.getItem(WINDOW_ROOTS);
+    const v: unknown = own === null ? undefined : JSON.parse(own);
+    return Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : undefined;
+  } catch {
+    return undefined;
+  }
 }

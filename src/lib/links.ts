@@ -2,8 +2,8 @@
  * Vault-wide note helpers without side effects: link rewriting after renames,
  * backlinks, outline, full-text / tag search. All paths are vault-relative.
  */
-import { splitFrontmatter } from "./frontmatter";
-import { basename, conceptMeta, dirname, encodeLink, localLinks, resolveLink } from "./okf";
+import { splitFrontmatter, type FrontmatterData } from "./frontmatter";
+import { basename, conceptMeta, conceptMetaOf, dirname, encodeLink, isMarkdown, localLinks, resolveLink } from "./okf";
 
 const EXTERNAL = /^[a-z][a-z0-9+.-]*:/i;
 
@@ -72,7 +72,13 @@ function rewriteTarget(raw: string, oldSelf: string, newSelf: string, move: (p: 
   return spelled === raw ? null : spelled;
 }
 
-const INLINE_LINK = /(!?\[(?:[^\]\\]|\\.)*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'))?\))/g;
+/**
+ * An inline link or image: group 1 is `[text](` (the text may contain escaped brackets), group 2 the target,
+ * group 3 an optional title and the `)`. Global: use with `matchAll` or `replace`, not `test` or `exec`.
+ *
+ * @internal exported for tests
+ */
+export const INLINE_LINK = /(!?\[(?:[^\]\\]|\\.)*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'))?\))/g;
 const REF_DEF = /^(\s{0,3}\[[^\]]+\]:\s*)(<[^>\n]*>|\S+)(.*)$/;
 
 /**
@@ -179,7 +185,11 @@ export function headings(text: string): Heading[] {
 
 /** Frontmatter `tags` of a note (list or comma-separated string), without a leading `#`. */
 export function noteTags(text: string): string[] {
-  const { data } = splitFrontmatter(text);
+  return tagsOf(splitFrontmatter(text).data);
+}
+
+/** `noteTags` for already parsed frontmatter. */
+function tagsOf(data: FrontmatterData): string[] {
   const raw = data.tags;
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
   return [...new Set(list.map((t) => String(t).trim().replace(/^#/, "")).filter(Boolean))];
@@ -233,4 +243,270 @@ export function searchVault(files: Map<string, string>, query: string, maxHitsPe
   }
   // Title / file name matches first, then by number of hits.
   return results.sort((a, b) => Number(b.nameMatch) - Number(a.nameMatch) || b.hits.length - a.hits.length || a.path.localeCompare(b.path));
+}
+
+export interface NoteSuggestion {
+  /** Vault-relative path. */
+  path: string;
+  title: string;
+  /** One line shown under the title: matching body line, else type and tags, else description. */
+  context: string;
+  /** For ordering and tests only. */
+  score: number;
+}
+
+export interface SuggestQuery {
+  /** The current note; never suggested. */
+  from: string;
+  /** Alternatives: all words of a term must match, scores of matching terms add up. */
+  terms: string[];
+  limit?: number;
+  /** Cache scope of `files` (the vault's workspace prefix); records of other scopes are kept. */
+  scope?: string;
+}
+
+const EDGE_PUNCT = /^\p{P}+|\p{P}+$/gu;
+const EXCERPT_BEFORE = 30;
+const EXCERPT_MAX = 120;
+const TITLE_PREFIX_BONUS = 100;
+
+/** Lowercased words of `s`: split on whitespace, edge punctuation stripped, empty words dropped. */
+function words(s: string): string[] {
+  return s
+    .split(/\s+/)
+    .map((w) => w.replace(EDGE_PUNCT, "").toLocaleLowerCase())
+    .filter(Boolean);
+}
+
+/** What the ranking needs of one note, built from a single frontmatter parse. */
+interface NoteRecord {
+  title: string;
+  type: string | undefined;
+  description: string | undefined;
+  tags: string[];
+  body: string;
+  lowerBody: string;
+  /** Title words joined by one space, compared with the query terms for the prefix bonus. */
+  titleKey: string;
+  /** Lowercased fields with their weight, best first. */
+  fields: [string, number][];
+  /** Vault paths this note links to; filled on first use by the related-notes ranking. */
+  links: Set<string> | undefined;
+}
+
+type RecordCache = Map<string, { text: string; record: NoteRecord }>;
+
+/**
+ * Records per scope (one per vault), then by path, reused while the note text is unchanged
+ * (the vault cache reuses its strings). Scopes keep vaults with equal relative paths apart.
+ */
+const scopes = new Map<string, RecordCache>();
+
+function recordCache(scope: string): RecordCache {
+  let cache = scopes.get(scope);
+  if (!cache) scopes.set(scope, (cache = new Map()));
+  return cache;
+}
+
+function noteRecord(records: RecordCache, path: string, text: string): NoteRecord {
+  const cached = records.get(path);
+  if (cached && cached.text === text) return cached.record;
+  const { data, body } = splitFrontmatter(text);
+  const meta = conceptMetaOf(path, data, body);
+  const tags = tagsOf(data);
+  const lowerBody = body.toLocaleLowerCase();
+  const record: NoteRecord = {
+    title: meta.title,
+    type: meta.type,
+    description: meta.description,
+    tags,
+    body,
+    lowerBody,
+    titleKey: words(meta.title).join(" "),
+    fields: [
+      [meta.title.toLocaleLowerCase(), 8],
+      [basename(path).replace(/\.mdx?$/i, "").toLocaleLowerCase(), 6],
+      [(meta.description ?? "").toLocaleLowerCase(), 4],
+      [tags.join("\n").toLocaleLowerCase(), 3],
+      [lowerBody, 1],
+    ],
+    links: undefined,
+  };
+  records.set(path, { text, record });
+  return record;
+}
+
+/** Drops a scope's records of notes no longer in `files` once that scope has grown well past it. */
+function pruneRecords(records: RecordCache, files: Map<string, string>) {
+  if (records.size <= files.size * 2 + 100) return;
+  for (const path of records.keys()) if (!files.has(path)) records.delete(path);
+}
+
+/** Excerpt of `line` around `at`: ≤ 30 characters before it, ≤ 120 in total, `…` where cut. */
+function excerpt(line: string, at: number): string {
+  const start = Math.max(0, at - EXCERPT_BEFORE);
+  const s = (start > 0 ? "…" : "") + line.slice(start);
+  return s.length > EXCERPT_MAX ? `${s.slice(0, EXCERPT_MAX - 1)}…` : s;
+}
+
+/** Lowercase that keeps every character's length, so indexes stay valid in the original. */
+function sameLengthLower(s: string): string {
+  return Array.from(s, (c) => {
+    const l = c.toLocaleLowerCase();
+    return l.length === c.length ? l : c;
+  }).join("");
+}
+
+function firstIndex(lower: string, query: string[]): number {
+  let at = -1;
+  for (const w of query) {
+    const i = lower.indexOf(w);
+    if (i >= 0 && (at < 0 || i < at)) at = i;
+  }
+  return at;
+}
+
+/** First body line containing a query word, else type and tags, else description. */
+function contextLine(r: NoteRecord, query: string[]): string {
+  const pos = firstIndex(r.lowerBody, query);
+  if (pos >= 0 && r.lowerBody.length === r.body.length) {
+    const start = r.body.lastIndexOf("\n", pos - 1) + 1;
+    const end = r.body.indexOf("\n", pos);
+    const raw = r.body.slice(start, end < 0 ? undefined : end);
+    return excerpt(raw.trim(), pos - start - (raw.length - raw.trimStart().length));
+  }
+  if (pos >= 0) {
+    // Lowercasing changed the length somewhere: match line by line on a length-keeping lowercase.
+    for (const raw of r.body.split("\n")) {
+      const line = raw.trim();
+      const at = firstIndex(sameLengthLower(line), query);
+      if (at >= 0) return excerpt(line, at);
+    }
+  }
+  const meta = [r.type, r.tags.map((t) => `#${t}`).join(" ")].filter(Boolean).join(" · ");
+  return meta || r.description || "";
+}
+
+/** Vault paths `path` links to (relative or vault-absolute `/x.md`), cached in its record. */
+function outgoingLinks(r: NoteRecord, path: string, text: string): Set<string> {
+  if (r.links) return r.links;
+  const links = new Set<string>();
+  for (const target of localLinks(text)) {
+    try {
+      const to = resolveLink(path, target);
+      if (to) links.add(to);
+    } catch {
+      // A malformed percent escape points nowhere.
+    }
+  }
+  r.links = links;
+  return links;
+}
+
+/** Related-note groups, best first; the score is the group plus the number of shared tags. */
+const RELATED_BACKLINK = 2;
+const RELATED_FOLDER = 1;
+const RELATED_TAGS = 3;
+
+/**
+ * Related notes of `q.from` for an empty query: notes sharing frontmatter tags (case-insensitive,
+ * score 3 + shared tags), then notes linking to it (2), then notes in its folder (1). A note
+ * counts in its best group only. Notes `from` already links to are left out.
+ */
+function relatedNotes(files: Map<string, string>, q: SuggestQuery, records: RecordCache): NoteSuggestion[] {
+  const fromText = files.get(q.from);
+  let fromTags = new Set<string>();
+  let fromLinks = new Set<string>();
+  if (fromText !== undefined) {
+    const r = noteRecord(records, q.from, fromText);
+    fromTags = new Set(r.tags.map((t) => t.toLocaleLowerCase()));
+    fromLinks = outgoingLinks(r, q.from, fromText);
+  }
+  const folder = dirname(q.from);
+  const out: Ranked[] = [];
+  for (const [path, text] of files) {
+    if (path === q.from || !isMarkdown(path) || fromLinks.has(path)) continue;
+    const r = noteRecord(records, path, text);
+    let score = 0;
+    if (fromTags.size) {
+      const shared = new Set(r.tags.map((t) => t.toLocaleLowerCase()).filter((t) => fromTags.has(t))).size;
+      if (shared) score = RELATED_TAGS + shared;
+    }
+    if (!score && outgoingLinks(r, path, text).has(q.from)) score = RELATED_BACKLINK;
+    if (!score && dirname(path) === folder) score = RELATED_FOLDER;
+    if (score) out.push({ path, r, score, matched: 0 });
+  }
+  pruneRecords(records, files);
+  return rankedSuggestions(out, [], q.limit);
+}
+
+/** A matching note before its context line is built. */
+interface Ranked {
+  path: string;
+  r: NoteRecord;
+  score: number;
+  matched: number;
+}
+
+/**
+ * Sorts by matched terms, then score, then shorter and alphabetically earlier path, keeps the
+ * first `limit` and only then builds their context lines (the costly part).
+ */
+function rankedSuggestions(out: Ranked[], query: string[], limit = 20): NoteSuggestion[] {
+  out.sort(
+    (a, b) =>
+      b.matched - a.matched || b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path),
+  );
+  return out
+    .slice(0, limit)
+    .map(({ path, r, score }) => ({ path, title: r.title, context: contextLine(r, query), score }));
+}
+
+/** Best field weight for one word in a note, 0 when it is nowhere. */
+function wordScore(fields: readonly [string, number][], word: string): number {
+  for (const [text, weight] of fields) if (text.includes(word)) return weight;
+  return 0;
+}
+
+/**
+ * Keyword ranking of the Markdown notes in `files` (one vault, vault-relative paths).
+ * Per word the best field counts: title 8, file name 6, description 4, tag 3, body 1.
+ * A term matches when all its words do; matching terms add up; a title starting with
+ * any term adds 100 once. Notes matching more terms come first, then higher scores.
+ * Without any word in `terms` (empty or punctuation only) it lists related notes instead
+ * (see `relatedNotes`). Never returns `from`, never throws.
+ */
+export function suggestNotes(files: Map<string, string>, q: SuggestQuery): NoteSuggestion[] {
+  const terms = q.terms.map(words).filter((ws) => ws.length > 0);
+  const records = recordCache(q.scope ?? "");
+  if (!terms.length) return relatedNotes(files, q, records);
+  const phrases = terms.map((ws) => ws.join(" "));
+  const allWords = [...new Set(terms.flat())];
+  const out: Ranked[] = [];
+  for (const [path, text] of files) {
+    if (path === q.from || !isMarkdown(path)) continue;
+    const r = noteRecord(records, path, text);
+    let score = 0;
+    let matched = 0;
+    for (const ws of terms) {
+      let sum = 0;
+      for (const w of ws) {
+        const s = wordScore(r.fields, w);
+        if (!s) {
+          sum = 0;
+          break;
+        }
+        sum += s;
+      }
+      if (sum) {
+        score += sum;
+        matched++;
+      }
+    }
+    if (!score) continue;
+    if (phrases.some((p) => r.titleKey.startsWith(p))) score += TITLE_PREFIX_BONUS;
+    out.push({ path, r, score, matched });
+  }
+  pruneRecords(records, files);
+  return rankedSuggestions(out, allWords, q.limit);
 }

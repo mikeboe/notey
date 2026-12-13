@@ -10,10 +10,11 @@ export interface SplitDoc {
   error?: string;
 }
 
-const FENCE = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/;
+/** The leading `---` YAML block, closing fence and its line break included. */
+export const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n?---[ \t]*(?:\r?\n|$)/;
 
 export function splitFrontmatter(text: string): SplitDoc {
-  const m = FENCE.exec(text);
+  const m = FRONTMATTER.exec(text);
   if (!m) return { raw: null, data: {}, body: text };
   const raw = m[1];
   const body = text.slice(m[0].length);

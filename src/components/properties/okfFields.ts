@@ -17,6 +17,29 @@ export interface Actor {
   at?: string;
 }
 
+/** One entry of a concept's `sources` list; unknown keys are kept as written. */
+export interface Source {
+  id?: string;
+  resource?: string;
+  title?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * What picking a note in a Sources row writes (ADR-4): `resource` becomes `/` + the note's
+ * vault-relative path, unencoded; `title` is filled only when empty; everything else is kept.
+ * `note.path` is a workspace path, `prefix` the workspace prefix of its vault (`""` with one vault).
+ */
+export function pickSource(source: Source, note: { path: string; title: string }, prefix: string): Source {
+  const rel = prefix && note.path.startsWith(prefix) ? note.path.slice(prefix.length) : note.path;
+  return { ...source, resource: `/${rel.replace(/^\/+/, "")}`, title: source.title || note.title };
+}
+
+/** True when a Sources resource is a URL (`scheme://…`, `mailto:`, `doi:`, `urn:`) rather than a note query. */
+export function looksLikeUrl(text: string): boolean {
+  return /^\s*([a-z][a-z0-9+.-]*:\/\/|(mailto|doi|urn):)/i.test(text);
+}
+
 export function asList<T>(v: unknown): T[] {
   if (Array.isArray(v)) return v as T[];
   if (v && typeof v === "object") return [v as T];

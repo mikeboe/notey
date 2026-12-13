@@ -24,12 +24,12 @@ import { isImagePath } from "@/lib/attachments";
 import { openTerminal } from "@/components/editor/TerminalPanel";
 
 const STATUS_COLOR: Record<string, string> = {
-  M: "text-amber-600 dark:text-amber-400",
-  A: "text-emerald-600 dark:text-emerald-400",
-  U: "text-emerald-600 dark:text-emerald-400",
-  D: "text-red-600 dark:text-red-400",
-  R: "text-sky-600 dark:text-sky-400",
-  C: "text-red-600 dark:text-red-400 font-bold",
+  M: "text-git-modified",
+  A: "text-git-added",
+  U: "text-git-added",
+  D: "text-git-deleted",
+  R: "text-git-renamed",
+  C: "text-git-conflict font-bold",
 };
 
 /** Where a new note or folder goes, for dialogs ("" is the vault root, or the current vault's in a workspace). */
@@ -273,7 +273,7 @@ function Node({ node, depth, statusMap }: { node: TreeNode; depth: number; statu
               </span>
             )}
             {st && <span className={cn("text-[10px] font-semibold", STATUS_COLOR[st])}>{st}</span>}
-            {!st && dirChanged && <span className="size-1.5 rounded-full bg-amber-500" />}
+            {!st && dirChanged && <span className="size-1.5 rounded-full bg-git-modified" />}
           </span>
         </ContextMenuTrigger>
         <ContextMenuContent>

@@ -12,13 +12,8 @@ import { splitFrontmatter, updateFrontmatter, type FrontmatterData } from "@/lib
 import { OKF_STATUS, OKF_TYPES, RESERVED, allMarkdown, basename } from "@/lib/okf";
 import { fs, gitRaw } from "@/lib/backend";
 import { repoOf, useApp } from "@/lib/store";
-import { KNOWN_KEYS, asList, fromLocalInput, nowIso, toLocalInput, trustTier, type Actor } from "./okfFields";
-
-interface Source {
-  id?: string;
-  resource?: string;
-  title?: string;
-}
+import { KNOWN_KEYS, asList, fromLocalInput, nowIso, pickSource, toLocalInput, trustTier, type Actor, type Source } from "./okfFields";
+import { SourceResourceInput } from "./SourceResourceInput";
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -140,7 +135,7 @@ export function PropertiesPanel() {
   return (
     <div className="space-y-4 p-4 text-sm">
       {!s("type") && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">
+        <div className="rounded-lg border border-warning/40 bg-warning/10 p-2 text-xs text-foreground">
           OKF requires a <code>type</code>. Pick one below.
         </div>
       )}
@@ -211,7 +206,7 @@ export function PropertiesPanel() {
         <Label className="text-xs text-muted-foreground">Verified</Label>
         {verified.map((v, i) => (
           <div key={i} className="flex items-center gap-1 text-xs">
-            <BadgeCheck className="size-3.5 shrink-0 text-emerald-600" />
+            <BadgeCheck className="size-3.5 shrink-0 text-success" />
             <span className="truncate">{v.by}</span>
             <span className="ml-auto shrink-0 text-muted-foreground">{v.at ? new Date(v.at).toLocaleDateString() : ""}</span>
             <Button
@@ -245,7 +240,8 @@ export function PropertiesPanel() {
         {sources.map((src, i) => {
           const upd = (p: Source) => patch({ sources: sources.map((x, j) => (j === i ? { ...x, ...p } : x)) });
           return (
-            <div key={i} className="space-y-1 rounded-lg border p-2">
+            // Keyed per note: switching notes remounts the row, so the picker never keeps the last note's list.
+            <div key={`${path}#${i}`} className="space-y-1 rounded-lg border p-2">
               <div className="flex gap-1">
                 <Input className="h-7 w-16" value={src.id ?? ""} placeholder="id" onChange={(e) => upd({ id: e.target.value || undefined })} />
                 <Input className="h-7" value={src.title ?? ""} placeholder="title" onChange={(e) => upd({ title: e.target.value || undefined })} />
@@ -258,7 +254,11 @@ export function PropertiesPanel() {
                   <Trash2 />
                 </Button>
               </div>
-              <Input className="h-7" value={src.resource ?? ""} placeholder="resource (URL or /path.md)" onChange={(e) => upd({ resource: e.target.value })} />
+              <SourceResourceInput
+                value={src.resource ?? ""}
+                onChange={(resource) => upd({ resource })}
+                onPick={(note, prefix) => upd(pickSource(src, note, prefix))}
+              />
               {src.id && <div className="text-[11px] text-muted-foreground">Cite in text with [^{src.id}]</div>}
             </div>
           );

@@ -15,7 +15,7 @@ function VaultImage({ path, src, alt }: { path: string; src: string; alt?: strin
     void imageDataUrl(root, path, src).then(setUrl);
   }, [root, path, src]);
   if (!url) return <span className="text-sm text-muted-foreground italic">🖼 {alt || src}</span>;
-  return <img src={url} alt={alt} className="rounded-md" />;
+  return <img src={url} alt={alt} />;
 }
 
 export function Preview({ path, text }: { path: string; text: string }) {
@@ -23,13 +23,18 @@ export function Preview({ path, text }: { path: string; text: string }) {
 
   return (
     <div className="h-full overflow-auto">
-      <article className="prose prose-neutral dark:prose-invert mx-auto max-w-[780px] px-8 py-6">
+      <article className="prose mx-auto max-w-[780px] px-8 py-6">
         {Object.keys(data).length > 0 && <FrontmatterCard data={data} />}
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           // Keep relative URLs (incl. "Pasted%20image ….png") untouched; we resolve them ourselves.
           urlTransform={(url) => url}
           components={{
+            table: ({ children }) => (
+              <div className="md-table">
+                <table>{children}</table>
+              </div>
+            ),
             img: ({ src, alt }) => (typeof src === "string" ? <VaultImage path={path} src={src} alt={alt} /> : null),
             a: ({ href, children }) => (
               <a

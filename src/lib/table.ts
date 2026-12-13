@@ -82,3 +82,67 @@ export function emptyRow(cols: number): string {
 }
 
 export const NEW_TABLE = ["| Column | Column |", "| ------ | ------ |", "|        |        |"];
+
+export type Align = "left" | "center" | "right" | null;
+
+/** Column alignments from a delimiter row (`| :-- | :-: | --: |`). */
+export function parseAlign(line: string): Align[] {
+  return splitRow(line).map((c) => {
+    const left = c.startsWith(":");
+    const right = c.endsWith(":") && c.length > 1;
+    return left && right ? "center" : right ? "right" : left ? "left" : null;
+  });
+}
+
+/** Character offsets in `line` where each cell's text starts (outer pipes optional). */
+export function cellOffsets(line: string): number[] {
+  const offsets: number[] = [];
+  const skipSpace = (i: number) => {
+    while (i < line.length && line[i] === " ") i++;
+    return i;
+  };
+  let i = skipSpace(0);
+  if (line[i] === "|") i++;
+  offsets.push(skipSpace(i));
+  let code = false;
+  for (; i < line.length; i++) {
+    if (line[i] === "\\") i++;
+    else if (line[i] === "`") code = !code;
+    else if (line[i] === "|" && !code && line.slice(i + 1).trim()) offsets.push(skipSpace(i + 1));
+  }
+  return offsets;
+}
+
+export type InlineSpan =
+  | { kind: "text"; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "strong" | "em" | "strike"; children: InlineSpan[] }
+  | { kind: "link"; href: string; children: InlineSpan[] };
+
+const INLINE =
+  /(`+)(.+?)\1|\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|\*([^*\s](?:.*?[^*\s])?)\*|\b_([^_\s](?:.*?[^_\s])?)_\b|!?\[([^\]]*)\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\)|\\([\\`*_{}[\]()#+\-.!|~])/;
+
+/** Minimal inline Markdown (code, bold, italic, strike, links, escapes) for table cells. */
+export function parseInline(text: string): InlineSpan[] {
+  const out: InlineSpan[] = [];
+  const pushText = (t: string) => {
+    if (!t) return;
+    const last = out[out.length - 1];
+    if (last?.kind === "text") last.text += t;
+    else out.push({ kind: "text", text: t });
+  };
+  let rest = text;
+  for (let m = INLINE.exec(rest); m; m = INLINE.exec(rest)) {
+    pushText(rest.slice(0, m.index));
+    if (m[1]) out.push({ kind: "code", text: m[2].replace(/\\\|/g, "|") });
+    else if (m[3] ?? m[4]) out.push({ kind: "strong", children: parseInline(m[3] ?? m[4]) });
+    else if (m[5]) out.push({ kind: "strike", children: parseInline(m[5]) });
+    else if (m[6] ?? m[7]) out.push({ kind: "em", children: parseInline(m[6] ?? m[7]) });
+    else if (m[9]) out.push({ kind: "link", href: m[9], children: parseInline(m[8] || m[9]) });
+    else if (m[10]) pushText(m[10]);
+    else pushText(m[0]);
+    rest = rest.slice(m.index + m[0].length);
+  }
+  pushText(rest);
+  return out;
+}
