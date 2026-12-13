@@ -88,6 +88,27 @@ export async function extensionThemes(x: GalleryExtension, f: Fetch = fetch): Pr
   });
 }
 
+/** A search hit together with the colour themes it contributes (listed when the manifest was readable). */
+export interface ColorThemeExtension extends GalleryExtension {
+  /** Undefined when the manifest could not be read: the list is fetched again on demand. */
+  themes?: GalleryTheme[];
+}
+
+/**
+ * `searchThemes`, keeping only extensions that contribute colour themes: the registry's Themes
+ * category also holds icon and product-icon themes, which only their manifests tell apart. The
+ * manifests are read in parallel; one that fails keeps its extension (benefit of the doubt).
+ */
+export async function searchColorThemes(query: string, f: Fetch = fetch): Promise<ColorThemeExtension[]> {
+  const hits = await searchThemes(query, f);
+  const lists = await Promise.all(hits.map((x) => extensionThemes(x, f).catch(() => undefined)));
+  return hits.flatMap((x, i) => {
+    const themes = lists[i];
+    if (!themes) return [x];
+    return themes.length ? [{ ...x, themes }] : [];
+  });
+}
+
 const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/") + 1) : "");
 
 /**

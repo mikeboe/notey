@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { addImportedTheme, importedThemes, subscribeThemes, themesVersion } from "@/lib/themes";
-import { extensionThemes, fetchGalleryTheme, galleryThemeId, searchThemes, type GalleryExtension, type GalleryTheme } from "@/lib/themeGallery";
+import { extensionThemes, fetchGalleryTheme, galleryThemeId, searchColorThemes, type ColorThemeExtension, type GalleryExtension, type GalleryTheme } from "@/lib/themeGallery";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const key = (x: GalleryExtension) => `${x.namespace}.${x.name}`;
@@ -15,7 +15,7 @@ const compact = new Intl.NumberFormat(undefined, { notation: "compact" });
 export function ThemeGallery() {
   useSyncExternalStore(subscribeThemes, themesVersion);
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<GalleryExtension[] | null>(null);
+  const [results, setResults] = useState<ColorThemeExtension[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -27,8 +27,14 @@ export function ThemeGallery() {
     let live = true;
     setLoading(true);
     const timer = setTimeout(() => {
-      searchThemes(query)
-        .then((r) => live && (setResults(r), setError(null)))
+      searchColorThemes(query)
+        .then((r) => {
+          if (!live) return;
+          setResults(r);
+          setError(null);
+          // The theme lists came with the search: expanding a result needs no further request.
+          setThemes((s) => ({ ...s, ...Object.fromEntries(r.flatMap((x) => (x.themes ? [[key(x), x.themes]] : []))) }));
+        })
         .catch((e) => live && setError(errText(e)))
         .finally(() => live && setLoading(false));
     }, 300);

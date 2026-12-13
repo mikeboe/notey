@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extensionThemes, fetchGalleryTheme, fileUrl, searchThemes, type GalleryExtension } from "./themeGallery";
+import { extensionThemes, fetchGalleryTheme, fileUrl, searchColorThemes, searchThemes, type GalleryExtension } from "./themeGallery";
 
 const EXT: GalleryExtension = { namespace: "sdras", name: "night-owl", version: "2.1.1", displayName: "Night Owl", description: "", downloads: 1 };
 const ROOT = "https://open-vsx.org/vscode/unpkg/sdras/night-owl/2.1.1/extension";
@@ -78,5 +78,20 @@ describe("theme gallery (Open VSX)", () => {
     const t = await fetchGalleryTheme(EXT, { label: "T", uiTheme: "vs-dark", path: "t.json" }, f);
     expect(t.colors.background).toBe("#1e1e1e");
     expect(f.asked).toEqual([`${ROOT}/t.json`]);
+  });
+
+  it("keeps only extensions that contribute colour themes", async () => {
+    const url = "https://open-vsx.org/api/-/search?category=Themes&size=30&query=x";
+    const ext = (name: string) => ({ namespace: "n", name, version: "1", displayName: name });
+    const pkg = (name: string) => `https://open-vsx.org/vscode/unpkg/n/${name}/1/extension/package.json`;
+    const f = fakeFetch({
+      [url]: { extensions: [ext("color"), ext("icons"), ext("unreadable")] },
+      [pkg("color")]: { contributes: { themes: [{ label: "C", uiTheme: "vs-dark", path: "c.json" }] } },
+      [pkg("icons")]: { contributes: { iconThemes: [{ id: "i", path: "i.json" }] } },
+    });
+    const r = await searchColorThemes("x", f);
+    expect(r.map((x) => x.name)).toEqual(["color", "unreadable"]);
+    expect(r[0].themes).toEqual([{ label: "C", uiTheme: "vs-dark", path: "c.json" }]);
+    expect(r[1].themes).toBeUndefined();
   });
 });
