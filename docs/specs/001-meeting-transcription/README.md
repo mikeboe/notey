@@ -118,3 +118,28 @@ macOS-only meeting transcription: mic ("Me") and system audio ("Them") captured 
 
 ---
 *This file is managed by the specify-meta skill.*
+
+## Quality loop: finding closure (2026-12-13)
+
+| Finding | Outcome | Commit |
+|---|---|---|
+| A11Y-1 notices not announced (High) | Fixed: persistent role=status per bar, barAnnouncement | 6119e83, region mount fix |
+| STD-001 save over running transcript (High) | Fixed: saveDoc guard, Finish saves first | 6119e83 |
+| COMPAT-001 Intel macOS build (High) | Fixed: stub sidecar for non-aarch64 Apple targets | 6119e83 |
+| A11Y-2/5/6/8/9 | Fixed | b5f48e3 |
+| A11Y-3/4/7 | Fixed (wrap, toast close button, one announcing bar) | 6119e83 |
+| COMPAT-002 macOS 14.4 for whole app | Fixed: feature-only gate | 12ef1a9 |
+| COMPAT-003 tracked transcripts/ takeover | Fixed: start refused, nothing changed | fc607f8 |
+| COMPAT-004 signing certificate required | By design (ADR-6), documented in README | — |
+| COMPAT-005 displaced prompt resolves null | No change needed (all callers treat null as cancel) | — |
+| Perf F1 recovery memory / F2 queue while downloading | Fixed: recovery backpressure; chunks re-read from spool | 12ef1a9, 419ce34 |
+| Concurrency: stale status (M), quit closing, emit order, lock inode, held sessions (L) | Fixed | fc607f8, a7ca753 |
+| Simplify ROB-001 retry layers, ROB-002 double pending | Fixed | 419ce34 |
+| Simplify ROB-003..007 | Fixed | 6119e83, b5f48e3 |
+| Testing F1–F6, sleep-based tests, wire contract | Fixed (tests added; memo bug found and fixed) | fc607f8, 12ef1a9, 419ce34 |
+| Spec: ⌘K source | Decided (sourceless, PRD journey); user may override | a7ca753 |
+| Spec: ADR-7 deps, failed-start next step | Fixed | 419ce34, fc607f8 |
+| SEC-001 fresh TLS crates | Fixed: downgraded | a7ca753 |
+| SEC-002 transcribe-cpp 0.6 age | Accepted: SDD names 0.6 (repo standard wins) | — |
+| SEC-003 chrono "unmaintained" advisory | needs_validation: no cargo-audit/advisory DB here; check on the Mac with `cargo audit` | — |
+| Not verifiable on Linux | macOS-only code (capture, version gate, signing, HTTPS download with older TLS) | Mac checklist in PR #2 |
