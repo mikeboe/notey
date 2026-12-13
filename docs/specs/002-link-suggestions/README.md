@@ -61,6 +61,10 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Plan: 4 phases / 11 tasks, cut by behaviour (`[[` → `[text](` → related + sections → Sources) instead of by seam | Tracer-bullet rule: each phase is demonstrable in the app; discovery agents skipped (context already gathered by research + fresh read) |
 | 2026-12-13 | No prefactor / expand–contract tasks | Only contract change (`LinkTargets`) has a single caller (EditorGroups) |
 | 2026-12-13 | Specification finalized; commit + PR, no GitHub sub-issues | User choice |
+| 2026-12-13 | Sort by number of qualifying terms before score; `exclude?` removed from S1 row | T1.1 implementer found ADR-6's +100 prefix let a one-term match outrank a two-term match, contradicting F3 AC3; both rules now hold (Class A spec fix) |
+| 2026-12-13 | Cold index build target relaxed from 150 ms to 300 ms; per-note record cache keyed by text | Measured ~150 ms (YAML parse dominates, shared parser out of scope); the cache re-parses only changed notes, so the cold build happens once per session (Class A) |
+| 2026-12-13 | Parsed-record cache lives in S1 (by path + text); S4 only scopes and overlays buffers; unparseable note is skipped | T1.1 review: avoids two caches doing the same job (Class A, SDD updated) |
+| 2026-12-13 | T1.1 APPROVED (review round 2) | 91 tests, warm suggest ~9 ms median on 2,000 notes |
 
 ## Context
 

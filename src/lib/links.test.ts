@@ -7,6 +7,7 @@ import {
   relativePath,
   rewriteLinks,
   searchVault,
+  suggestNotes,
   tagCounts,
 } from "./links";
 import { cellAt, cellStart, formatTable, splitRow } from "./table";
@@ -197,5 +198,258 @@ describe("folders outside the bundle", () => {
     const without = validateBundle(tree, files, new Date(), (p) => isExcluded(p, ["drafts"])).map((i) => i.path);
     expect(without.some((p) => p.startsWith("drafts/"))).toBe(false);
     expect(without).toContain("docs/index.md");
+  });
+});
+
+describe("suggestNotes", () => {
+  const paths = (files: Map<string, string>, terms: string[], from = "x.md") =>
+    suggestNotes(files, { from, terms }).map((s) => s.path);
+
+  const walkthrough = () =>
+    new Map([
+      [
+        "meetings/2026-11-04-kickoff.md",
+        "---\ntitle: 2026-11-04 Kickoff\ndescription: Kickoff with ACME\ntags: [acme, meeting]\n---\npricing tiers agreed with ACME at the kickoff\n",
+      ],
+      ["customers/acme.md", "---\ntitle: ACME\ndescription: Customer profile\ntags: [acme, customer]\n---\nmain contact is Jane\n"],
+      ["concepts/pricing.md", "---\ntags: [pricing]\n---\n# Pricing Model\n\ntiers for ACME and others\n"],
+      ["daily/2026-12-01.md", "call acme about invoice\n"],
+      ["assets/acme-pricing.png", "binary"],
+    ]);
+
+  it("ranks the walkthrough vault: every word must match, best field per word", () => {
+    const out = suggestNotes(walkthrough(), { from: "x.md", terms: ["acme pricing"] });
+    expect(out.map((s) => [s.path, s.score])).toEqual([
+      ["concepts/pricing.md", 9],
+      ["meetings/2026-11-04-kickoff.md", 5],
+    ]);
+    expect(out[1].title).toBe("2026-11-04 Kickoff");
+    expect(out[1].context).toBe("pricing tiers agreed with ACME at the kickoff");
+  });
+
+  it("sums alternative terms, so a note matching both ranks first", () => {
+    const out = suggestNotes(walkthrough(), { from: "x.md", terms: ["the kickoff with ACME", "tiers"] });
+    expect(out.map((s) => s.path)).toEqual(["meetings/2026-11-04-kickoff.md", "concepts/pricing.md"]);
+    // the 1 + kickoff 8 + with 4 + acme 4 + tiers 1
+    expect(out[0].score).toBe(18);
+  });
+
+  it("ranks notes matching more terms first, even against a title prefix bonus", () => {
+    const out = suggestNotes(walkthrough(), { from: "x.md", terms: ["the kickoff with ACME", "pric"] });
+    expect(out.map((s) => s.path)).toEqual(["meetings/2026-11-04-kickoff.md", "concepts/pricing.md"]);
+    expect(out.map((s) => s.score)).toEqual([18, 108]);
+  });
+
+  it("ranks a title match above a body-only match", () => {
+    const v = new Map([
+      ["a.md", "body mentions budget once\n"],
+      ["b.md", "# Annual Budget\n"],
+    ]);
+    expect(paths(v, ["budget"])).toEqual(["b.md", "a.md"]);
+  });
+
+  it("ranks a title starting with a term above all other matches", () => {
+    const v = new Map([
+      ["annual.md", "---\ntitle: Annual Budget\ndescription: budget budget\ntags: [budget]\n---\nbudget\n"],
+      ["budget-notes.md", "---\ntitle: Notes\ndescription: the budget\n---\n"],
+      ["z/long/path/b.md", "# Budget 2026\n"],
+    ]);
+    const out = suggestNotes(v, { from: "x.md", terms: ["budget"] });
+    expect(out.map((s) => s.path)).toEqual(["z/long/path/b.md", "annual.md", "budget-notes.md"]);
+    expect(out[0].score).toBe(108);
+    expect(out[2].score).toBe(6);
+  });
+
+  it("applies the title prefix bonus for any term, once", () => {
+    const v = new Map([["k.md", "# Kickoff ACME\n"]]);
+    expect(suggestNotes(v, { from: "x.md", terms: ["kickoff acme", "kick"] })[0].score).toBe(8 + 8 + 8 + 100);
+  });
+
+  it("compares the title prefix with punctuation stripped like the query", () => {
+    const v = new Map([["p.md", "# Notes: Pricing\n"]]);
+    expect(suggestNotes(v, { from: "x.md", terms: ["notes: pricing"] })[0].score).toBe(8 + 8 + 100);
+    expect(suggestNotes(v, { from: "x.md", terms: ["notes pricing"] })[0].score).toBe(8 + 8 + 100);
+  });
+
+  it("matches the file name without folder and extension", () => {
+    const v = new Map([
+      ["notes/roadmap-2027.md", "---\ntitle: Plans\n---\n"],
+      ["notes/other.mdx", "---\ntitle: Other\n---\nnothing here\n"],
+    ]);
+    const out = suggestNotes(v, { from: "x.md", terms: ["roadmap"] });
+    expect(out.map((s) => [s.path, s.score])).toEqual([["notes/roadmap-2027.md", 6]]);
+    expect(paths(v, ["md"])).toEqual([]);
+    expect(paths(v, ["notes"])).toEqual([]);
+    expect(paths(v, ["other"])).toEqual(["notes/other.mdx"]);
+  });
+
+  it("never returns the current note and ranks only Markdown notes", () => {
+    expect(paths(walkthrough(), ["acme"], "customers/acme.md")).not.toContain("customers/acme.md");
+    expect(paths(walkthrough(), ["acme"])).toContain("customers/acme.md");
+    expect(paths(walkthrough(), ["acme"]).some((p) => p.endsWith(".png"))).toBe(false);
+  });
+
+  it("returns at most 20 notes, or the given limit", () => {
+    const v = new Map(Array.from({ length: 25 }, (_, i) => [`n${String(i).padStart(2, "0")}.md`, "foo\n"] as const));
+    expect(suggestNotes(v, { from: "x.md", terms: ["foo"] })).toHaveLength(20);
+    expect(suggestNotes(v, { from: "x.md", terms: ["foo"], limit: 5 })).toHaveLength(5);
+  });
+
+  it("strips punctuation around words and ignores terms without words", () => {
+    expect(paths(walkthrough(), ["acme,"])[0]).toBe("customers/acme.md");
+    expect(paths(walkthrough(), ["„acme!“  (pricing)"])).toEqual(["concepts/pricing.md", "meetings/2026-11-04-kickoff.md"]);
+    expect(paths(walkthrough(), ["..., !", "  "])).toEqual([]);
+    expect(paths(walkthrough(), [])).toEqual([]);
+  });
+
+  it("breaks ties by shorter path, then alphabetically", () => {
+    const v = new Map([
+      ["zz.md", "word\n"],
+      ["aa/b.md", "word\n"],
+      ["ab.md", "word\n"],
+    ]);
+    expect(paths(v, ["word"])).toEqual(["ab.md", "zz.md", "aa/b.md"]);
+  });
+
+  it("treats regex characters as plain text", () => {
+    const v = new Map([
+      ["a.md", "formula (a+b)*[c]\n"],
+      ["b.md", "plain\n"],
+      ["c.md", "cost x$y, choice c|d, anchor ^z\n"],
+      ["d.md", "aab\n"],
+    ]);
+    expect(() => suggestNotes(v, { from: "x.md", terms: ["(a+", "[c", "a+b", "x$y", "c|d", "^z"] })).not.toThrow();
+    expect(paths(v, ["(a+"])).toEqual(["a.md"]);
+    expect(paths(v, ["x$y"])).toEqual(["c.md"]);
+    expect(paths(v, ["c|d"])).toEqual(["c.md"]);
+    expect(paths(v, ["^z"])).toEqual(["c.md"]);
+    expect(paths(v, ["a+b"])).toEqual(["a.md"]);
+    expect(paths(v, ["a+b"])).not.toContain("d.md");
+  });
+
+  it("ranks a note with broken frontmatter on its path and body", () => {
+    const v = new Map([["broken-acme.md", "---\ntitle: [unclosed\n---\nsome acme text\n"]]);
+    expect(() => paths(v, ["acme"])).not.toThrow();
+    // Title falls back to the file name ("Broken acme"), so acme scores as a title match.
+    expect(suggestNotes(v, { from: "x.md", terms: ["acme"] })[0].score).toBe(8);
+  });
+
+  describe("context line", () => {
+    const ctx = (text: string, terms: string[]) => suggestNotes(new Map([["n/note.md", text]]), { from: "x.md", terms })[0].context;
+
+    it("is the first trimmed body line containing a query word", () => {
+      expect(ctx("---\ntitle: Note\n---\nintro\n   see ACME here  \nacme again\n", ["acme", "zzz"])).toBe("see ACME here");
+      expect(ctx("---\ntitle: Note\n---\nfirst\nsecond pricing\n", ["note pricing"])).toBe("second pricing");
+    });
+
+    it("falls back to type and tags, then description, then empty", () => {
+      const meta = "title: Acme\ndescription: The customer";
+      expect(ctx(`---\n${meta}\ntype: Customer\ntags: [a, b]\n---\nbody\n`, ["acme"])).toBe("Customer · #a #b");
+      expect(ctx(`---\n${meta}\ntags: [a]\n---\nbody\n`, ["acme"])).toBe("#a");
+      expect(ctx(`---\n${meta}\ntype: Customer\n---\nbody\n`, ["acme"])).toBe("Customer");
+      expect(ctx(`---\n${meta}\n---\nbody\n`, ["acme"])).toBe("The customer");
+      expect(ctx("---\ntitle: Acme\n---\nbody\n", ["acme"])).toBe("");
+    });
+
+    it("trims a long line to 30 characters before the match and 120 in total", () => {
+      const line = `${"x".repeat(50)} target ${"y".repeat(200)}`;
+      const c = ctx(`${line}\n`, ["target"]);
+      expect(c.length).toBeLessThanOrEqual(120);
+      expect(c.startsWith("…")).toBe(true);
+      expect(c.indexOf("target")).toBe(1 + 30);
+      expect(c.endsWith("…")).toBe(true);
+      expect(ctx("short target line\n", ["target"])).toBe("short target line");
+    });
+
+    it("keeps the excerpt aligned when lowercasing changes the length", () => {
+      const c = ctx(`${"İ".repeat(40)} target ${"y".repeat(10)}\n`, ["target"]);
+      expect(c).toBe(`…${"İ".repeat(29)} target ${"y".repeat(10)}`);
+      expect(ctx(`İİ target\n`, ["target"])).toBe("İİ target");
+    });
+  });
+
+  describe("ranking test set", () => {
+    const vault = new Map([
+      ["index.md", '---\nokf_version: "0.2"\n---\n# Knowledge base\n\nEntry point.\n'],
+      ["customers/acme.md", "---\ntype: Customer\ntitle: ACME Corp\ndescription: Industrial customer in Munich\ntags: [customer, manufacturing]\n---\nMain contact is Jane Doe, head of procurement.\n"],
+      ["customers/globex.md", "---\ntype: Customer\ntitle: Globex\ndescription: Logistics customer\ntags: [customer, logistics]\n---\nContract renewal due in March.\n"],
+      ["meetings/2026-11-04-kickoff.md", "---\ntitle: 2026-11-04 Kickoff\ndescription: Kickoff with ACME\ntags: [acme, meeting]\n---\nPricing tiers agreed with ACME.\nNext step: security review.\n"],
+      ["meetings/2026-12-02-retro.md", "---\ntitle: 2026-12-02 Sprint Retro\ntags: [meeting, team]\n---\nDeploys were slow; we will try canary releases.\n"],
+      ["concepts/pricing.md", "---\ntype: Concept\ntags: [pricing]\n---\n# Pricing Model\n\nTiers for ACME and others: basic, pro, enterprise.\n"],
+      ["concepts/canary-release.md", "---\ntype: Concept\ntitle: Canary Release\ndescription: Shift a small share of traffic to a new version first\ntags: [deployment]\n---\nRoll back automatically when error rates rise.\n"],
+      ["concepts/zero-trust.md", "---\ntype: Concept\ntitle: Zero Trust\ndescription: Never trust the network, verify every request\ntags: [security]\n---\nIdentity-aware proxies replace the VPN.\n"],
+      ["runbooks/database-failover.md", "---\ntype: Runbook\ntitle: Database Failover\ndescription: Promote the replica when the primary is down\ntags: [postgres, operations]\n---\n1. Check replication lag.\n2. Promote the replica.\n"],
+      ["runbooks/certificate-rotation.md", "---\ntype: Runbook\ntitle: Certificate Rotation\ntags: [security, operations]\n---\nRotate TLS certificates before they expire.\n"],
+      ["projects/onboarding-revamp.md", "---\ntype: Project\ntitle: Onboarding Revamp\ndescription: New signup flow for trial users\ntags: [product]\n---\nGoal: raise trial conversion by 20 %.\n"],
+      ["projects/data-platform.md", "---\ntype: Project\ntitle: Data Platform\ndescription: Central warehouse on Postgres and dbt\ntags: [data, postgres]\n---\nIngest events from all products.\n"],
+      ["people/jane-doe.md", "---\ntype: Person\ntitle: Jane Doe\ntags: [contact]\n---\nHead of procurement at ACME.\n"],
+      ["daily/2026-12-01.md", "Call acme about the invoice. Read about zero trust networking.\n"],
+      ["reading/postgres-internals.md", "# Notes on Postgres internals\n\nMVCC, vacuum and WAL replication.\n"],
+      ["attachments/acme-logo.png", "binary"],
+    ]);
+    const cases: [string[], string][] = [
+      [["acme"], "customers/acme.md"],
+      [["acme pricing"], "concepts/pricing.md"],
+      [["kickoff"], "meetings/2026-11-04-kickoff.md"],
+      [["canary"], "concepts/canary-release.md"],
+      [["zero trust"], "concepts/zero-trust.md"],
+      [["failover"], "runbooks/database-failover.md"],
+      [["replica postgres"], "runbooks/database-failover.md"],
+      [["tls"], "runbooks/certificate-rotation.md"],
+      [["signup"], "projects/onboarding-revamp.md"],
+      [["warehouse"], "projects/data-platform.md"],
+      [["jane"], "people/jane-doe.md"],
+      [["procurement acme"], "people/jane-doe.md"],
+      [["retro"], "meetings/2026-12-02-retro.md"],
+      [["wal replication"], "reading/postgres-internals.md"],
+      [["the kickoff with ACME", "pric"], "meetings/2026-11-04-kickoff.md"],
+    ];
+    it.each(cases)("%j puts %s in the top 3", (terms, expected) => {
+      expect(suggestNotes(vault, { from: "index.md", terms }).slice(0, 3).map((s) => s.path)).toContain(expected);
+    });
+  });
+
+  it("ranks 2,000 notes of 500 words within the latency budget", () => {
+    let seed = 42;
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    const vocab = Array.from({ length: 3000 }, (_, i) => `w${i.toString(36)}${"abcdefgh"[i % 8]}`);
+    const pick = () => vocab[Math.floor(rand() * vocab.length)];
+    const vault = () => {
+      const files = new Map<string, string>();
+      for (let i = 0; i < 2000; i++) {
+        const body = Array.from({ length: 50 }, () => Array.from({ length: 10 }, pick).join(" ")).join("\n");
+        const text = `---\ntitle: Note ${pick()} ${i}\ndescription: ${pick()} ${pick()}\ntags: [${pick()}, ${pick()}]\n---\n${body}\n`;
+        // Flat strings like file reads produce, so the timing does not include V8 rope flattening.
+        text.indexOf("\0");
+        files.set(`folder${i % 20}/note-${i}.md`, text);
+      }
+      return files;
+    };
+    const files = vault();
+    const changed = vault();
+    // First call in the process: the YAML parser and this code are not JIT-compiled yet.
+    let t0 = performance.now();
+    suggestNotes(changed, { from: "x.md", terms: [pick()] });
+    const cold = performance.now() - t0;
+    // First call after a vault change: every text differs, so every record is rebuilt.
+    t0 = performance.now();
+    suggestNotes(files, { from: "x.md", terms: [pick()] });
+    const rebuild = performance.now() - t0;
+    const times: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const terms = i % 2 ? [`${pick()} ${pick()}`] : [pick()];
+      const t = performance.now();
+      suggestNotes(files, { from: "x.md", terms });
+      times.push(performance.now() - t);
+    }
+    times.sort((a, b) => a - b);
+    const median = times[15];
+    const p95 = times[Math.ceil(times.length * 0.95) - 1];
+    console.info(`suggestNotes 2,000 notes: cold ${cold.toFixed(1)} ms, rebuild ${rebuild.toFixed(1)} ms, median ${median.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms`);
+    expect(median).toBeLessThanOrEqual(20);
+    expect(p95).toBeLessThanOrEqual(50);
+    // SDD target is 150 ms; YAML parsing alone takes ~75–110 ms here, so the gate leaves headroom for loaded CI.
+    expect(rebuild).toBeLessThanOrEqual(300);
+    expect(cold).toBeLessThanOrEqual(500);
   });
 });

@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Ranked `[[` completion"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 1
 ---
@@ -37,7 +37,7 @@ phase: 1
 
 Delivers keyword-ranked `[[` completion in the running app: typing `[[acme pricing` lists notes by title, file name, description, tags and body, with a context line, from the current vault only.
 
-- [ ] **T1.1 Rank notes by keyword** `[activity: domain-logic]` `[blocked_by: none]`
+- [x] **T1.1 Rank notes by keyword** `[activity: domain-logic]` `[blocked_by: none]`
 
   **Slice**: Given a vault fixture and a non-empty query, the note ranking returns qualifying notes in score order with a context line, never the current note, at most 20 `[ref: requirements/Feature 1; lines: 108-118]`
 

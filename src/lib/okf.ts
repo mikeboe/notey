@@ -3,7 +3,7 @@
  * index.md generation, log.md maintenance and bundle validation.
  * Spec: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md
  */
-import { splitFrontmatter } from "./frontmatter";
+import { splitFrontmatter, type FrontmatterData } from "./frontmatter";
 
 export const OKF_VERSION = "0.2";
 export const OKF_TYPES = [
@@ -69,6 +69,11 @@ export function titleFromPath(p: string): string {
 
 export function conceptMeta(path: string, text: string): ConceptMeta {
   const { data, body } = splitFrontmatter(text);
+  return conceptMetaOf(path, data, body);
+}
+
+/** `conceptMeta` for an already split note. */
+export function conceptMetaOf(path: string, data: FrontmatterData, body: string): ConceptMeta {
   const h1 = /^#\s+(.+)$/m.exec(body)?.[1]?.trim();
   return {
     path,

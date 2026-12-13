@@ -191,10 +191,10 @@ graph LR
 
 | Seam | Module | Interface (what a caller must know) | Existing / New | In / Out of change | Test seam |
 |------|--------|-------------------------------------|----------------|--------------------|-----------|
-| S1 | **Note ranking** (vault note helpers) | `suggestNotes(files, { from, terms, exclude?, limit? }) → NoteSuggestion[]`. A pure function. `files` holds vault-relative paths mapped to text, all from one vault. Empty `terms` returns related notes. Never returns `from`. Returns at most `limit` results (default 20). Never throws; a note it cannot parse is ranked on its path alone | New | In | Yes |
+| S1 | **Note ranking** (vault note helpers) | `suggestNotes(files, { from, terms, limit? }) → NoteSuggestion[]`. A pure function. `files` holds vault-relative paths mapped to text, all from one vault. Empty `terms` returns related notes. Never returns `from`. Returns at most `limit` results (default 20). Never throws; a note it cannot parse is skipped. Keeps a module-level cache of parsed note records keyed by path and reused only while the text is identical (bounded by vault size) | New | In | Yes |
 | S2 | **Link completion** (editor editing) | `linkCompletion(targets)`, a CodeMirror extension. `targets()` resolves to `{ from, suggest(terms) → NoteSuggestion[], files }` or `null` (vault not ready, so no popup). It recognises four triggers (see Complex Logic). Picking a note dispatches exactly one change built by `linkInsertion(trigger, suggestion, from)` | Existing (contract changes) | In | Yes: the completion source through `EditorState` and `linkInsertion` as a pure function |
 | S3 | **Source pick rule** (properties form helpers) | `pickSource(source, note) → Source`. Sets `resource` to `/<vault-relative path>`, unencoded. Sets `title` only when the source has none. Keeps `id` and any other keys | New | In | Yes |
-| S4 | **Vault note suggester** (vault cache) | `noteSuggester(root, tree, docs, fromPath) → Promise<{ from, suggest(terms), files } \| null>`. Scopes to `splitPath(root, fromPath).prefix`: `files` are all files (notes and attachments) of that vault only, from `tree`. Paths in and out are workspace paths, so callers never see the mount prefix logic. The lowercased index of saved texts is rebuilt only when `useVault.version` or the vault changes; open buffers (`docs`, including the current note) are re-read on every `suggest` call and replace their saved entries, so unsaved tags and links count immediately | New | In | No: thin glue over S1 and the existing cache, exercised manually |
+| S4 | **Vault note suggester** (vault cache) | `noteSuggester(root, tree, docs, fromPath) → Promise<{ from, suggest(terms), files } \| null>`. Scopes to `splitPath(root, fromPath).prefix`: `files` are all files (notes and attachments) of that vault only, from `tree`. Paths in and out are workspace paths, so callers never see the mount prefix logic. It holds no index of its own (S1 caches parsed records by path and text); open buffers (`docs`, including the current note) are re-read on every `suggest` call and replace their saved entries, so unsaved tags and links count immediately | New | In | No: thin glue over S1 and the existing cache, exercised manually |
 | S5 | **Vault text cache** | `vaultFiles(root, tree, docs)`, `useVault.version` | Existing | Out, held stable | — |
 | S6 | **Workspace path split** | `splitPath`, `join` | Existing | Out, held stable | — |
 | S7 | **Concept metadata and link helpers** | `conceptMeta`, `noteTags`, `backlinks`, `localLinks`, `resolveLink`, `relativePath`, `encodeLink` | Existing | Out, held stable | — |
@@ -330,7 +330,7 @@ Result: `concepts/pricing.md` (9), then `meetings/2026-11-04-kickoff.md` (5). Th
 Same vault with `terms = ["the kickoff with ACME", "pric"]` (`[text](part`):
 - Term A's words are `the kickoff with acme`. Stop words are not removed, so `the` and `with` must also match. The kickoff body contains them, so A qualifies for the kickoff only.
 - Term B (`pric`) qualifies for pricing (title 8) and for the kickoff (body 1).
-- Scores add up over the terms that qualify: kickoff = A + B, pricing = B. So the kickoff ranks first because it matches both terms, as PRD F3 AC3 requires.
+- Scores add up over the terms that qualify: kickoff = A + B (2 terms), pricing = B + 100 title prefix (1 term). The kickoff ranks first because notes are sorted by the number of qualifying terms before score, as PRD F3 AC3 requires.
 
 Empty `terms`, `from = meetings/2026-11-04-kickoff.md` (tags acme, meeting; it links to `customers/acme.md`):
 - shared tags: `customers/acme.md` (1 tag), but the kickoff already links to it, so it is excluded
@@ -520,7 +520,7 @@ stateDiagram-v2
   - Rationale: the field must accept arbitrary URLs. Autocomplete is designed for free text with suggestions, and cmdk is a closed picker. It is already a dependency (`@base-ui/react`), so CON-2 holds.
   - Trade-offs: a new wrapper component to style.
   - User confirmed: yes (2026-12-13, at tier choice)
-- [x] ADR-6 **Scoring model**: per-field weights (title 8, file name without extension 6, description 4, tag 3, body 1, best field per word), AND across the words of a term, sum across alternative terms; +100 once per note when its title starts with any term (dominates all other scores, so PRD Rule 3 holds). Query words are split on whitespace with leading/trailing Unicode punctuation stripped; empty words dropped; matching is `indexOf` on lowercased text. Context excerpt: ≤ 30 characters before the match with leading `…`, ≤ 120 characters total.
+- [x] ADR-6 **Scoring model**: per-field weights (title 8, file name without extension 6, description 4, tag 3, body 1, best field per word), AND across the words of a term, sum across alternative terms; +100 once per note when its title starts with any term. Sort order: number of qualifying terms desc, then score desc, then shorter path, then alphabetical. So a note matching both alternatives always ranks first (F3 AC3), and among equals the title prefix dominates (Rule 3). Query words are split on whitespace with leading/trailing Unicode punctuation stripped; empty words dropped; matching is `indexOf` on lowercased text. Context excerpt: ≤ 30 characters before the match with leading `…`, ≤ 120 characters total.
   - Rationale: meets PRD rules 1 to 3 with the simplest model that the walkthrough shows works.
   - Trade-offs: no TF-IDF, no fuzzy matching; can be tuned through the test set.
   - User confirmed: yes (2026-12-13, at tier choice)
@@ -534,7 +534,7 @@ stateDiagram-v2
 - **Performance:**
   - `suggest()` takes ≤ 20 ms median and ≤ 50 ms p95 for a 2,000-note fixture (500 words each), measured by a vitest benchmark on the dev machine.
   - The suggestions appear within 100 ms of the last keystroke (PRD): 50 ms CodeMirror typing delay + ≤ 20 ms median `suggest()` + rendering.
-  - Building the index on the first call after a vault change takes ≤ 150 ms for the same fixture.
+  - Building the index on the first call (all notes parsed once) takes ≤ 300 ms for the same fixture; afterwards only notes whose text changed are re-parsed, so a vault change costs about one note's parse time.
 - **Usability:**
   - The ranking test set (at least 10 queries over a fixture vault) has the expected note in the top 3 for 100% of queries.
   - Everything works keyboard-only.

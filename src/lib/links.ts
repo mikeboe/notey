@@ -2,8 +2,8 @@
  * Vault-wide note helpers without side effects: link rewriting after renames,
  * backlinks, outline, full-text / tag search. All paths are vault-relative.
  */
-import { splitFrontmatter } from "./frontmatter";
-import { basename, conceptMeta, dirname, encodeLink, localLinks, resolveLink } from "./okf";
+import { splitFrontmatter, type FrontmatterData } from "./frontmatter";
+import { basename, conceptMeta, conceptMetaOf, dirname, encodeLink, isMarkdown, localLinks, resolveLink } from "./okf";
 
 const EXTERNAL = /^[a-z][a-z0-9+.-]*:/i;
 
@@ -171,7 +171,11 @@ export function headings(text: string): Heading[] {
 
 /** Frontmatter `tags` of a note (list or comma-separated string), without a leading `#`. */
 export function noteTags(text: string): string[] {
-  const { data } = splitFrontmatter(text);
+  return tagsOf(splitFrontmatter(text).data);
+}
+
+/** `noteTags` for already parsed frontmatter. */
+function tagsOf(data: FrontmatterData): string[] {
   const raw = data.tags;
   const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [];
   return [...new Set(list.map((t) => String(t).trim().replace(/^#/, "")).filter(Boolean))];
@@ -225,4 +229,189 @@ export function searchVault(files: Map<string, string>, query: string, maxHitsPe
   }
   // Title / file name matches first, then by number of hits.
   return results.sort((a, b) => Number(b.nameMatch) - Number(a.nameMatch) || b.hits.length - a.hits.length || a.path.localeCompare(b.path));
+}
+
+export interface NoteSuggestion {
+  /** Vault-relative path. */
+  path: string;
+  title: string;
+  /** One line shown under the title: matching body line, else type and tags, else description. */
+  context: string;
+  /** For ordering and tests only. */
+  score: number;
+}
+
+export interface SuggestQuery {
+  /** The current note; never suggested. */
+  from: string;
+  /** Alternatives: all words of a term must match, scores of matching terms add up. */
+  terms: string[];
+  limit?: number;
+}
+
+const EDGE_PUNCT = /^\p{P}+|\p{P}+$/gu;
+const EXCERPT_BEFORE = 30;
+const EXCERPT_MAX = 120;
+const TITLE_PREFIX_BONUS = 100;
+
+/** Lowercased words of `s`: split on whitespace, edge punctuation stripped, empty words dropped. */
+function words(s: string): string[] {
+  return s
+    .split(/\s+/)
+    .map((w) => w.replace(EDGE_PUNCT, "").toLocaleLowerCase())
+    .filter(Boolean);
+}
+
+/** What the ranking needs of one note, built from a single frontmatter parse. */
+interface NoteRecord {
+  title: string;
+  type: string | undefined;
+  description: string | undefined;
+  tags: string[];
+  body: string;
+  lowerBody: string;
+  /** Title words joined by one space, compared with the query terms for the prefix bonus. */
+  titleKey: string;
+  /** Lowercased fields with their weight, best first. */
+  fields: [string, number][];
+}
+
+/** Records by path, reused while the note text is unchanged (the vault cache reuses its strings). */
+const records = new Map<string, { text: string; record: NoteRecord }>();
+
+function noteRecord(path: string, text: string): NoteRecord {
+  const cached = records.get(path);
+  if (cached && cached.text === text) return cached.record;
+  const { data, body } = splitFrontmatter(text);
+  const meta = conceptMetaOf(path, data, body);
+  const tags = tagsOf(data);
+  const lowerBody = body.toLocaleLowerCase();
+  const record: NoteRecord = {
+    title: meta.title,
+    type: meta.type,
+    description: meta.description,
+    tags,
+    body,
+    lowerBody,
+    titleKey: words(meta.title).join(" "),
+    fields: [
+      [meta.title.toLocaleLowerCase(), 8],
+      [basename(path).replace(/\.mdx?$/i, "").toLocaleLowerCase(), 6],
+      [(meta.description ?? "").toLocaleLowerCase(), 4],
+      [tags.join("\n").toLocaleLowerCase(), 3],
+      [lowerBody, 1],
+    ],
+  };
+  records.set(path, { text, record });
+  return record;
+}
+
+/** Drops cached records of notes no longer in `files` once the cache has grown well past it. */
+function pruneRecords(files: Map<string, string>) {
+  if (records.size <= files.size * 2 + 100) return;
+  for (const path of records.keys()) if (!files.has(path)) records.delete(path);
+}
+
+/** Excerpt of `line` around `at`: ≤ 30 characters before it, ≤ 120 in total, `…` where cut. */
+function excerpt(line: string, at: number): string {
+  const start = Math.max(0, at - EXCERPT_BEFORE);
+  const s = (start > 0 ? "…" : "") + line.slice(start);
+  return s.length > EXCERPT_MAX ? `${s.slice(0, EXCERPT_MAX - 1)}…` : s;
+}
+
+/** Lowercase that keeps every character's length, so indexes stay valid in the original. */
+function sameLengthLower(s: string): string {
+  return Array.from(s, (c) => {
+    const l = c.toLocaleLowerCase();
+    return l.length === c.length ? l : c;
+  }).join("");
+}
+
+function firstIndex(lower: string, query: string[]): number {
+  let at = -1;
+  for (const w of query) {
+    const i = lower.indexOf(w);
+    if (i >= 0 && (at < 0 || i < at)) at = i;
+  }
+  return at;
+}
+
+/** First body line containing a query word, else type and tags, else description. */
+function contextLine(r: NoteRecord, query: string[]): string {
+  const pos = firstIndex(r.lowerBody, query);
+  if (pos >= 0 && r.lowerBody.length === r.body.length) {
+    const start = r.body.lastIndexOf("\n", pos - 1) + 1;
+    const end = r.body.indexOf("\n", pos);
+    const raw = r.body.slice(start, end < 0 ? undefined : end);
+    return excerpt(raw.trim(), pos - start - (raw.length - raw.trimStart().length));
+  }
+  if (pos >= 0) {
+    // Lowercasing changed the length somewhere: match line by line on a length-keeping lowercase.
+    for (const raw of r.body.split("\n")) {
+      const line = raw.trim();
+      const at = firstIndex(sameLengthLower(line), query);
+      if (at >= 0) return excerpt(line, at);
+    }
+  }
+  const meta = [r.type, r.tags.map((t) => `#${t}`).join(" ")].filter(Boolean).join(" · ");
+  return meta || r.description || "";
+}
+
+/** Best field weight for one word in a note, 0 when it is nowhere. */
+function wordScore(fields: readonly [string, number][], word: string): number {
+  for (const [text, weight] of fields) if (text.includes(word)) return weight;
+  return 0;
+}
+
+/**
+ * Keyword ranking of the Markdown notes in `files` (one vault, vault-relative paths).
+ * Per word the best field counts: title 8, file name 6, description 4, tag 3, body 1.
+ * A term matches when all its words do; matching terms add up; a title starting with
+ * any term adds 100 once. Notes matching more terms come first, then higher scores.
+ * Never returns `from`, never throws.
+ */
+export function suggestNotes(files: Map<string, string>, q: SuggestQuery): NoteSuggestion[] {
+  const terms = q.terms.map(words).filter((ws) => ws.length > 0);
+  // Related notes for an empty query follow in T3.1.
+  if (!terms.length) return [];
+  const phrases = terms.map((ws) => ws.join(" "));
+  const allWords = [...new Set(terms.flat())];
+  const out: { s: NoteSuggestion; matched: number }[] = [];
+  for (const [path, text] of files) {
+    if (path === q.from || !isMarkdown(path)) continue;
+    try {
+      const r = noteRecord(path, text);
+      let score = 0;
+      let matched = 0;
+      for (const ws of terms) {
+        let sum = 0;
+        for (const w of ws) {
+          const s = wordScore(r.fields, w);
+          if (!s) {
+            sum = 0;
+            break;
+          }
+          sum += s;
+        }
+        if (sum) {
+          score += sum;
+          matched++;
+        }
+      }
+      if (!score) continue;
+      if (phrases.some((p) => r.titleKey.startsWith(p))) score += TITLE_PREFIX_BONUS;
+      out.push({ s: { path, title: r.title, context: contextLine(r, allWords), score }, matched });
+    } catch {
+      // A note that cannot be read is skipped rather than breaking the list.
+    }
+  }
+  pruneRecords(files);
+  out.sort(
+    (a, b) =>
+      b.matched - a.matched ||
+      b.s.score - a.s.score ||
+      a.s.path.length - b.s.path.length ||
+      a.s.path.localeCompare(b.s.path),
+  );
+  return out.slice(0, q.limit ?? 20).map((r) => r.s);
 }
