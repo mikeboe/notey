@@ -1,0 +1,72 @@
+# Specification: 002-link-suggestions
+
+## Status
+
+| Field | Value |
+|-------|-------|
+| **Created** | 2026-12-13 |
+| **Current Phase** | Ready for implementation |
+| **Last Updated** | 2026-12-13 |
+| **Mode** | run through |
+
+## Documents
+
+| Document | Status | Notes |
+|----------|--------|-------|
+| product-requirements.md | completed | Synthesized from the approved brainstorm design; 5 features, 31 AC |
+| solution-design.md | completed | 4 in-change seams (S1–S4), ADR-1..7 |
+
+**Status values**: `pending` | `in_progress` | `completed` | `skipped`
+
+## Decomposition
+
+| Field | Value |
+|-------|-------|
+| **Tier** | Incremental |
+| **Status** | completed |
+
+**Tier values**: `Direct` (no artifacts) | `Incremental` (plan/) | `Factory` (manifest.md + units/ + scenarios/) | `None` (not yet chosen)
+
+For Incremental tier, see `plan/README.md`.
+For Factory tier, see `manifest.md`, `units/`, `scenarios/`.
+For Direct tier, no decomposition artifacts are produced — implement-direct reads product-requirements.md and solution-design.md directly.
+
+## Decisions Log
+
+| Date | Decision | Rationale |
+|------|----------|-----------|
+| 2026-12-13 | Spec numbered 002 (scaffolded as 001, renamed) | Branch was cut from `main`, which has no `docs/specs/`; spec 001 (meeting transcription) lives on `feat/001-meeting-transcription`, so 001 would collide on merge |
+| 2026-12-13 | Start at Requirements, mode "run through" | User choice |
+| 2026-12-13 | Keyword ranking only; semantic / embedding search parked | User choice in brainstorm |
+| 2026-12-13 | Scope covers editor body (incl. Links / Related / References / Sources sections) and the OKF `sources` field | User choice in brainstorm |
+| 2026-12-13 | Client-side ranking over the in-memory vault texts, no Rust index | Brainstorm recommendation, accepted: vault text is already loaded by `vaultFiles`; pure function is unit-testable and reusable by the CLI later |
+| 2026-12-13 | Research: Standard mode, Technical + UX perspectives only | Single-feature, client-only change; no auth, no external integration, no personal data beyond existing note content |
+| 2026-12-13 | PRD completed; transition to Solution | Run-through mode, no markers left |
+| 2026-12-13 | No telemetry; success via ranking test set, benchmark and dogfooding | Notey is local/offline with no analytics; adding telemetry is out of scope |
+| 2026-12-13 | Scoping to current vault narrows today's `[[` (lists all vaults) | Follows approved design (ADR-3); cross-vault links climb out of the vault anyway |
+| 2026-12-13 | ADR-4 Sources `resource` stored as vault-absolute `/path.md`, unencoded | YAML value, readable, matches placeholder; resolveLink accepts it (Class A) |
+| 2026-12-13 | ADR-5 Base UI Autocomplete for the Sources input (no new dependency) | Free text (URLs) must survive; cmdk is a closed picker (Class A) |
+| 2026-12-13 | ADR-6 scoring weights title 8 / file 6 / description 4 / tag 3 / body 1, +10 title prefix | Simplest model meeting PRD rules 1–3, tunable via test set (Class A) |
+| 2026-12-13 | ADR-7 section-item trigger via explicit startCompletion + per-line Escape dismissal | Empty-query suggestions need explicit activation (Class A) |
+| 2026-12-13 | No jsdom; editor tested via EditorState in node, UI rendering verified manually | Keeps test setup unchanged (CON-3) |
+| 2026-12-13 | SDD completed; transition to Decomposition | Run-through mode |
+| 2026-12-13 | Fresh read run (new subagent): no FAIL, 9 WARN, 8 INFO; all fixed in PRD/SDD | Fixes are clarifications of the approved design, no new scope |
+| 2026-12-13 | S4 re-overlays open buffers per `suggest` call and returns vault-scoped `files` | Fresh read: unsaved edits would go stale; `files` had no producer (Class A) |
+| 2026-12-13 | CodeMirror typing delay lowered to 50 ms | Fresh read: 100 ms default left no budget for the 100 ms latency target (Class A) |
+| 2026-12-13 | Title-prefix bonus +100 (was +10); query punctuation stripped; excerpt ≤30 chars before match, ≤120 total; file name = basename without extension | Fresh read: PRD Rule 3 not guaranteed with summed terms; vague tokenizing/excerpt (Class A) |
+| 2026-12-13 | Sources input keeps saving on every keystroke (as today); "No related notes" state added | Fresh read: commit-on-blur was ambiguous; empty-related state missing from the diagram (Class A) |
+| 2026-12-13 | `NoteSuggestion.detail` renamed `context`; rendered via `addToOptions`, path in CodeMirror `detail` | Fresh read: two meanings of "detail" (Class A) |
+| 2026-12-13 | Decomposition tier: Incremental (override) | Classifier recommended Factory (5 PRD features); the features are one capability on a single ranking with a strict S1→S4→S2/S3 order. User chose Incremental |
+| 2026-12-13 | ADR-4..7 and seams confirmed | User confirmation at tier choice |
+| 2026-12-13 | Plan: 4 phases / 11 tasks, cut by behaviour (`[[` → `[text](` → related + sections → Sources) instead of by seam | Tracer-bullet rule: each phase is demonstrable in the app; discovery agents skipped (context already gathered by research + fresh read) |
+| 2026-12-13 | No prefactor / expand–contract tasks | Only contract change (`LinkTargets`) has a single caller (EditorGroups) |
+| 2026-12-13 | Specification finalized; commit + PR, no GitHub sub-issues | User choice |
+
+## Context
+
+Origin: brainstorm session 2026-12-13. Today `[[` completes note titles only and `](` completes paths only (`src/components/editor/editing.ts`); the OKF Sources `resource` field is a plain input (`src/components/properties/PropertiesPanel.tsx`). Users who don't remember a note's name can't find it while linking. The feature reuses one keyword ranking for editor completion and the Sources picker.
+
+Parking lot: semantic (embedding) search, Rust-side index, ranking in CLI/MCP, cross-vault suggestions.
+
+---
+*This file is managed by the specify-meta skill.*
