@@ -36,7 +36,7 @@ phase: 4
 
 Delivers the note picker on OKF Sources and closes the feature with the benchmark and the manual acceptance pass.
 
-- [ ] **T4.1 Pick a note as a source** `[activity: frontend-ui]` `[blocked_by: none]`
+- [x] **T4.1 Pick a note as a source** `[activity: frontend-ui]` `[blocked_by: none]`
 
   **Slice**: In Properties › Sources, typing in the resource field lists ranked notes; picking one writes `/path.md` and fills an empty title; a typed URL stays as typed; keyboard-only works `[ref: requirements/Feature 4 AC1, AC3–AC7]`
 
@@ -52,7 +52,7 @@ Delivers the note picker on OKF Sources and closes the feature with the benchmar
 
   **Success**: Sources can be filled from notes without typing paths `[ref: requirements/Feature 4]` `[ref: solution/Acceptance Criteria › Sources]`
 
-- [ ] **T4.2 Related notes in an empty Sources field** `[activity: frontend-ui]` `[blocked_by: T4.1]`
+- [x] **T4.2 Related notes in an empty Sources field** `[activity: frontend-ui]` `[blocked_by: T4.1]`
 
   **Slice**: Focusing an empty resource field lists related notes under a "Related" caption, or "No related notes" when there are none `[ref: requirements/Feature 4 AC2; Feature 2 AC4]`
 

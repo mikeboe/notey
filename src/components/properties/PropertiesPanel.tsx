@@ -12,13 +12,8 @@ import { splitFrontmatter, updateFrontmatter, type FrontmatterData } from "@/lib
 import { OKF_STATUS, OKF_TYPES, RESERVED, allMarkdown, basename } from "@/lib/okf";
 import { fs, gitRaw } from "@/lib/backend";
 import { repoOf, useApp } from "@/lib/store";
-import { KNOWN_KEYS, asList, fromLocalInput, nowIso, toLocalInput, trustTier, type Actor } from "./okfFields";
-
-interface Source {
-  id?: string;
-  resource?: string;
-  title?: string;
-}
+import { KNOWN_KEYS, asList, fromLocalInput, nowIso, pickSource, toLocalInput, trustTier, type Actor, type Source } from "./okfFields";
+import { SourceResourceInput } from "./SourceResourceInput";
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -258,7 +253,11 @@ export function PropertiesPanel() {
                   <Trash2 />
                 </Button>
               </div>
-              <Input className="h-7" value={src.resource ?? ""} placeholder="resource (URL or /path.md)" onChange={(e) => upd({ resource: e.target.value })} />
+              <SourceResourceInput
+                value={src.resource ?? ""}
+                onChange={(resource) => upd({ resource })}
+                onPick={(note, prefix) => upd(pickSource(src, note, prefix))}
+              />
               {src.id && <div className="text-[11px] text-muted-foreground">Cite in text with [^{src.id}]</div>}
             </div>
           );

@@ -82,6 +82,8 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Phase 3 drift check: PASS; spec text aligned (forward scan, Enter/Tab, related scoring); bug fixed: T4 must not fire when the item already contains `[`/`(` after the cursor (pick would overwrite an existing link) | Drift WARN-1 was a data-loss bug |
 | 2026-12-13 | Section-item state fields/predicates exported as `@internal` test seams | Node tests without a DOM |
 | 2026-12-13 | Phase 3 completed | T3.1, T3.2 approved; drift fixed |
+| 2026-12-13 | T4.1/T4.2 APPROVED (2 review rounds): Sources picker via Base UI Autocomplete; picks via `item-press`; clearing shows Related; URL = `scheme://` or mailto:/doi:/urn: | 177 tests |
+| 2026-12-13 | Sources list may show the previous ranking for ~50 ms while typing; not closed per keystroke | Closing on every keystroke flickered (Class A UX) |
 
 ## Context
 
