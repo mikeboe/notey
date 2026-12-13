@@ -7,7 +7,6 @@ import {
   Eye,
   EyeOff,
   FilePlus,
-  FolderGit2,
   FolderOpen,
   FolderPlus,
   FolderInput,
@@ -38,6 +37,7 @@ import { quitRequestHandler } from "@/lib/transcription";
 import { confirmQuit } from "@/components/confirmQuit";
 import { openFolder, pickAndOpenFolder } from "@/lib/openFolder";
 import { isWorkspaceRoot, mountsOf } from "@/lib/workspace";
+import { useTrafficLights } from "@/lib/titleBar";
 import { FileTree, newFolderFlow, newNoteFlow, toggleBundleFiles } from "@/components/sidebar/FileTree";
 import { GitPanel } from "@/components/sidebar/GitPanel";
 import { SearchPanel } from "@/components/sidebar/SearchPanel";
@@ -63,7 +63,7 @@ function Welcome() {
       <div className="w-[420px] space-y-6">
         <div>
           <div className="flex items-center gap-2 text-2xl font-semibold">
-            <FolderGit2 className="size-7" /> Notey
+            <img src="/favicon.svg" alt="" className="size-10" /> Notey
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
             Markdown notes on plain folders, with git history, diffs and conflict resolution built in, and OKF knowledge bundles as a
@@ -294,6 +294,7 @@ function StatusBar() {
 }
 
 export default function App() {
+  const trafficLights = useTrafficLights();
   const root = useApp((s) => s.root);
   const openPath = useApp((s) => s.openPath);
   const leftTab = useApp((s) => s.leftTab);
@@ -401,20 +402,17 @@ export default function App() {
 
   return (
     <TooltipProvider>
-      <div className="flex h-screen flex-col bg-sidebar text-foreground">
+      <div className="relative flex h-screen flex-col bg-sidebar text-foreground">
         {!root ? (
-          <Welcome />
+          <>
+            {/* No top bar here: an empty strip keeps the window draggable under the traffic lights. */}
+            <div data-tauri-drag-region className="absolute inset-x-0 top-0 h-10" />
+            <Welcome />
+          </>
         ) : (
           <>
-            <div className="flex h-10 shrink-0 items-center gap-2 px-2">
-              <div className="flex w-56 items-center gap-1.5 truncate pl-1 text-sm font-medium">
-                <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">
-                  <FolderGit2 className="size-3.5" />
-                </span>
-                <span className="truncate" title={mountsOf(root).map((m) => m.root).join("\n")}>
-                  {isWorkspaceRoot(root) ? mountsOf(root).map((m) => m.name).join(", ") : root.split("/").pop()}
-                </span>
-              </div>
+            {/* The window's title bar (macOS: overlay style, traffic lights on the left; see tauri.conf.json). */}
+            <div data-tauri-drag-region className={cn("flex h-10 shrink-0 items-center gap-2 px-2", trafficLights && "pl-[84px]")}>
               <button
                 className="mx-auto flex h-7 w-full max-w-md min-w-0 items-center gap-2 rounded-md border bg-background/60 px-2.5 text-xs text-muted-foreground shadow-xs transition-colors hover:bg-background hover:text-foreground"
                 onClick={() => set({ paletteOpen: true })}

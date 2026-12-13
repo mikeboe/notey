@@ -36,6 +36,14 @@ pub fn new_window(app: &AppHandle, roots: Vec<String>) -> Result<(), String> {
         .inner_size(1400.0, 900.0)
         .min_inner_size(900.0, 560.0)
         .initialization_script(&format!("window.__NOTEY_WORKSPACE__ = {roots_json};"));
+    // Same chrome as the main window (tauri.conf.json): the traffic lights sit in the app's top bar.
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+            .traffic_light_position(tauri::LogicalPosition::new(16.0, 20.0));
+    }
     // Cascade from the focused window (or any) so the new one does not hide it exactly.
     let windows = app.webview_windows();
     if let Some(w) = windows.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| windows.values().next()) {
