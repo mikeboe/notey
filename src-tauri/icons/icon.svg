@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3ccf72"/>
+      <stop offset="1" stop-color="#138a3f"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#eef7f1"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+    <filter id="cardShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#0b4d24" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="4"/>
+  <!-- note card with folded corner -->
+  <path filter="url(#cardShadow)" fill="url(#card)"
+        d="M330 230 H620 L760 370 V738 Q760 794 704 794 H330 Q274 794 274 738 V286 Q274 230 330 230 Z"/>
+  <path fill="#bfe5cc" d="M620 230 V330 Q620 370 660 370 H760 Z"/>
+  <!-- N as a git graph -->
+  <g stroke="#16a34a" stroke-width="46" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M400 680 V430"/>
+    <path d="M400 430 L634 680"/>
+    <path d="M634 680 V470"/>
+  </g>
+  <g fill="#16a34a">
+    <circle cx="400" cy="680" r="44"/>
+    <circle cx="400" cy="430" r="44"/>
+    <circle cx="634" cy="680" r="44"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="400" cy="680" r="18"/>
+    <circle cx="400" cy="430" r="18"/>
+    <circle cx="634" cy="680" r="18"/>
+  </g>
+</svg>
