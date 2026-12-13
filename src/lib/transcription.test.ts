@@ -26,6 +26,9 @@ import {
   endedElsewhere,
   barAnnouncement,
   NOTICE_CODES,
+  sizeSuffix,
+  levelMeter,
+  startCommandLabel,
   type PendingSession,
   type TranscriptionEnded,
   type TranscriptionState,
@@ -683,6 +686,14 @@ describe("recovery offer (T3.5)", () => {
     expect(discardDescription(2_500_000_000)).toMatch(/\(2\.5 GB\)$/);
   });
 
+  it("adds the audio size only when it is known (sizeSuffix)", () => {
+    expect(sizeSuffix(12_400_000)).toBe(" (12 MB)");
+    expect(sizeSuffix(0)).toBe(" (1 KB)");
+    expect(sizeSuffix()).toBe("");
+    expect(discardDescription()).toBe(TRANSCRIPTION_TEXT.confirmDiscard);
+    expect(discardDescription(12_400_000)).toBe(`${TRANSCRIPTION_TEXT.confirmDiscard} (12 MB)`);
+  });
+
   it("formats durations", () => {
     expect(formatDuration(45)).toBe("45 s");
     expect(formatDuration(190)).toBe("3 min");
@@ -768,5 +779,34 @@ describe("boundary parsing", () => {
     });
     expect(parseTranscriptionError("boom")).toEqual({ code: "UNKNOWN", detail: "boom" });
     expect(parseTranscriptionError(new Error("x"))).toEqual({ code: "UNKNOWN", detail: "x" });
+  });
+});
+
+describe("levelMeter (the bar's meters for screen readers)", () => {
+  it("draws the peak on a square-root scale and exposes it in coarse steps", () => {
+    expect(levelMeter(0)).toEqual({ fill: 0, now: 0, text: TRANSCRIPTION_TEXT.levelSilent });
+    expect(levelMeter(0.25)).toEqual({ fill: 50, now: 50, text: TRANSCRIPTION_TEXT.levelSpeech });
+    expect(levelMeter(1)).toEqual({ fill: 100, now: 100, text: TRANSCRIPTION_TEXT.levelSpeech });
+    expect(levelMeter(0.2)).toMatchObject({ fill: 45, now: 50 });
+    expect(levelMeter(0.1)).toMatchObject({ fill: 32, now: 30 });
+  });
+
+  it("says silent below room noise and speech above it", () => {
+    expect(levelMeter(0.01).text).toBe(TRANSCRIPTION_TEXT.levelSilent); // fill 10
+    expect(levelMeter(0.0225).text).toBe(TRANSCRIPTION_TEXT.levelSpeech); // fill 15
+  });
+
+  it("clamps values outside 0..1 and non-numbers", () => {
+    expect(levelMeter(-1).fill).toBe(0);
+    expect(levelMeter(4).fill).toBe(100);
+    expect(levelMeter(Number.NaN)).toEqual({ fill: 0, now: 0, text: TRANSCRIPTION_TEXT.levelSilent });
+  });
+});
+
+describe("startCommandLabel (the ⌘K start entry)", () => {
+  it("is neutral while a session runs, because the entry then shows the transcript", () => {
+    expect(startCommandLabel(false)).toBe(TRANSCRIPTION_TEXT.start);
+    expect(startCommandLabel(true)).toBe(TRANSCRIPTION_TEXT.transcribe);
+    expect(startCommandLabel(true)).not.toMatch(/start/i);
   });
 });

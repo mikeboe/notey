@@ -626,6 +626,26 @@ export function barViewKey(v: TranscriptionBarView | null): string {
   return JSON.stringify({ ...v, levels: { me: v.levels.me !== null, them: v.levels.them !== null } });
 }
 
+/**
+ * A level meter of the bar. `fill` is the drawn width in percent (square-root scale of the
+ * 0..1 peak, so speech is visible); `now` is the same rounded to steps of 10 for `aria-valuenow`,
+ * and `text` says only whether the stream picks anything up (the meters are not live regions):
+ * "speech" from a fill of 15 % (a peak of about -33 dBFS, above room noise).
+ */
+export function levelMeter(level: number): { fill: number; now: number; text: string } {
+  const fill = Math.round(Math.sqrt(Math.min(Math.max(Number.isFinite(level) ? level : 0, 0), 1)) * 100);
+  const now = Math.round(fill / 10) * 10;
+  return { fill, now, text: fill >= 15 ? TEXT.levelSpeech : TEXT.levelSilent };
+}
+
+/**
+ * Name of the ⌘K start entry. While a session runs the entry shows the running transcript
+ * instead of starting one, so it is not called "Start transcription" then.
+ */
+export function startCommandLabel(sessionRunning: boolean): string {
+  return sessionRunning ? TEXT.transcribe : TEXT.start;
+}
+
 export function phaseLabel(phase: TranscriptionPhase): string {
   return TEXT.phase[phase];
 }
@@ -727,11 +747,15 @@ export function recoveryOffer(s: TranscriptionState): PendingOffer | null {
   return s.pending[0] ?? null;
 }
 
+/** ` (12.4 MB)` for kept audio of a known size, else empty. */
+export function sizeSuffix(audioBytes?: number): string {
+  return audioBytes !== undefined ? ` (${formatBytes(audioBytes)})` : "";
+}
+
 /** Title and description of the recovery toast for `p`. */
 export function recoveryText(p: PendingOffer): { title: string; description: string } {
   if (p.discardOnly || !p.transcriptPath) {
-    const size = p.audioBytes !== undefined ? ` (${formatBytes(p.audioBytes)})` : "";
-    return { title: TEXT.discardOnlyTitle, description: `${TEXT.discardOnly}${size}` };
+    return { title: TEXT.discardOnlyTitle, description: `${TEXT.discardOnly}${sizeSuffix(p.audioBytes)}` };
   }
   const name = p.transcriptPath.split("/").pop() ?? p.transcriptPath;
   const left = p.untranscribedSeconds >= 1 ? ` · ${formatDuration(p.untranscribedSeconds)} ${TEXT.recoveryUntranscribed}` : "";
@@ -741,7 +765,7 @@ export function recoveryText(p: PendingOffer): { title: string; description: str
 
 /** The discard confirmation's description, with the audio size when known. */
 export function discardDescription(audioBytes?: number): string {
-  return audioBytes !== undefined ? `${TEXT.confirmDiscard} (${formatBytes(audioBytes)})` : TEXT.confirmDiscard;
+  return `${TEXT.confirmDiscard}${sizeSuffix(audioBytes)}`;
 }
 
 /** `45 s`, `12 min`, `1 h 5 min`. */

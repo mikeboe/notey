@@ -22,6 +22,7 @@ import { pickAndOpenFolder } from "@/lib/openFolder";
 import { searchVault } from "@/lib/links";
 import { vaultFiles } from "@/lib/vault";
 import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
+import { startCommandLabel } from "@/lib/transcription";
 
 interface Command {
   id: string;
@@ -134,7 +135,10 @@ export const COMMANDS: Command[] = [
   // while a session runs it shows the running transcript.
   {
     id: "transcription.start",
-    label: TRANSCRIPTION_TEXT.start,
+    // Read when the palette renders: "Transcribe" while a session runs (it then shows the transcript).
+    get label() {
+      return startCommandLabel(!!useApp.getState().transcription.session);
+    },
     run: () => useApp.getState().startTranscription(null),
     when: () => useApp.getState().transcription.available,
   },

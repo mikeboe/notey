@@ -16,7 +16,8 @@ interface Req {
   resolve(v: string | null): void;
 }
 
-const usePrompt = create<{ req: Req | null }>(() => ({ req: null }));
+/** `seq` counts requests: the dialog content is keyed by it (see `PromptDialog`). */
+const usePrompt = create<{ req: Req | null; seq: number }>(() => ({ req: null, seq: 0 }));
 
 /**
  * Shows `req`. One dialog at a time: a request still open is displaced and answered null
@@ -26,7 +27,7 @@ const usePrompt = create<{ req: Req | null }>(() => ({ req: null }));
 function open(req: Req, signal?: AbortSignal): void {
   if (signal?.aborted) return req.resolve(null);
   const previous = usePrompt.getState().req;
-  usePrompt.setState({ req });
+  usePrompt.setState((s) => ({ req, seq: s.seq + 1 }));
   previous?.resolve(null);
   signal?.addEventListener(
     "abort",
@@ -56,6 +57,7 @@ export function askChoice<T extends string>(opts: { title: string; description?:
 
 export function PromptDialog() {
   const req = usePrompt((s) => s.req);
+  const seq = usePrompt((s) => s.seq);
   const [value, setValue] = useState("");
   useEffect(() => setValue(req?.initial ?? ""), [req]);
 
@@ -66,7 +68,9 @@ export function PromptDialog() {
 
   return (
     <Dialog open={!!req} onOpenChange={(o) => !o && close(null)}>
-      <DialogContent className="sm:max-w-md">
+      {/* Keyed by request: a prompt that displaces an open one (e.g. ⌘Q over a rename) remounts,
+          so initial focus runs again and its title is announced as a new dialog. */}
+      <DialogContent key={seq} className="sm:max-w-md">
         <form
           className="space-y-4"
           onSubmit={(e) => {

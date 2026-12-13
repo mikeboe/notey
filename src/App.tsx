@@ -122,7 +122,8 @@ function ViewSwitch() {
 /**
  * Starts a transcription of the open note (desktop with the transcription sidecar only). Looks the
  * same whether or not a session runs (D18: the window chrome must not reveal it while screen
- * sharing); while one runs, clicking it shows the running transcript instead.
+ * sharing); while one runs, clicking it shows the running transcript instead. Hence the neutral
+ * name "Transcribe" (also its accessible name), right in both cases.
  */
 function TranscribeButton() {
   const available = useApp((s) => s.transcription.available);
@@ -132,7 +133,7 @@ function TranscribeButton() {
     <Button
       variant="ghost"
       size="icon-sm"
-      aria-label={TRANSCRIPTION_TEXT.start}
+      aria-label={TRANSCRIPTION_TEXT.transcribe}
       title={TRANSCRIPTION_TEXT.transcribe}
       disabled={!openPath}
       onClick={() => {

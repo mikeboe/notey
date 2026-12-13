@@ -26,6 +26,10 @@ export const TRANSCRIPTION_TEXT = {
   levels: "Audio levels",
   me: "Me",
   them: "Them",
+  /** Accessible name of the elapsed time and the values of the level meters (not shown). */
+  elapsed: "Elapsed",
+  levelSpeech: "speech",
+  levelSilent: "silent",
   notice: {
     MIC_DENIED: "Microphone access is off: allow Notey under System Settings → Privacy & Security → Microphone",
     SYSTEM_AUDIO_SILENT: `No system audio received — if others are speaking, allow Notey under ${MACOS_SYSTEM_AUDIO_SETTING}`,
