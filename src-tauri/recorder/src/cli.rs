@@ -4,8 +4,9 @@
 //!
 //! Hidden flags (not in the usage text; tests and development only) swap
 //! the seams for fakes in protocol mode:
-//! - `--test-sources <me.wav>[,<them.wav>]`: paced WAV sources instead of
-//!   real capture;
+//! - `--test-sources <me.wav>[,<them.wav>|@zeros]`: paced WAV sources
+//!   instead of real capture; `@zeros` makes *Them* exact digital zeros as
+//!   long as *Me* (system audio without its permission);
 //! - `--test-engine scripted[:<file>]`: a scripted engine (the file's lines,
 //!   else `chunk 1`, `chunk 2`, …), or `--test-engine failing`: an engine
 //!   whose every call fails; no model is needed unless a test catalog is
@@ -24,7 +25,7 @@ use std::process::ExitCode;
 use notey_recorder::models::ModelStore;
 use notey_recorder::sidecar::Options;
 use notey_recorder::sidecar::factory::{
-    EngineMode, SourceFactory, SystemSources, VadMode, WavSources,
+    EngineMode, SourceFactory, SystemSources, TestThem, VadMode, WavSources,
 };
 use notey_recorder::sidecar::model::ModelSource;
 
@@ -42,7 +43,7 @@ pub enum Command {
 /// The hidden test flags of protocol mode; all off by default.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ProtocolArgs {
-    sources: Option<(PathBuf, Option<PathBuf>)>,
+    sources: Option<(PathBuf, Option<TestThem>)>,
     engine: Option<TestEngine>,
     energy_vad: bool,
     model_catalog: Option<PathBuf>,
@@ -124,9 +125,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
         match arg.as_str() {
             "--test-sources" => {
                 let value = value()?;
-                let mut files = value.split(',').map(PathBuf::from);
-                let me = files.next().ok_or("--test-sources needs a file")?;
-                let them = files.next();
+                let mut files = value.split(',');
+                let me = files
+                    .next()
+                    .map(PathBuf::from)
+                    .ok_or("--test-sources needs a file")?;
+                let them = files.next().map(|them| match them {
+                    TestThem::ZEROS => TestThem::Zeros,
+                    file => TestThem::Wav(PathBuf::from(file)),
+                });
                 if files.next().is_some() {
                     return Err("--test-sources takes at most two files".to_owned());
                 }
@@ -226,12 +233,19 @@ mod tests {
         assert_eq!(
             parsed,
             Ok(Command::Protocol(ProtocolArgs {
-                sources: Some(("/a.wav".into(), Some("/b.wav".into()))),
+                sources: Some(("/a.wav".into(), Some(TestThem::Wav("/b.wav".into())))),
                 engine: Some(TestEngine::Scripted(Some("/s.txt".into()))),
                 energy_vad: true,
                 model_catalog: Some("/c.json".into()),
                 model_base_url: Some("http://x".to_owned()),
                 stdout_noise: true,
+            }))
+        );
+        assert_eq!(
+            parse(args(&["--test-sources", "/a.wav,@zeros"])),
+            Ok(Command::Protocol(ProtocolArgs {
+                sources: Some(("/a.wav".into(), Some(TestThem::Zeros))),
+                ..ProtocolArgs::default()
             }))
         );
         assert_eq!(

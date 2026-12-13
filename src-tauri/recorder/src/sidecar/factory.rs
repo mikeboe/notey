@@ -10,7 +10,7 @@ use notey_recorder_protocol::Stream;
 
 use crate::engine::{EngineError, ScriptedEngine, SpeechEngine, Transcription};
 use crate::native_engine::TranscribeCppEngine;
-use crate::source::{AudioSource, Frames, SourceError, WavSource};
+use crate::source::{AudioSource, Frames, SourceError, WavSource, ZeroSource};
 use crate::vad::{SileroVad, SpeechScorer, VadError};
 
 /// What `start` asks of the audio sources.
@@ -58,11 +58,26 @@ impl SourceFactory for SystemSources {
     }
 }
 
-/// `--test-sources <me.wav>[,<them.wav>]`: WAV files delivered in real time.
+/// `--test-sources <me.wav>[,<them>]`: test audio delivered in real time.
 #[derive(Debug, Clone)]
 pub struct WavSources {
     pub me: PathBuf,
-    pub them: Option<PathBuf>,
+    pub them: Option<TestThem>,
+}
+
+/// The *Them* half of `--test-sources`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestThem {
+    /// A WAV file.
+    Wav(PathBuf),
+    /// `@zeros`: exact digital zeros as long as the *Me* file, as a process
+    /// tap delivers without the system-audio permission.
+    Zeros,
+}
+
+impl TestThem {
+    /// The `--test-sources` value that selects [`TestThem::Zeros`].
+    pub const ZEROS: &'static str = "@zeros";
 }
 
 impl SourceFactory for WavSources {
@@ -70,17 +85,24 @@ impl SourceFactory for WavSources {
         &mut self,
         _request: &SourceRequest,
     ) -> Result<Vec<Box<dyn AudioSource>>, CaptureError> {
-        let open = |path: &Path, stream| -> Result<Box<dyn AudioSource>, CaptureError> {
-            let source = WavSource::open(path, stream).map_err(|e| CaptureError {
-                code: "CAPTURE_UNAVAILABLE",
-                detail: e.to_string(),
-            })?;
-            Ok(Box::new(source.paced()))
+        let open = |path: &Path, stream| {
+            WavSource::open(path, stream)
+                .map(WavSource::paced)
+                .map_err(|e| CaptureError {
+                    code: "CAPTURE_UNAVAILABLE",
+                    detail: e.to_string(),
+                })
         };
-        let mut sources = vec![open(&self.me, Stream::Me)?];
-        if let Some(them) = &self.them {
-            sources.push(open(them, Stream::Them)?);
-        }
+        let me = open(&self.me, Stream::Me)?;
+        let them: Option<Box<dyn AudioSource>> = match &self.them {
+            None => None,
+            Some(TestThem::Wav(path)) => Some(Box::new(open(path, Stream::Them)?)),
+            Some(TestThem::Zeros) => Some(Box::new(
+                ZeroSource::new(Stream::Them, me.file_samples()).paced(),
+            )),
+        };
+        let mut sources: Vec<Box<dyn AudioSource>> = vec![Box::new(me)];
+        sources.extend(them);
         Ok(sources)
     }
 }
@@ -136,6 +158,10 @@ impl AudioSource for LevelTap {
         };
         self.level.store(peak.min(1.0).to_bits(), Ordering::Relaxed);
         frames
+    }
+
+    fn rebuild(&mut self) -> Result<(), SourceError> {
+        self.inner.rebuild()
     }
 }
 
@@ -277,6 +303,51 @@ mod tests {
         assert_eq!(levels.get(), (0.0, 0.5));
         tapped.next_frames().expect("end");
         assert_eq!(levels.get(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_level_tap_forwards_rebuilds() {
+        let zeros = ZeroSource::new(Stream::Them, 3200);
+        let rebuilds = zeros.rebuilds();
+        let mut tapped = Levels::default().tap(Box::new(zeros));
+        tapped.next_frames().expect("frames");
+        tapped.rebuild().expect("rebuild");
+        assert_eq!(rebuilds.positions(), vec![1600]);
+    }
+
+    #[test]
+    fn test_sources_with_zeros_deliver_them_as_long_as_me() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let me = dir.path().join("me.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&me, spec).expect("create wav");
+        for _ in 0..2000 {
+            w.write_sample(100_i16).expect("write");
+        }
+        w.finalize().expect("finalize");
+        let request = SourceRequest {
+            echo_cancellation: true,
+            exclude_pids: vec![],
+        };
+        let mut factory = WavSources {
+            me,
+            them: Some(TestThem::Zeros),
+        };
+        let mut sources = factory.sources(&request).expect("sources");
+        assert_eq!(sources.len(), 2);
+        let them = &mut sources[1];
+        assert_eq!(them.stream(), Stream::Them);
+        let mut delivered = 0;
+        while let Some(frames) = them.next_frames().expect("read") {
+            assert!(frames.samples.iter().all(|&s| s == 0.0));
+            delivered += frames.samples.len();
+        }
+        assert_eq!(delivered, 2000);
     }
 
     #[test]

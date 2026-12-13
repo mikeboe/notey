@@ -8,11 +8,17 @@
 //! thread a natural point to check for stop between calls.
 
 mod wav;
+mod zero_watch;
+mod zeros;
 
 pub use wav::WavSource;
+pub use zero_watch::{SILENT_AFTER, SpeechMark, ZeroAction, ZeroWatch};
+pub use zeros::{Rebuilds, ZeroSource};
 
 use std::io;
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use notey_recorder_protocol::Stream;
 
@@ -57,6 +63,45 @@ pub trait AudioSource: Send {
     /// the other one. Empty frames that repeat the previous position report
     /// no time and stall the other stream's lines.
     fn next_frames(&mut self) -> Result<Option<Frames>, SourceError>;
+
+    /// Tears the capture down and sets it up again, keeping the stream's
+    /// time line: the next frames continue at the current stream time (a
+    /// gap is fine). Called on the capture thread, between two
+    /// [`next_frames`](Self::next_frames) calls; the session asks for it when
+    /// a *Them* source delivered only exact zeros for a minute while *Me*
+    /// spoke (see [`ZeroWatch`]).
+    ///
+    /// The default does nothing: a file has nothing to rebuild.
+    ///
+    /// For the macOS process-tap `SystemSource` (T4.3): destroy the IO proc,
+    /// the private aggregate device and the tap in that order, then create
+    /// tap, aggregate and IO proc again exactly as at start (same exclude
+    /// list), as on a default-output change. Return
+    /// [`SourceError::Unavailable`] if that fails: the session then ends the
+    /// *Them* stream like any source failure and goes on with *Me*. A
+    /// wrapper (e.g. a level meter) must forward the call.
+    fn rebuild(&mut self) -> Result<(), SourceError> {
+        Ok(())
+    }
+}
+
+/// Paces a test source to real time: the first delivery sets the clock.
+#[derive(Debug, Default)]
+struct Pace {
+    /// When the first sample was delivered, and its position.
+    start: Option<(Instant, u64)>,
+}
+
+impl Pace {
+    /// Sleeps until stream position `position` is due.
+    fn wait_until_due(&mut self, position: u64) {
+        let (start, first) = *self.start.get_or_insert((Instant::now(), position));
+        let offset = position.saturating_sub(first) as f64 / crate::vad::SAMPLE_RATE as f64;
+        let due = start + Duration::from_secs_f64(offset);
+        if let Some(wait) = due.checked_duration_since(Instant::now()) {
+            thread::sleep(wait);
+        }
+    }
 }
 
 #[cfg(test)]

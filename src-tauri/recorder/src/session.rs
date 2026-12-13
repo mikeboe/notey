@@ -52,6 +52,19 @@
 //! threads mark speech and drop frames delivered after a sleep; the
 //! controller checks every tick.
 //!
+//! # System audio silent
+//!
+//! In a live session with both streams, the *Them* capture thread feeds a
+//! [`ZeroWatch`] with every sample it consumes (gaps included, as zeros) and
+//! the end of the latest *Me* speech, which the *Me* capture thread
+//! publishes from its own chunker (a stream whose VAD failed counts as
+//! speaking, as for auto-stop). A minute of exact zeros while *Me* spoke
+//! makes the thread call [`AudioSource::rebuild`] once, after the frames at
+//! hand (nothing is judged in between); another such minute after the
+//! rebuild is reported once with `notice SYSTEM_AUDIO_SILENT`, and capture
+//! goes on (SDD "Error Handling › System audio silent"). A failed rebuild
+//! ends the *Them* stream like a failed source.
+//!
 //! # Recovery
 //!
 //! [`Session::recover`] finishes a session left behind by a crash: the same
@@ -79,7 +92,7 @@ use crate::chunker::Chunker;
 use crate::engine::{Availability, SpeechEngine, Transcription};
 #[cfg(doc)]
 use crate::source::WavSource;
-use crate::source::{AudioSource, Frames};
+use crate::source::{AudioSource, Frames, SpeechMark, ZeroAction, ZeroWatch};
 use crate::spool::{
     SessionDir, SessionRecord, SessionState, SpoolError, SpoolWriter, StreamRecord, StreamRecords,
 };
@@ -100,6 +113,9 @@ const FINISH_ATTEMPTS: u32 = 3;
 /// How often the controller asks a [`Availability::Pending`] engine again
 /// while chunks wait for it.
 const ENGINE_POLL: Duration = Duration::from_millis(100);
+
+/// The `SYSTEM_AUDIO_SILENT` notice's detail (SDD wording).
+const SYSTEM_AUDIO_SILENT_DETAIL: &str = "No system audio received — if others are speaking, allow Notey under Screen & System Audio Recording";
 
 /// What a session is started with (the `start` command, minus what the
 /// sources and the engine need).
@@ -290,7 +306,13 @@ impl Session {
         let watch = auto_stop
             .as_ref()
             .map(|a| Arc::new(Watch::new(Arc::clone(&a.clock))));
+        // Only a live session gets auto-stop; recovery replays spooled audio.
+        let live = auto_stop.is_some();
         let tick = auto_stop.map_or(Duration::MAX, |a| a.tick);
+        // System-audio silence is judged in live sessions with both streams.
+        let has = |stream| plans.iter().any(|p| p.source.stream() == stream);
+        let me_speech =
+            (live && has(Stream::Me) && has(Stream::Them)).then(|| Arc::new(SpeechMark::new()));
         let session_dir = dir.path().to_owned();
         let id = record.id.clone();
 
@@ -318,6 +340,17 @@ impl Session {
                 vad_failed: false,
                 watch: watch.clone(),
                 heard: 0,
+                speech_mark: me_speech
+                    .as_ref()
+                    .filter(|_| stream == Stream::Me)
+                    .map(Arc::clone),
+                zeros: me_speech
+                    .as_ref()
+                    .filter(|_| stream == Stream::Them)
+                    .map(|me| ThemZeros {
+                        watch: ZeroWatch::new(),
+                        me: Arc::clone(me),
+                    }),
             };
             let source = plan.source;
             let thread_stop = stop.clone();
@@ -522,6 +555,8 @@ enum Msg {
     Chunked { stream: Stream, to: u64 },
     /// Reported as an `error` event; capture goes on.
     Failed { code: &'static str, detail: String },
+    /// Reported as a `notice` event; capture goes on.
+    Notice { code: NoticeCode, detail: String },
     /// Last message of a capture thread: every chunk was sent and the WAV
     /// finalised; the stream holds `at` samples.
     Ended { stream: Stream, at: u64 },
@@ -579,6 +614,17 @@ struct Capture<S> {
     watch: Option<Arc<Watch>>,
     /// The chunker's speech end last reported to `watch`.
     heard: u64,
+    /// *Me* of a live two-stream session: publishes its speech for the
+    /// *Them* stream's zero watch.
+    speech_mark: Option<Arc<SpeechMark>>,
+    /// *Them* of a live two-stream session: the system-audio-silent rule.
+    zeros: Option<ThemZeros>,
+}
+
+/// The *Them* stream's [`ZeroWatch`] and where it reads *Me*'s speech.
+struct ThemZeros {
+    watch: ZeroWatch,
+    me: Arc<SpeechMark>,
 }
 
 impl<S: SpeechScorer> Capture<S> {
@@ -599,6 +645,21 @@ impl<S: SpeechScorer> Capture<S> {
                         break;
                     }
                     self.frames(frames);
+                    // After the whole frames went through, so the rebuilt
+                    // source's run starts where the stream now is.
+                    if let Some(zeros) = &mut self.zeros
+                        && zeros.watch.rebuild_pending()
+                    {
+                        if let Err(e) = source.rebuild() {
+                            warn!("[{}] {:?} source rebuild failed: {e}", self.id, self.stream);
+                            self.send(Msg::Failed {
+                                code: "SOURCE_FAILED",
+                                detail: e.to_string(),
+                            });
+                            break;
+                        }
+                        zeros.watch.rebuilt();
+                    }
                 }
                 Ok(None) => break,
                 Err(e) => {
@@ -670,10 +731,52 @@ impl<S: SpeechScorer> Capture<S> {
                 detail: spool_failed_detail(&e),
             });
         }
+        let t0 = self.position;
         self.position += samples.len() as u64;
         let chunks = self.chunker.push(samples);
         self.mark_speech();
+        self.publish_speech();
+        self.watch_zeros(t0, samples);
         self.send_chunks(chunks);
+    }
+
+    /// *Me*: tells the *Them* stream's zero watch how far speech was heard.
+    /// A stream whose VAD failed counts as speaking (as for auto-stop).
+    fn publish_speech(&self) {
+        let Some(mark) = &self.speech_mark else {
+            return;
+        };
+        if self.chunker.degraded().is_some() {
+            mark.heard_until(self.position);
+        } else if self.chunker.speech_end() > 0 {
+            mark.heard_until(self.origin + self.chunker.speech_end());
+        }
+    }
+
+    /// *Them*: applies the system-audio-silent rule to `samples` at `t0`.
+    fn watch_zeros(&mut self, t0: u64, samples: &[f32]) {
+        let Some(zeros) = &mut self.zeros else {
+            return;
+        };
+        match zeros.watch.observe(t0, samples, zeros.me.get()) {
+            ZeroAction::Continue => {}
+            ZeroAction::Rebuild => {
+                info!(
+                    "[{}] {:?} delivered only exact zeros for 60 s while Me spoke; rebuilding the source",
+                    self.id, self.stream
+                );
+            }
+            ZeroAction::Notice => {
+                info!(
+                    "[{}] {:?} still exact zeros 60 s after the rebuild while Me spoke; notifying",
+                    self.id, self.stream
+                );
+                self.send(Msg::Notice {
+                    code: NoticeCode::SystemAudioSilent,
+                    detail: SYSTEM_AUDIO_SILENT_DETAIL.to_owned(),
+                });
+            }
+        }
     }
 
     /// Tells auto-stop when new speech was heard. A stream whose VAD failed
@@ -973,6 +1076,10 @@ impl Controller {
             }
             Msg::Failed { code, detail } => self.emit(Event::Error {
                 code: code.to_owned(),
+                detail: Some(detail),
+            }),
+            Msg::Notice { code, detail } => self.emit(Event::Notice {
+                code,
                 detail: Some(detail),
             }),
             Msg::Slept => self.auto_stop(NoticeCode::SleepStopped),

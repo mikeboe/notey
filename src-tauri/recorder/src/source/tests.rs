@@ -126,3 +126,36 @@ fn a_paced_source_takes_real_time() {
     drain(&mut source);
     assert!(start.elapsed() >= std::time::Duration::from_millis(200));
 }
+
+#[test]
+fn a_zero_source_delivers_exact_zeros_and_records_rebuilds() {
+    let mut source = ZeroSource::new(Stream::Them, 4000);
+    assert_eq!(source.stream(), Stream::Them);
+    let rebuilds = source.rebuilds();
+    let first = source.next_frames().expect("read").expect("frames");
+    assert_eq!(first.t0_samples, 0);
+    source.rebuild().expect("rebuild");
+    let mut frames = vec![first];
+    while let Some(f) = source.next_frames().expect("read") {
+        frames.push(f);
+    }
+    let mut expected_t0 = 0;
+    for f in &frames {
+        assert_eq!(f.t0_samples, expected_t0);
+        assert!(f.samples.iter().all(|&s| s.to_bits() == 0), "exact +0.0");
+        expected_t0 += f.samples.len() as u64;
+    }
+    assert_eq!(expected_t0, 4000);
+    assert_eq!(rebuilds.positions(), vec![1600]);
+}
+
+#[test]
+fn a_wav_source_rebuilds_as_a_no_op() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = write_pcm16(&dir, "me.wav", 16_000, 1, &[5; 3200]);
+    let mut source = WavSource::open(&path, Stream::Me).expect("open");
+    source.next_frames().expect("read");
+    source.rebuild().expect("no-op");
+    let next = source.next_frames().expect("read").expect("frames");
+    assert_eq!(next.t0_samples, 1600, "the stream goes on where it was");
+}

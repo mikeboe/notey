@@ -4,13 +4,11 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use hound::{SampleFormat, WavReader};
 use notey_recorder_protocol::Stream;
 
-use super::{AudioSource, Frames, SourceError};
+use super::{AudioSource, Frames, Pace, SourceError};
 use crate::vad::SAMPLE_RATE;
 
 /// Samples per delivery: 100 ms.
@@ -25,8 +23,10 @@ pub struct WavSource {
     format: SampleFormat,
     /// Stream position of the next sample.
     position: u64,
-    /// With pacing: when the first sample was delivered and its position.
-    pace: Option<Option<(Instant, u64)>>,
+    /// Samples in the file.
+    len: u64,
+    /// Real-time pacing, if [`paced`](Self::paced).
+    pace: Option<Pace>,
 }
 
 impl WavSource {
@@ -71,6 +71,7 @@ impl WavSource {
             reader,
             format,
             position,
+            len,
             pace: None,
         })
     }
@@ -79,8 +80,13 @@ impl WavSource {
     /// testing against the live pipeline).
     #[must_use]
     pub fn paced(mut self) -> Self {
-        self.pace = Some(None);
+        self.pace = Some(Pace::default());
         self
+    }
+
+    /// Samples in the whole file (not only from the offset on).
+    pub fn file_samples(&self) -> u64 {
+        self.len
     }
 
     fn read_batch(&mut self) -> Result<Vec<f32>, hound::Error> {
@@ -92,16 +98,6 @@ impl WavSource {
                 .map(|s| s.map(|s| f32::from(s) / 32768.0))
                 .collect(),
             SampleFormat::Float => self.reader.samples::<f32>().take(BATCH).collect(),
-        }
-    }
-
-    /// Sleeps until `position` is due in real time.
-    fn wait_until_due(&mut self, position: u64) {
-        let Some(pace) = &mut self.pace else { return };
-        let (start, first) = *pace.get_or_insert((Instant::now(), position));
-        let due = start + Duration::from_secs_f64((position - first) as f64 / SAMPLE_RATE as f64);
-        if let Some(wait) = due.checked_duration_since(Instant::now()) {
-            thread::sleep(wait);
         }
     }
 }
@@ -120,7 +116,9 @@ impl AudioSource for WavSource {
             return Ok(None);
         }
         let t0_samples = self.position;
-        self.wait_until_due(t0_samples);
+        if let Some(pace) = &mut self.pace {
+            pace.wait_until_due(t0_samples);
+        }
         self.position += samples.len() as u64;
         Ok(Some(Frames {
             t0_samples,

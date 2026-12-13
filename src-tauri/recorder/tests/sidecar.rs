@@ -692,6 +692,36 @@ fn a_transcript_outside_a_transcripts_folder_is_refused() {
 }
 
 #[test]
+fn zeros_as_test_system_audio_transcribe_me_only() {
+    let f = Fixture::new();
+    write_wav(&f.path("me.wav"), 3.0, &[(0.5, 2.0)]);
+    let sources = format!("{},@zeros", f.path("me.wav").display());
+    let engine = f.script(&["hello"]);
+    let mut rec = Recorder::spawn(&session_args(&sources, &engine));
+    assert!(is_hello(&rec.next()));
+
+    rec.send(&f.start("s1", &f.transcript(), "cohere-transcribe-2.0"));
+    assert_eq!(rec.next(), Event::Started);
+    let events = rec.until(is_finished);
+
+    assert_eq!(rec.wait_exit(), 0);
+    assert_eq!(texts(&events), vec![(Stream::Me, "hello".to_owned())]);
+    assert!(
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Level { them, .. } => Some(*them),
+                _ => None,
+            })
+            .all(|them| them == 0.0),
+        "Them is digital silence: {events:?}"
+    );
+    // 3 s is far from the minute the system-audio rule needs.
+    assert!(!events.iter().any(|e| matches!(e, Event::Notice { .. })));
+    assert!(f.body().ends_with("Me:** hello\n"), "{}", f.body());
+}
+
+#[test]
 fn without_test_sources_capture_is_unavailable_here() {
     let f = Fixture::new();
     let (answer, code) = start_once(
