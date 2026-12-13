@@ -37,7 +37,7 @@ impl Session {
     /// have written. `make_scorer` gets each stream and the stream position
     /// of its first sample.
     ///
-    /// On success the transcript is `status: recovered` and the session
+    /// On success the transcript is `transcription: recovered` and the session
     /// directory is deleted. On failure (engine, capture, finishing) both
     /// stay, like a failed live session, and recovery can be tried again:
     /// `session.json` keeps being checkpointed while recovering.

@@ -382,7 +382,7 @@ fn a_session_runs_through_the_protocol_to_finished() {
          **[14:30:02] Them:** second\n\n\
          **[14:30:04] Me:** third\n"
     );
-    assert!(f.contents().contains("status: done\n"));
+    assert!(f.contents().contains("transcription: done\n"));
     assert!(!f.sessions_dir().join("s1").exists(), "session dir removed");
     let log = rec.stderr();
     assert!(!log.contains("first"), "no transcript text in the log");
@@ -598,7 +598,7 @@ fn end_of_input_stops_the_session_and_finishes_it() {
         })
     );
     assert_eq!(rec.wait_exit(), 0);
-    assert!(f.contents().contains("status: done\n"));
+    assert!(f.contents().contains("transcription: done\n"));
     assert!(!f.sessions_dir().join("s1").exists());
 }
 
@@ -642,7 +642,7 @@ fn recover_and_discard_work_through_the_protocol() {
     // The crash came before Them's chunk closed (5.5 s); Me's spool ends
     // before its second speech.
     assert_eq!(texts(&events), vec![(Stream::Them, "chunk 1".to_owned())]);
-    assert!(f.contents().contains("status: recovered\n"));
+    assert!(f.contents().contains("transcription: recovered\n"));
     assert!(!f.sessions_dir().join("s1").exists());
 
     // Discard: a second crashed session goes away, the transcript stays.
@@ -840,7 +840,7 @@ fn end_of_input_during_a_download_cancels_it_and_keeps_the_session() {
         "{rest:?}"
     );
     assert!(f.sessions_dir().join("s1/session.json").exists(), "kept");
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
     assert!(!f.path("models/m.gguf").exists());
 }
 
@@ -987,7 +987,7 @@ fn stop_during_a_download_lets_it_finish_and_transcribes_the_backlog() {
     );
     // Stopped after Me's speech: its chunk is the backlog.
     assert_eq!(texts(&events), vec![(Stream::Me, "first".to_owned())]);
-    assert!(f.contents().contains("status: done\n"));
+    assert!(f.contents().contains("transcription: done\n"));
     assert_eq!(fs::read(f.path("models/m.gguf")).expect("model"), content);
     assert!(!f.sessions_dir().join("s1").exists());
 }
@@ -1044,7 +1044,7 @@ fn stop_after_a_failed_download_fails_the_session_and_keeps_it() {
     assert_eq!(rec.wait_exit(), 1);
     assert!(texts(&events).is_empty(), "{events:?}");
     assert!(!events.iter().any(is_finished), "{events:?}");
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
     assert_kept_and_recoverable(&f, "s1");
 }
 
@@ -1104,6 +1104,6 @@ fn a_failing_engine_keeps_capturing_and_stop_fails_the_session_and_keeps_it() {
         1,
         "{events:?}"
     );
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
     assert_kept_and_recoverable(&f, "s1");
 }

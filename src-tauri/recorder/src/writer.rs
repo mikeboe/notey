@@ -8,11 +8,12 @@
 //! ```text
 //! ---
 //! type: "Meeting Note"
+//! title: "2026-12-12 1430 Weekly"
 //! source: "../meetings/weekly.md"
 //! started: 2026-12-12T14:30:00+01:00
 //! ended: 2026-12-12T15:02:07+01:00
 //! model: "cohere-transcribe-2.0"
-//! status: done
+//! transcription: done
 //! ---
 //!
 //! **[14:30:12] Me:** Hallo zusammen
@@ -20,11 +21,13 @@
 //! **[14:30:15] Them:** Quick update from our side
 //! ```
 //!
-//! - Frontmatter keys in this order: `type` (always `"Meeting Note"`, so the
-//!   transcript is a valid OKF concept), `source` (omitted when there is none),
-//!   `started`, `ended` (only once finished), `model`, `status`
+//! - Frontmatter keys in this order: `type` (always `"Meeting Note"`) and
+//!   `title` (the file name without `.md`), so the transcript is a valid OKF
+//!   concept, `source` (omitted when there is none), `started`, `ended` (only
+//!   once finished), `model`, `transcription`
 //!   (`transcribing`, then `done` or `recovered`). Times are RFC 3339 with
-//!   offset, whole seconds; `source` and `model` are YAML double-quoted.
+//!   offset, whole seconds; `title`, `source` and `model` are YAML double-quoted. The state is
+//!   not called `status`: OKF reserves that key for draft/stable/deprecated.
 //! - The frontmatter ends with `---\n`. Each line is appended as
 //!   `\n**[hh:mm:ss] Me:** text\n`, so the body is a blank line, then lines
 //!   separated by one blank line, ending in a single newline. A transcript
@@ -106,7 +109,7 @@ pub struct TranscriptWriter {
 }
 
 impl TranscriptWriter {
-    /// Creates the transcript at `path` with `status: transcribing`. Fails
+    /// Creates the transcript at `path` with `transcription: transcribing`. Fails
     /// with [`WriterError::Exists`] if anything is already there: the writer
     /// never overwrites a file.
     pub fn create(
@@ -318,14 +321,15 @@ impl TranscriptWriter {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(io_error(path, e)),
         };
-        let mut out = render_frontmatter(&self.frontmatter, Some((status, ended)));
+        let mut out = render_frontmatter(path, &self.frontmatter, Some((status, ended)));
         out.push_str(body(&current));
         write_atomically(path, out.as_bytes())
     }
 }
 
-/// The `status` a finished transcript's frontmatter records, or `None` while
-/// it is `transcribing`, has no recognisable frontmatter, or is missing.
+/// The state a finished transcript's frontmatter records, or `None` while it
+/// is `transcribing`, has no recognisable frontmatter, or is missing. Reads
+/// the `status` key of transcripts written before it was renamed, too.
 pub fn finished_status(path: &Path) -> Result<Option<FinishStatus>, WriterError> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -339,8 +343,8 @@ pub fn finished_status(path: &Path) -> Result<Option<FinishStatus>, WriterError>
         return Ok(None);
     };
     Ok(rest[..end].lines().find_map(|line| match line {
-        "status: done" => Some(FinishStatus::Done),
-        "status: recovered" => Some(FinishStatus::Recovered),
+        "transcription: done" | "status: done" => Some(FinishStatus::Done),
+        "transcription: recovered" | "status: recovered" => Some(FinishStatus::Recovered),
         _ => None,
     }))
 }
@@ -354,7 +358,7 @@ fn create_with_frontmatter(path: &Path, frontmatter: &Frontmatter) -> io::Result
         .append(true)
         .create_new(true)
         .open(path)?;
-    if let Err(e) = file.write_all(render_frontmatter(frontmatter, None).as_bytes()) {
+    if let Err(e) = file.write_all(render_frontmatter(path, frontmatter, None).as_bytes()) {
         drop(file);
         if let Err(rm) = fs::remove_file(path) {
             log::warn!("failed to remove the partial transcript: {rm}");
@@ -415,8 +419,17 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn render_frontmatter(fm: &Frontmatter, finished: Option<(FinishStatus, OffsetTime)>) -> String {
+fn render_frontmatter(
+    path: &Path,
+    fm: &Frontmatter,
+    finished: Option<(FinishStatus, OffsetTime)>,
+) -> String {
     let mut out = String::from("---\ntype: \"Meeting Note\"\n");
+    let title = path
+        .file_stem()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+    out.push_str(&format!("title: {}\n", yaml_quote(&title)));
     if let Some(source) = &fm.source {
         out.push_str(&format!("source: {}\n", yaml_quote(source)));
     }
@@ -430,7 +443,7 @@ fn render_frontmatter(fm: &Frontmatter, finished: Option<(FinishStatus, OffsetTi
         Some((FinishStatus::Done, _)) => "done",
         Some((FinishStatus::Recovered, _)) => "recovered",
     };
-    out.push_str(&format!("status: {status}\n---\n"));
+    out.push_str(&format!("transcription: {status}\n---\n"));
     out
 }
 

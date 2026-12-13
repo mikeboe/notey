@@ -238,7 +238,7 @@ fn a_session_runs_through_the_real_sidecar_and_broadcasts_its_state() {
     assert!(sink.events().iter().all(|e| notice(e).is_none()));
 
     let transcript = fs::read_to_string(f.transcript()).expect("transcript");
-    assert!(transcript.contains("status: done"), "{transcript}");
+    assert!(transcript.contains("transcription: done"), "{transcript}");
     assert!(transcript.contains("Me:** chunk 1"), "{transcript}");
     // stderr went to the log, tagged with the session, without transcript text.
     let log = f.log();

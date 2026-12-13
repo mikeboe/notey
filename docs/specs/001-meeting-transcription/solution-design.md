@@ -465,7 +465,7 @@ ENTITY: TranscriptLine (NEW)
   RENDER: "**[hh:mm:ss] Me:** text" | "**[hh:mm:ss] Them:** text" (local time)
 
 ENTITY: TranscriptFile (NEW, vault)
-  FRONTMATTER: source? (relative link), started, ended?, model, status: transcribing|done|recovered
+  FRONTMATTER: type ("Meeting Note"), title (file name without .md), source? (relative link), started, ended?, model, transcription: transcribing|done|recovered (not `status`: OKF reserves it)
   BODY: one TranscriptLine per paragraph (blank line between lines)
 
 ENTITY: ModelEntry (NEW, compiled-in catalog)
@@ -581,10 +581,10 @@ fn interleaves_me_and_them_by_start_time() {
 1. User clicks *Transcribe* (title row) with `meetings/weekly.md` open.
 2. Frontend (Transcript preparation): vault = vault of the note (these vault changes are idempotent and stay even if the start then fails, e.g. with MIC_DENIED; only the transcript file is created by the sidecar after a successful start); ensure `transcripts/`; `setIgnored(transcripts)`, `setExcluded(+transcripts)` if missing; name `2026-12-12 1430 Weekly.md`, made unique with ` 2`, ` 3` …; source link `../meetings/weekly.md`.
 3. Frontend calls `transcription_start`; backend spawns the sidecar, checks `hello`, sends `start`.
-4. Sidecar: writes session.json, creates the transcript with frontmatter (`status: transcribing`), opens sources, emits `started`; starts model load (or download) in parallel.
+4. Sidecar: writes session.json, creates the transcript with frontmatter (`transcription: transcribing`), opens sources, emits `started`; starts model load (or download) in parallel.
 5. Frontend opens the transcript to the side (read-only, derived) and shows the transcription bar in the source note's and the transcript's editor.
 6. Loop: frames → spool → chunker → engine queue → writer → `line` event + file append → watcher → tab refresh.
-7. Stop: sidecar closes sources, flushes chunker, drains the queue, writes `ended` + `status: done`, deletes the session directory, emits `finished`, exits.
+7. Stop: sidecar closes sources, flushes chunker, drains the queue, writes `ended` + `transcription: done`, deletes the session directory, emits `finished`, exits.
 
 ```mermaid
 sequenceDiagram
@@ -792,7 +792,7 @@ stateDiagram-v2
 ## Acceptance Criteria
 
 **Main Flow Criteria: PRD F1, F4, F5 – start, file, live view**
-- [ ] WHEN the user triggers *Transcribe* with a note open, THE SYSTEM SHALL create `transcripts/<YYYY-MM-DD HHmm> <title>.md` in that note's vault with frontmatter `source`, `started`, `model`, `status: transcribing` and open it read-only in the group to the right
+- [ ] WHEN the user triggers *Transcribe* with a note open, THE SYSTEM SHALL create `transcripts/<YYYY-MM-DD HHmm> <title>.md` in that note's vault with frontmatter `source`, `started`, `model`, `transcription: transcribing` and open it read-only in the group to the right
 - [ ] WHEN transcription starts without an open note, THE SYSTEM SHALL use `currentVault()` and name the file `<YYYY-MM-DD HHmm> Transcription.md` without `source`
 - [ ] IF the file name exists, THEN THE SYSTEM SHALL append ` 2`, ` 3`, … until unique
 - [ ] WHEN `transcripts/` is created, THE SYSTEM SHALL add `/transcripts/` to the vault's `.gitignore` and `transcripts` to `.notey.json` `excluded`
@@ -809,7 +809,7 @@ stateDiagram-v2
 - [ ] IF a transcription result is empty or whitespace, THEN THE SYSTEM SHALL write no line
 - [ ] THE SYSTEM SHALL pass no language hint so each chunk is transcribed in its detected language
 - [ ] WHERE echo cancellation is enabled, THE SYSTEM SHALL enable voice processing on the mic and set other-audio ducking to minimum
-- [ ] WHEN the user stops, THE SYSTEM SHALL transcribe the remaining audio, set `status: done` and `ended`, and delete the session's audio
+- [ ] WHEN the user stops, THE SYSTEM SHALL transcribe the remaining audio, set `transcription: done` and `ended`, and delete the session's audio
 
 **Error Handling Criteria: PRD F6, F7, F9**
 - [ ] IF the model is missing, THEN THE SYSTEM SHALL start capturing immediately, download with progress, verify sha256, and transcribe the backlog afterwards
@@ -817,7 +817,7 @@ stateDiagram-v2
 - [ ] IF microphone access is denied, THEN THE SYSTEM SHALL not start and explain how to grant it
 - [ ] IF the *Them* stream delivers only zeros for 60 s while *Me* has speech, THEN THE SYSTEM SHALL show the system-audio notice once and continue
 - [ ] IF the sidecar exits without `finished`, THEN THE SYSTEM SHALL offer *Finish transcription* immediately; IF Notey itself crashed, THEN at next launch
-- [ ] WHEN recovery completes, THE SYSTEM SHALL set `status: recovered` and delete the session's audio; WHEN the user discards, THE SYSTEM SHALL delete the audio and leave the transcript unchanged
+- [ ] WHEN recovery completes, THE SYSTEM SHALL set `transcription: recovered` and delete the session's audio; WHEN the user discards, THE SYSTEM SHALL delete the audio and leave the transcript unchanged
 - [ ] THE SYSTEM SHALL never store audio inside a vault
 
 **Edge Case Criteria: PRD F8, Should-haves**

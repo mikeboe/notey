@@ -23,10 +23,11 @@ fn frontmatter(source: Option<&str>) -> Frontmatter {
 
 const HEADER: &str = "---\n\
 type: \"Meeting Note\"\n\
+title: \"2026-12-12 1430 Weekly\"\n\
 source: \"../meetings/weekly.md\"\n\
 started: 2026-12-12T14:30:00+01:00\n\
 model: \"cohere-transcribe-2.0\"\n\
-status: transcribing\n\
+transcription: transcribing\n\
 ---\n";
 
 fn result(stream: Stream, hms: &str, text: &str) -> TranscriptLine {
@@ -78,9 +79,10 @@ fn source_is_omitted_when_absent() {
         f.contents(),
         "---\n\
          type: \"Meeting Note\"\n\
+         title: \"2026-12-12 1430 Weekly\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          model: \"cohere-transcribe-2.0\"\n\
-         status: transcribing\n\
+         transcription: transcribing\n\
          ---\n"
     );
 }
@@ -94,10 +96,11 @@ fn source_with_special_characters_is_quoted() {
         f.contents(),
         "---\n\
          type: \"Meeting Note\"\n\
+         title: \"2026-12-12 1430 Weekly\"\n\
          source: \"../a: b #1/\\\"quoted\\\" \\\\ back\\ttab\\x07.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          model: \"cohere-transcribe-2.0\"\n\
-         status: transcribing\n\
+         transcription: transcribing\n\
          ---\n"
     );
 }
@@ -369,11 +372,12 @@ fn finish_flushes_pending_in_start_order_and_sets_done_and_ended() {
         f.contents(),
         "---\n\
          type: \"Meeting Note\"\n\
+         title: \"2026-12-12 1430 Weekly\"\n\
          source: \"../meetings/weekly.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          ended: 2026-12-12T15:02:07+01:00\n\
          model: \"cohere-transcribe-2.0\"\n\
-         status: done\n\
+         transcription: done\n\
          ---\n\
          \n**[14:30:12] Me:** Hallo zusammen\n\
          \n**[14:30:15] Them:** Quick update from our side\n"
@@ -392,11 +396,12 @@ fn finish_recovered_sets_status_recovered() {
         f.contents(),
         "---\n\
          type: \"Meeting Note\"\n\
+         title: \"2026-12-12 1430 Weekly\"\n\
          source: \"../meetings/weekly.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          ended: 2026-12-12T14:45:00+01:00\n\
          model: \"cohere-transcribe-2.0\"\n\
-         status: recovered\n\
+         transcription: recovered\n\
          ---\n\
          \n**[14:30:12] Me:** Hallo\n"
     );
@@ -405,11 +410,12 @@ fn finish_recovered_sets_status_recovered() {
 /// The frontmatter after `finish(Done, 14:31:00)`.
 const DONE_1431: &str = "---\n\
 type: \"Meeting Note\"\n\
+title: \"2026-12-12 1430 Weekly\"\n\
 source: \"../meetings/weekly.md\"\n\
 started: 2026-12-12T14:30:00+01:00\n\
 ended: 2026-12-12T14:31:00+01:00\n\
 model: \"cohere-transcribe-2.0\"\n\
-status: done\n\
+transcription: done\n\
 ---\n";
 
 #[test]
@@ -540,11 +546,12 @@ fn finish_recreates_a_deleted_empty_transcript() {
         f.contents(),
         "---\n\
          type: \"Meeting Note\"\n\
+         title: \"2026-12-12 1430 Weekly\"\n\
          source: \"../meetings/weekly.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          ended: 2026-12-12T14:31:00+01:00\n\
          model: \"cohere-transcribe-2.0\"\n\
-         status: done\n\
+         transcription: done\n\
          ---\n"
     );
 }
@@ -658,7 +665,7 @@ fn open_existing_keeps_the_body_and_appends() {
         .expect("finish");
 
     let contents = f.contents();
-    assert!(contents.contains("status: recovered\n"));
+    assert!(contents.contains("transcription: recovered\n"));
     assert!(contents.ends_with("---\n\n**[14:30:12] Me:** Hallo\n\n**[14:30:20] Me:** Weiter\n"));
 }
 
@@ -689,6 +696,22 @@ fn finished_status_reads_the_frontmatter() {
         finished_status(&f.path).expect("read"),
         Some(FinishStatus::Done)
     );
-    fs::write(&f.path, "no frontmatter\nstatus: done\n").expect("write");
+    fs::write(&f.path, "no frontmatter\ntranscription: done\n").expect("write");
+    assert_eq!(finished_status(&f.path).expect("read"), None);
+}
+
+#[test]
+fn finished_status_reads_the_key_older_transcripts_used() {
+    let f = Fixture::new();
+    fs::write(
+        &f.path,
+        "---\nstarted: 2026-12-12T14:30:00+01:00\nstatus: recovered\n---\n",
+    )
+    .expect("write");
+    assert_eq!(
+        finished_status(&f.path).expect("read"),
+        Some(FinishStatus::Recovered)
+    );
+    fs::write(&f.path, "---\nstatus: transcribing\n---\n").expect("write");
     assert_eq!(finished_status(&f.path).expect("read"), None);
 }

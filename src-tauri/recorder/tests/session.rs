@@ -261,7 +261,7 @@ fn interleaves_me_and_them_by_start_time() {
     );
     // Ended at the end of the longest stream.
     assert!(contents.contains("ended: 2026-12-12T14:30:40+01:00\n"));
-    assert!(contents.contains("status: done\n"));
+    assert!(contents.contains("transcription: done\n"));
     assert!(
         !f.session_dir().exists(),
         "session dir removed after finish"
@@ -510,7 +510,7 @@ fn stop_drains_finishes_and_deletes_the_session_dir() {
     assert!(!f.session_dir().exists());
     assert!(f.sessions_dir().exists(), "only the session's own dir goes");
     let contents = f.contents();
-    assert!(contents.contains("status: done\n") && contents.contains("ended: "));
+    assert!(contents.contains("transcription: done\n") && contents.contains("ended: "));
     assert_eq!(body(&contents), "**[14:30:00] Me:** Bis gleich\n");
     let rest: Vec<_> = events.try_iter().collect();
     assert!(rest.contains(&Event::Finished {
@@ -596,7 +596,7 @@ fn an_engine_failure_keeps_the_spool_for_recovery() {
         detail: Some("the speech engine failed: no model".to_owned()),
     }));
     assert!(!events.iter().any(|e| matches!(e, Event::Finished { .. })));
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
     let record: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(f.session_dir().join("session.json")).expect("checkpoint kept"),
     )
@@ -664,7 +664,7 @@ fn a_spool_beside_the_vault_is_accepted() {
     .expect("a spool outside the vault is fine");
 
     assert_eq!(wait_session(session).expect("finishes"), FinishStatus::Done);
-    assert!(f.contents().contains("status: done\n"));
+    assert!(f.contents().contains("transcription: done\n"));
 }
 
 /// Scores `ok_calls` calls as silence, then fails every call.
@@ -855,7 +855,7 @@ fn a_panicking_capture_thread_does_not_stall_the_other_stream() {
         f.session_dir().join("session.json").exists(),
         "kept for recovery"
     );
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
     let rest: Vec<_> = events.try_iter().collect();
     assert!(
         !rest
@@ -919,7 +919,7 @@ fn crash_after(f: &mut Fixture, lines: usize) -> Vec<String> {
     let (session, _events) = f.start(sources, Box::new(engine)).expect("start");
     assert!(matches!(wait_session(session), Err(SessionError::Panicked)));
     assert!(f.session_dir().join("session.json").exists());
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
     assert_eq!(body(&f.contents()).matches("**[").count(), lines);
     let checkpoints = checkpoints.lock().expect("lock");
     checkpoints.clone()
@@ -988,7 +988,7 @@ fn recover_appends_only_the_missing_lines_with_live_timestamps() {
     // carries the time a live session gives it.
     assert_eq!(body(&contents), body(&live));
     assert_eq!(ended_line(&contents), ended_line(&live));
-    assert!(contents.contains("status: recovered\n"));
+    assert!(contents.contains("transcription: recovered\n"));
     assert!(!f.session_dir().exists(), "audio deleted after recovery");
     assert!(f.sessions_dir().exists());
     assert_eq!(
@@ -1042,11 +1042,12 @@ fn recovery_recreates_a_deleted_transcript_from_session_json() {
         f.contents(),
         "---\n\
          type: \"Meeting Note\"\n\
+         title: \"t\"\n\
          source: \"../meetings/weekly.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          ended: 2026-12-12T14:30:26+01:00\n\
          model: \"cohere-transcribe-2.0\"\n\
-         status: recovered\n\
+         transcription: recovered\n\
          ---\n\n\
          **[14:30:13] Them:** four\n\n\
          **[14:30:17] Me:** five\n\n\
@@ -1120,7 +1121,7 @@ fn a_failed_recovery_keeps_the_session_for_another_try() {
         Err(SessionError::EngineFailed)
     ));
     assert!(f.session_dir().join("session.json").exists());
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
     let (outcome, _) = recover_all(&f, &["four", "five", "six"]);
     assert_eq!(
         outcome.expect("second try recovers"),
@@ -1195,7 +1196,7 @@ fn a_finished_transcript_is_not_transcribed_again() {
     // As if the crash hit after the writer finished but before the session
     // dir was deleted: the transcript is complete.
     let finished = f.contents().replace(
-        "status: transcribing\n",
+        "transcription: transcribing\n",
         "ended: 2026-12-12T14:30:26+01:00\nstatus: done\n",
     );
     fs::write(f.transcript(), &finished).expect("write");
@@ -1340,7 +1341,7 @@ fn a_queued_chunk_whose_spool_cannot_be_read_back_keeps_the_session_for_recovery
         "one user-visible notice: {seen:?}"
     );
     assert!(!seen.iter().any(|e| matches!(e, Event::Finished { .. })));
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
     let record: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(f.session_dir().join("session.json")).expect("checkpoint kept"),
     )
@@ -1371,7 +1372,7 @@ fn a_closed_gate_keeps_the_session_for_recovery_without_engine_failed() {
             .any(|e| matches!(e, Event::Notice { .. } | Event::Finished { .. }))
     );
     assert!(f.session_dir().join("session.json").exists());
-    assert!(f.contents().contains("status: transcribing\n"));
+    assert!(f.contents().contains("transcription: transcribing\n"));
 }
 
 /// Answers every chunk with its length, so two runs over the same audio

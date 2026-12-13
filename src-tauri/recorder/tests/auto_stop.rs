@@ -272,7 +272,7 @@ fn fifteen_minutes_without_speech_stop_the_session_with_auto_stopped() {
     assert_eq!(wait_session(session).expect("finishes"), FinishStatus::Done);
 
     let contents = f.contents();
-    assert!(contents.contains("status: done\n"), "{contents}");
+    assert!(contents.contains("transcription: done\n"), "{contents}");
     assert!(!f.session_dir().exists());
     let rest: Vec<_> = events.try_iter().collect();
     assert!(rest.contains(&Event::Finished {
@@ -320,7 +320,7 @@ fn a_sleep_stops_the_session_and_audio_after_the_wake_is_not_transcribed() {
     wait_for(&events, |e| is_notice(e, NoticeCode::SleepStopped));
     assert_eq!(wait_session(session).expect("finishes"), FinishStatus::Done);
     let contents = f.contents();
-    assert!(contents.contains("status: done\n"), "{contents}");
+    assert!(contents.contains("transcription: done\n"), "{contents}");
     assert_eq!(body(&contents), "**[14:30:00] Me:** Vorher\n");
     // The stream ends with the 4 s delivered before the sleep.
     assert_eq!(ended_line(&contents), "ended: 2026-12-12T14:30:04+01:00");

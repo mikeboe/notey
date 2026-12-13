@@ -47,7 +47,7 @@
 //!
 //! [`StopHandle::stop`] (or every source ending) makes the capture threads
 //! cut their last chunks and finalise their WAVs; the controller drains its
-//! queue, finishes the transcript (`status: done`) and deletes the session
+//! queue, finishes the transcript (`transcription: done`) and deletes the session
 //! directory. If the engine failed or a capture thread died, the transcript
 //! stays `transcribing` and the session directory is kept for recovery.
 //!
@@ -224,7 +224,7 @@ pub struct Session {
 
 impl Session {
     /// Creates the session directory and `session.json`, the spool WAVs and
-    /// the transcript (`status: transcribing`), then starts capturing from
+    /// the transcript (`transcription: transcribing`), then starts capturing from
     /// `sources` (at most one per stream) and transcribing with `engine`.
     /// `make_scorer` makes each stream's fresh VAD.
     ///
