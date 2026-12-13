@@ -756,7 +756,7 @@ stateDiagram-v2
   - Rationale: privacy; clean validation; agent workflow
   - User confirmed: Yes (D1, D2, D5, D6, D16)
 
-- [x] ADR-6 Code signing: sign local builds with a stable self-signed code-signing certificate (created once in Keychain, e.g. "Notey Local"), set as `bundle.macOS.signingIdentity`; no notarization
+- [x] ADR-6 Code signing: sign local builds with a stable code-signing certificate set as `bundle.macOS.signingIdentity`; no notarization. Amended 2026-12-13 (user): the user's Developer ID Application certificate, by SHA-1; a self-signed "Notey Local" certificate (wizard) remains the option for others
   - Rationale: research shows TCC ties permissions to the signature; ad-hoc builds lose mic/system-audio permission on every rebuild, unsigned builds may not get a TCC identity at all. A self-signed identity costs nothing and keeps permissions across rebuilds. Under `tauri dev`, permissions go to the terminal/IDE instead
   - Trade-offs: one-time certificate setup, guided by a wizard script (created with the wizard skill during implementation); replaces "unsigned is fine" (D14)
   - User confirmed: Yes (2026-12-12)
