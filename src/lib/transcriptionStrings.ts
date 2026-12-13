@@ -79,7 +79,7 @@ export const TRANSCRIPTION_TEXT = {
     echoCancellationHint: "Keeps the other participants' voices coming from your speakers out of your own lines. Not needed with headphones.",
   },
 
-  // launch-time recovery offer (the only toast of the feature)
+  // launch-time recovery offer (a toast, one of the few; see TranscriptionRecovery.tsx)
   recoveryTitle: "An interrupted transcription was found",
   recoveryUntranscribed: "not transcribed yet",
   discardOnlyTitle: "Leftover transcription audio was found",

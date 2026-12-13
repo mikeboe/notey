@@ -13,8 +13,8 @@ function reportFailure(action: "finish" | "discard", err: TranscriptionError | n
 }
 
 /**
- * The launch-time offer to finish or discard interrupted transcriptions (T3.5), the only toast of
- * the feature: one session at a time, recoverable ones first, never while a session runs (it is
+ * The launch-time offer to finish or discard interrupted transcriptions (T3.5), the launch toast of
+ * the feature (the others are failed actions, only when no session runs): one session at a time, recoverable ones first, never while a session runs (it is
  * hidden when one starts and offered again after it). Closing the toast skips the session until
  * the next launch; discarding asks first.
  */

@@ -91,9 +91,9 @@ None. Notey is a personal tool in this phase; the downstream agent is a consumer
 - **User Story:** As the consultant, I want to start transcription with one action from the title row or the command palette, and stop it from the note or the command palette, so that capturing a meeting needs no preparation.
 - **Acceptance Criteria (Gherkin Format):**
   - [ ] Given a note is open, When the user clicks *Transcribe* in the title row (next to the edit/split/preview switch), Then transcription starts with that note as the source and a *transcription bar* with elapsed time appears inside the note's editor within 2 seconds
-  - [ ] Given no note is open, When the user runs *Start transcription* from the command palette, Then transcription starts without a source note in the window's current vault (the vault of the last opened note, otherwise the first vault)
+  - [ ] Given no note is open, When the user runs *Start transcription* from the command palette, Then transcription starts without a source note in the window's current vault (`currentVault()`: the vault of the open note, otherwise the first vault)
   - [ ] Given transcription is running, When the user clicks stop in the transcription bar or runs *Stop transcription*, Then audio capture ends, the remaining audio is transcribed and the transcript is marked done
-  - [ ] Given transcription is running in one window, When the user tries to start another one in any window (the *Transcribe* button or the command palette), Then no second transcription starts and Notey opens or focuses the running transcript
+  - [ ] Given transcription is running in one window, When the user tries to start another one in any window (the *Transcribe* button or the command palette), Then no second transcription starts and Notey opens or focuses the running transcript; when the running transcript belongs to another window's vaults, the clicked note's transcription bar says "A transcription is running in another window" (no cross-window focus), ⌘K *Start transcription* with no note open does nothing visible (no toast while a session runs), and the title-row button is disabled without an open note and not enabled during a session (unchanged look)
   - [ ] Given any UI text of this feature, When it is shown to the user, Then it says "transcription"/"transcribe", never "recording"
   - [ ] Given transcription is running, When the user shares their screen, Then the window chrome (title row, status bar, toolbar button) looks the same as when no transcription runs; transcription state is shown only in the transcription bar inside the source note and the transcript
   - [ ] Given transcription is running and a notice arises (e.g. no system audio, download failed, auto-stop), When it is shown, Then it appears inside the transcription bar, not as a pop-up toast
@@ -243,7 +243,7 @@ Notey has no telemetry and none is added. Metrics are read from local data:
 ### Constraints
 - macOS 14.4 or later on Apple Silicon only.
 - Fully offline transcription; no cloud services.
-- Personal use: builds are unsigned; macOS may ask for permissions again after a rebuild.
+- Personal use: local builds are signed with a self-signed "Notey Local" certificate (ADR-6), so macOS keeps permissions across rebuilds; no notarisation.
 - Model download of roughly 0.5–2.5 GB on first use.
 - macOS always shows its own orange microphone indicator in the menu bar while the mic is in use; Notey cannot hide it.
 - German law: recording non-public conversations without consent is punishable (§201 StGB); informing participants is the user's responsibility.
@@ -261,7 +261,7 @@ Notey has no telemetry and none is added. Metrics are read from local data:
 | System-audio capture is harder than expected | High | Medium | Mic-only works independently; capture can be swapped for a small native helper without changing the rest |
 | Model too slow for live text on smaller Macs | Medium | Low | Nano model selectable; backlog is processed in order, nothing is lost |
 | Echo makes participants appear as *Me* on speakers | Medium | Medium | Echo cancellation on by default; deduplication parked |
-| Permissions reset after rebuilds (unsigned) | Low | High | Clear permission notices; accepted for personal use |
+| Permissions reset after rebuilds (self-signed certificate missing or changed) | Low | High | Stable "Notey Local" certificate (ADR-6); clear permission notices |
 | Crash loses meeting content | High | Low | Audio kept until transcribed; recovery on next launch |
 | Accidental transcription of unconsenting participants | Medium | Low | Transcription bar inside the notes; macOS's own microphone indicator in the menu bar stays visible; consent is the user's responsibility |
 | Transcription state visible to others while screen sharing | Medium | Medium | No state in window chrome; bar only inside the notes (D18) |

@@ -20,7 +20,7 @@ phase: 3
 - `[ref: requirements/F1, F4, F5, F6, F9]`
 
 **Key Decisions**:
-- D18: window chrome never changes; state, notices and actions live in the transcription bar of the source note and the transcript; toasts only for the recovery offer at launch.
+- D18: window chrome never changes; state, notices and actions live in the transcription bar of the source note and the transcript; no toasts while a session runs; toasts only for the launch recovery offer, a failed start with no note open and no session running, and failed recovery actions when no session runs.
 - Read-only is derived from store state (`transcription.transcriptPath === tab.path`), not stored on tabs.
 - Events are broadcast with `app.emit` to all windows; one session per app.
 - The supervisor compiles on every platform so it can be tested on Linux; `transcription_available` is true only on macOS arm64 with the sidecar present — or in debug builds when `NOTEY_RECORDER_PATH` points to a sidecar binary (development and tests with `--test-sources`).

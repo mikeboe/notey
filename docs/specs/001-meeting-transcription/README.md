@@ -5,8 +5,8 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-12 |
-| **Current Phase** | Ready for implementation |
-| **Last Updated** | 2026-12-12 |
+| **Current Phase** | In implementation (phases 1–3 done; phase 4–5 Mac-only parts pending) |
+| **Last Updated** | 2026-12-13 |
 
 ## Documents
 
@@ -80,6 +80,15 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | A failed start while no session runs and no note is open (⌘K no-source start) is shown as a toast — D18 forbids chrome/toasts that reveal a running session, and none runs. Recovery-toast action failures also toast (only when no session runs) | T3.3 open question; Class A |
 | 2026-12-13 | The macOS setting name "Screen & System Audio Recording" is the one allowed occurrence of "record" in UI strings (quoted OS label) | Wording rule exception; Class A |
 | 2026-12-13 | Recovery offer: a launch-toast session whose Finish fails is not offered again until the next launch (once per launch); `answering` is cleared when `recover` resolves because the supervisor emits `state` before the command returns (reserve) | T3.3–T3.5 review nits; Class A |
+| 2026-12-13 | macOS bundle keeps Tauri's hardened runtime and adds `Entitlements.plist` (`com.apple.security.device.audio-input`); if library validation blocks the self-signed sidecar on the Mac, add `cs.disable-library-validation` (Mac checklist). `build:recorder` uses `--locked` | T4.1; not in the plan but required for mic access under the hardened runtime. Class A |
+| 2026-12-13 | Phase-3 drift: when the running transcript belongs to another window's vaults, the clicked note's bar says "A transcription is running in another window" (no cross-window focus); ⌘K Start with no note open does nothing visible (no toast while a session runs); the title-row button is disabled without an open note and not enabled during a session | PRD F1 AC4 and SDD amended; D18 requires an unchanged look. Class A |
+| 2026-12-13 | Phase-3 drift: with the feature off, `transcription_status` returns null and `transcription_pending_sessions` returns [] instead of UNAVAILABLE | Callers poll them at startup on every platform; SDD amended. Class A |
+| 2026-12-13 | Phase-3 drift: extra error codes INTERNAL (blocking task failed); SPAWN_FAILED from models and discard; PROTOCOL_MISMATCH from discard; recover can return start's codes (shares launch) | SDD command list amended. Class A |
+| 2026-12-13 | Toast rule settled: no toasts while a session runs; toasts only for the launch recovery offer, for a failed start with no note open and no session running, and for failed recovery actions when no session runs; no finished toast | SDD, plan/phase-3.md and code comments aligned with the 2026-12-13 rows above. Class A |
+| 2026-12-13 | Phase-3 drift, extras kept: "running in another window" message; Settings refreshes models on phase change; pending sessions are offered only in the launch window and re-offered after a webview reload; excluding transcripts/ the first time can rebuild the vault-root index.md when auto-index is on | Harmless or useful; Class A |
+| 2026-12-13 | Open nit: model display names are duplicated in TS (transcription.ts) and recorder/src/models.rs; the frontend ignores ModelInfo.name | Accepted; left for the quality loop. Class A |
+| 2026-12-13 | Phase-3 drift: non-fatal sidecar errors WRITE_FAILED/CAPTURE_FAILED will be surfaced as a bar notice (quality goal "every failure has a notice"); SOURCE_FAILED/SPOOL_FAILED/VAD_FAILED/CLEANUP_FAILED stay log-only | Not yet implemented; Class A |
+| 2026-12-13 | Phase-3 drift: an interrupted/failed/ended state when the transcript tab is closed is offered via the recovery toast (no session runs) | Bar is gone with the tab; the pending list covers it. Class A |
 
 ## Context
 

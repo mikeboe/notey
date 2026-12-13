@@ -210,7 +210,7 @@ data:
 ```bash
 Install: npm install
 Dev:     npm run tauri dev        # desktop app (beforeDevCommand: npm run dev)
-Test:    npm test && (cd src-tauri && cargo test --workspace)
+Test:    npm test && (cd src-tauri && cargo test --workspace)   # on macOS run `npm run build:recorder` once first: tauri-build needs the externalBin for any cargo build of the notey crate
 Lint:    (none configured; tsc runs in npm run build)
 Build:   npm run tauri build      # beforeBuildCommand: npm run build
 New:     npm run build:recorder   # NEW: node script; if process.platform === 'darwin' && process.arch === 'arm64': cargo build -p notey-recorder --profile release-recorder (panic = "unwind"; output in target/release-recorder/) and copy to src-tauri/binaries/notey-recorder-aarch64-apple-darwin; otherwise exits 0 without building
@@ -273,7 +273,7 @@ graph LR
 | S1 | Sidecar protocol (Transcription supervisor ↔ Session controller) | JSON lines; sidecar sends `hello` first; commands `start`, `stop`, `discard`, `recover`, `status`, `retry`; events per Interface Specifications; invariant: one session per sidecar process; error mode: process exit without `finished` ⇒ session interrupted (except a reported `SESSION_FAILED`, see Error Handling) | New | In | Yes |
 | S2 | Audio source | `frames()` stream of `(stream: Me\|Them, t0_samples, Vec<f32>)` at 16 kHz mono, plus `level` and `device_changed` notifications; errors: `PermissionDenied` (mic), `Unavailable` | New | In | Yes (fake: WAV-file source) |
 | S3 | Speech engine | `transcribe(chunk: &[f32]) -> Result<{text, language}>`; one call at a time; `load(model_path)` may take up to 180 s on first Metal use | New | In | Yes (fake: scripted engine) |
-| S4 | Transcription backend API (`backend.ts` wrapper + Tauri commands) | `transcription.available`, `start`, `stop`, `status`, `models`, `recover`, `discard`, event subscription; gated to macOS ARM in Tauri | New | In | No (thin) |
+| S4 | Transcription backend API (`backend.ts` wrapper + Tauri commands) | `transcription.available`, `start`, `stop`, `status`, `models`, `pendingSessions`, `recover`, `discard`, `retryDownload`, event subscription; gated to macOS ARM in Tauri | New | In | No (thin) |
 | S5 | Store vault helpers (`setIgnored`, `setExcluded`, `currentVault`, `openFile`) | As today | Existing | In — reused, unchanged | No |
 | S6 | Tabs model | New `openToSide(path)`; read-only derived from store state (`transcription.transcriptPath === tab.path`), not stored on the tab | Existing | In | Yes (tabs.test.ts) |
 | S7 | Vault watcher, OKF validation, git panel | As today | Existing | Out — held stable | — |
@@ -288,16 +288,18 @@ Seam S2 is the one that varies (real mic/tap vs. WAV fake vs. a possible Swift h
 ├── src-tauri/
 │   ├── Cargo.toml                 # MODIFY: add [workspace] members = [".", "recorder", "recorder-protocol"]; depend on notey-recorder-protocol
 │   ├── Info.plist                 # NEW: NSMicrophoneUsageDescription, NSAudioCaptureUsageDescription
+│   ├── Entitlements.plist         # NEW: hardened-runtime entitlement com.apple.security.device.audio-input
 │   ├── tauri.macos.conf.json      # NEW: bundle.externalBin, minimumSystemVersion 14.4, signingIdentity (ADR-6)
 │   ├── binaries/                  # NEW (gitignored): notey-recorder-aarch64-apple-darwin
 │   ├── resources/                 # NEW: silero-vad-v6.2-F32.gguf (≈1.2 MB, MIT, copied from Handy src-tauri/resources/models/); listed in tauri.macos.conf.json bundle.resources; the backend resolves it via app.path().resource_dir() and passes it as vadPath
 │   ├── recorder-protocol/         # NEW crate: protocol command/event types only (serde); used by both Notey's backend and the sidecar
+│   │   └── src/spool.rs           # NEW: session listing shared with the backend (feature `spool`)
 │   └── recorder/
 │       ├── Cargo.toml             # NEW
 │       └── src/
 │           ├── main.rs            # NEW: stdout/stderr setup, protocol loop, CLI subcommand `models`
 │           ├── session.rs         # NEW: Session controller, session.json, auto-stop, sleep detection
-│           ├── source/            # NEW: AudioSource trait; mic.rs + system.rs (cfg macOS); wav.rs (fake/recovery)
+│           ├── source/            # NEW: AudioSource trait; mic.rs + system.rs (cfg macOS); wav.rs (fake/recovery); zeros.rs + zero_watch.rs (silent system-audio detection)
 │           ├── spool.rs           # NEW
 │           ├── chunker.rs, vad.rs # NEW: ported from Handy (MIT notice), retuned
 │           ├── engine.rs          # NEW: SpeechEngine trait + transcribe-cpp impl
@@ -309,7 +311,8 @@ Seam S2 is the one that varies (real mic/tap vs. WAV fake vs. a possible Swift h
 ```
 src-tauri/src/
 ├── lib.rs                         # MODIFY: mod transcription; manage state; commands; RunEvent::ExitRequested; window-destroyed unaffected
-└── transcription.rs               # NEW (compiles everywhere; gated at runtime: available only on macOS+aarch64 with the sidecar, or debug + NOTEY_RECORDER_PATH)
+├── transcription.rs               # NEW (compiles everywhere; gated at runtime: available only on macOS+aarch64 with the sidecar, or debug + NOTEY_RECORDER_PATH)
+└── transcription/                 # NEW: supervisor.rs (sidecar supervisor), log.rs (transcription.log), pending.rs (pending-session listing), tests.rs
 ```
 
 **Component**: Notey frontend
@@ -317,15 +320,20 @@ src-tauri/src/
 src/
 ├── lib/backend.ts                 # MODIFY: `transcription` wrapper with `available`
 ├── lib/transcription.ts           # NEW: pure helpers (file naming, uniqueness, frontmatter reading), zustand slice or store section
-├── lib/transcription.test.ts      # NEW
+├── lib/transcription.test.ts      # NEW (+ transcription.store.test.ts, transcription.settings.test.ts)
+├── lib/transcriptionStrings.ts    # NEW: all UI strings of the feature
 ├── lib/store.ts                   # MODIFY: transcription state, prepare + start/stop actions, settings keys
 ├── lib/tabs.ts (+ tabs.test.ts)   # MODIFY: openToSide
 ├── components/editor/EditorGroups.tsx  # MODIFY: pass readOnly to MarkdownEditor
 ├── components/editor/TranscriptionBar.tsx # NEW: slim bar at the top of the editor of the source note and the transcript (timer, levels, phase, notices, stop)
+├── components/TranscriptionRecovery.tsx # NEW: launch-time recovery toast (Finish / Discard)
+├── components/confirmDiscard.ts   # NEW: discard confirmation
 ├── App.tsx                        # MODIFY: neutral Transcribe button in title row (no state change)
 ├── components/CommandPalette.tsx  # MODIFY: Start/Stop transcription commands
 └── components/SettingsDialog.tsx  # MODIFY: Transcription section
 package.json                       # MODIFY: build:recorder script, wired into beforeDevCommand/beforeBuildCommand on macOS
+scripts/build-recorder.mjs         # NEW: builds the sidecar (profile release-recorder) into src-tauri/binaries
+scripts/setup-signing-certificate.sh # NEW: wizard creating the "Notey Local" certificate (ADR-6)
 ```
 
 ### MECE Check: Components
@@ -374,8 +382,8 @@ Vault:
 **Tauri commands (frontend → Notey backend)**
 ```yaml
 transcription_available: () -> bool                     # false unless macOS + aarch64 and sidecar present (debug builds: NOTEY_RECORDER_PATH)
-# every other command fails with UNAVAILABLE when the feature is off; errors are {code, detail?, transcriptPath?}
-transcription_models: () -> [{id, name, bytes, downloaded: bool}]   # errors: MODELS_FAILED (30 s deadline)
+# when the feature is off, every other command fails with UNAVAILABLE except `transcription_status` (returns null) and `transcription_pending_sessions` (returns []); errors are {code, detail?, transcriptPath?}; any command that runs blocking work can also fail with INTERNAL (the worker task panicked or was cancelled)
+transcription_models: () -> [{id, name, bytes, downloaded: bool}]   # errors: MODELS_FAILED (30 s deadline), SPAWN_FAILED
 transcription_start:
   request: {transcriptPath: abs string, source?: string (relative from transcript), model: "cohere-transcribe-2.0"|"cohere-transcribe-2.0-nano", echoCancellation: bool}
   response: {sessionId}
@@ -383,8 +391,8 @@ transcription_start:
 transcription_stop: () -> ()                            # resolves once `stop` is written (no ack in the protocol); completion is signalled by `finished` or `error`; no session → no-op
 transcription_status: () -> null | {sessionId, transcriptPath, startedAt, phase: "starting"|"downloading"|"transcribing"|"finishing", backlogSeconds, streams: {me: bool, them: bool}}
 transcription_pending_sessions: () -> [{sessionId, transcriptPath: string|null, startedAt: string|null, untranscribedSeconds, discardOnly: bool, audioBytes?}]   # recoverable first, then discard-only (unreadable session.json) by id; running session excluded; one shared implementation with the sidecar (notey-recorder-protocol, feature `spool`)
-transcription_recover: (sessionId) -> ()                 # errors: RECOVER_FAILED (incl. discard-only), SESSION_BUSY, ALREADY_RUNNING
-transcription_discard: (sessionId) -> ()                 # errors: DISCARD_FAILED, SESSION_BUSY
+transcription_recover: (sessionId) -> ()                 # errors: RECOVER_FAILED (incl. discard-only), SESSION_BUSY, ALREADY_RUNNING, plus every start error (recover shares the launch path: SPAWN_FAILED, PROTOCOL_MISMATCH, START_FAILED, INTERRUPTED, fatal sidecar codes)
+transcription_discard: (sessionId) -> ()                 # errors: DISCARD_FAILED, SESSION_BUSY, SPAWN_FAILED, PROTOCOL_MISMATCH
 transcription_confirm_quit: (choice: "stop_and_finish"|"cancel") -> ()
 transcription_retry_download: () -> ()                  # resolves once `retry` is written (no ack); errors: NO_SESSION; a sidecar NOTHING_TO_RETRY is only logged — the bar's Retry button is shown only after DOWNLOAD_FAILED
 ```
@@ -571,6 +579,7 @@ sequenceDiagram
     User->>UI: Transcribe
     UI->>Vault: transcripts/, .gitignore, .notey.json
     UI->>Sup: transcription_start
+    Sup-->>UI: transcription://state (starting, at reservation)
     Sup->>Rec: spawn, hello, start
     Rec->>Vault: create transcript (status transcribing)
     Rec-->>Sup: started
@@ -658,15 +667,15 @@ ALGORITHM: Recovery
 ### User Interface & UX (if applicable)
 
 **Information Architecture:**
-- Entry points: title-row *Transcribe* button (next to the view switch; neutral icon, identical look whether or not a session runs — clicking it while running opens or focuses the running transcript instead of starting a second one), ⌘K *Start transcription* / *Stop transcription* (shown via `when`), Settings → *Transcription*.
+- Entry points: title-row *Transcribe* button (next to the view switch; neutral icon, identical look whether or not a session runs — clicking it while running opens or focuses the running transcript instead of starting a second one; if that transcript belongs to another window's vaults, the clicked note's bar says "A transcription is running in another window" and no window is focused; the button is disabled without an open note and is not enabled during a session, since D18 requires an unchanged look; ⌘K *Start transcription* with no note open in that case does nothing visible, as no toast appears while a session runs), ⌘K *Start transcription* / *Stop transcription* (shown via `when`), Settings → *Transcription*.
 - **Discretion (D18):** no transcription state in the title row or status bar. State lives in the *transcription bar*, a slim strip rendered by NoteView above the editor content (UI only, never written to the file) of the source note and of the transcript. Without a source note, only the transcript shows it. Muted colours, no red, no animation.
 - The transcript opens in the group to the right of the source note (the right neighbour if one exists; else a new group if under MAX_GROUPS; else the left neighbour — the transcript never hides the source note, and focus stays on the source).
 
-**Design System:** existing shadcn/Base UI components (Button, Tooltip, AlertDialog for quit, notices inside the transcription bar while a session runs, sonner toasts only outside a session (recovery at launch, finished), Select + Switch in Settings); lucide icons (`AudioLines` for transcribe, `Square` for stop).
+**Design System:** existing shadcn/Base UI components (Button, Tooltip, AlertDialog for quit, notices inside the transcription bar while a session runs, sonner toasts only outside a session (launch recovery offer; failed start with no note open; failed recovery actions), Select + Switch in Settings); lucide icons (`AudioLines` for transcribe, `Square` for stop).
 
 **Interaction Design:**
 - State: `transcription` slice in the store fed by `transcription://state`; on webview reload the frontend calls `transcription_status` to rehydrate.
-- After a session ends, the transcript's transcription bar stays visible in a finished state until dismissed (×) or the tab is closed: "Transcription finished", or the reason (`AUTO_STOPPED`, `SLEEP_STOPPED`) or, for `INTERRUPTED`, *Finish transcription* / *Discard*. The source note's bar disappears at the end. Toasts are used only for the recovery offer at launch (no session running).
+- After a session ends, the transcript's transcription bar stays visible in a finished state until dismissed (×) or the tab is closed: "Transcription finished", or the reason (`AUTO_STOPPED`, `SLEEP_STOPPED`) or, for `INTERRUPTED`, *Finish transcription* / *Discard*. The source note's bar disappears at the end. There is no finished toast. Toasts are used only when no session runs: the recovery offer at launch, a failed start with no note open (⌘K), and a failed recovery action.
 - Feedback (transcription bar): small muted dot + "Transcribing 00:12:31" + two small level bars (Me/Them) + stop button; phase text "Downloading model 43 %" / "Finishing…"; notices with their actions (Retry, Stop) inline.
 - Accessibility: buttons have labels ("Start transcription", "Stop transcription"); the transcription bar has `aria-live="polite"` for phase changes only.
 
@@ -690,10 +699,14 @@ stateDiagram-v2
     Idle --> Starting: Transcribe
     Starting --> Transcribing: started
     Starting --> Idle: MIC_DENIED / SPAWN_FAILED
+    Starting --> Idle: died with kept audio, Finish / Discard in the source note's bar
     Transcribing --> Finishing: Stop / auto-stop / sleep / quit-finish
     Finishing --> Idle: finished
     Transcribing --> Interrupted: sidecar died
-    Interrupted --> Finishing: Finish transcription
+    Transcribing --> Failed: SESSION_FAILED
+    Failed --> Starting: Finish transcription
+    Failed --> Idle: Discard
+    Interrupted --> Starting: Finish transcription (recover)
     Interrupted --> Idle: Discard
 ```
 
