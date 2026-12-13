@@ -10,7 +10,7 @@
       "resources/silero-vad-v6.2-F32.gguf": "resources/silero-vad-v6.2-F32.gguf"
     },
     "macOS": {
-      "signingIdentity": "Notey Local",
+      "signingIdentity": "0BCE74852B9E85AE75B1088F799638F9FD7BD488",
       "entitlements": "Entitlements.plist"
     }
   }
