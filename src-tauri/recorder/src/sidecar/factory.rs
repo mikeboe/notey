@@ -40,21 +40,92 @@ pub trait SourceFactory: Send {
     ) -> Result<Vec<Box<dyn AudioSource>>, CaptureError>;
 }
 
-/// The platform's microphone and system audio.
+/// The platform's microphone and system audio: on macOS 14.4+ the
+/// AVAudioEngine microphone and a process tap; elsewhere unavailable.
 #[derive(Debug, Default)]
 pub struct SystemSources;
 
 impl SourceFactory for SystemSources {
+    #[cfg(target_os = "macos")]
+    fn sources(
+        &mut self,
+        request: &SourceRequest,
+    ) -> Result<Vec<Box<dyn AudioSource>>, CaptureError> {
+        macos::sources(request)
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn sources(
         &mut self,
         _request: &SourceRequest,
     ) -> Result<Vec<Box<dyn AudioSource>>, CaptureError> {
-        // shortcut: no real capture yet on any platform; upgrade trigger:
-        // T4.x adds the macOS microphone and process-tap sources here.
         Err(CaptureError {
             code: "CAPTURE_UNAVAILABLE",
             detail: "audio capture is not available on this platform".to_owned(),
         })
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::time::Instant;
+
+    use log::warn;
+    use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+
+    use super::{CaptureError, SourceRequest};
+    use notey_recorder_protocol::Stream;
+
+    use crate::source::{
+        AudioSource, FailedSource, MicError, MicSource, SystemSource, prepare_hal,
+    };
+
+    /// Process taps need 14.2; the feature's minimum is 14.4 (CON-1).
+    const MINIMUM: NSOperatingSystemVersion = NSOperatingSystemVersion {
+        majorVersion: 14,
+        minorVersion: 4,
+        patchVersion: 0,
+    };
+
+    /// *Me* always (its failure fails the start: `MIC_DENIED` or
+    /// `CAPTURE_UNAVAILABLE`); *Them* from the process tap. A tap that
+    /// cannot be created still yields a *Them* source, one that fails on its
+    /// first call: the session ends *Them* with `SOURCE_FAILED` (log) and
+    /// `notice SYSTEM_AUDIO_UNAVAILABLE` (bar) and goes on
+    /// with *Me*, exactly as when the tap fails after the start gave up
+    /// waiting for it.
+    pub(super) fn sources(
+        request: &SourceRequest,
+    ) -> Result<Vec<Box<dyn AudioSource>>, CaptureError> {
+        let unavailable = |detail: String| CaptureError {
+            code: "CAPTURE_UNAVAILABLE",
+            detail,
+        };
+        if !NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(MINIMUM) {
+            return Err(unavailable(
+                "transcription needs macOS 14.4 or later".to_owned(),
+            ));
+        }
+        prepare_hal();
+        // Both streams count from the same instant, so their positions
+        // compare.
+        let origin = Instant::now();
+        let me = MicSource::open(request.echo_cancellation, origin).map_err(|e| match e {
+            MicError::Denied(detail) => CaptureError {
+                code: "MIC_DENIED",
+                detail,
+            },
+            MicError::Unavailable(detail) => unavailable(detail),
+        })?;
+        let them: Box<dyn AudioSource> = match SystemSource::open(&request.exclude_pids, origin) {
+            Ok(them) => Box::new(them),
+            Err(e) => {
+                warn!("system audio unavailable, transcribing the microphone only: {e}");
+                Box::new(FailedSource::new(Stream::Them, e))
+            }
+        };
+        let sources: Vec<Box<dyn AudioSource>> = vec![Box::new(me), them];
+        Ok(sources)
     }
 }
 
@@ -371,8 +442,9 @@ mod tests {
         assert_eq!(delivered, 2000);
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn system_sources_are_unavailable_until_real_capture_exists() {
+    fn system_sources_are_unavailable_off_macos() {
         let request = SourceRequest {
             echo_cancellation: true,
             exclude_pids: vec![],

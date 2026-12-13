@@ -455,6 +455,23 @@ describe("non-fatal sidecar errors as notices (every failure has a notice)", () 
     expect(message(one)).toBe("Audio capture stopped — the audio so far is kept to finish later");
   });
 
+  it("shows a failed system-audio source as a dismissible notice that says Me goes on", () => {
+    const s = run(running(), { event: "transcription://notice", payload: { code: "SYSTEM_AUDIO_UNAVAILABLE", detail: "tap gone" } });
+    const v = barFor(s, T);
+    expect(v?.kind === "running" && v.notices).toEqual([
+      {
+        code: "SYSTEM_AUDIO_UNAVAILABLE",
+        message: `System audio can't be transcribed — only your microphone is used. If others are speaking, allow Notey under ${MACOS_SYSTEM_AUDIO_SETTING}`,
+        retry: false,
+        dismissible: true,
+      },
+    ]);
+    const text = noticeMessage("SYSTEM_AUDIO_UNAVAILABLE", { me: true, them: true });
+    expect(text).toMatch(/transcribe/);
+    // Nothing is kept for later: the session simply goes on with the microphone.
+    expect(text).not.toMatch(/kept|later/i);
+  });
+
   it("shows them as dismissible notices in both bars", () => {
     const s = run(
       running(),

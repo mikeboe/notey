@@ -729,6 +729,9 @@ fn zeros_as_test_system_audio_transcribe_me_only() {
     assert!(f.body().ends_with("Me:** hello\n"), "{}", f.body());
 }
 
+// On macOS the sidecar has real capture (and would open the mic and a
+// process tap); there it is covered by the manual checklist instead.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn without_test_sources_capture_is_unavailable_here() {
     let f = Fixture::new();

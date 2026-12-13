@@ -132,6 +132,9 @@ const RECOVERY_QUEUE_SAMPLES: u64 = 60 * SAMPLE_RATE as u64;
 /// How often a waiting recovery capture thread looks at its queue again.
 const QUEUE_POLL: Duration = Duration::from_millis(10);
 
+/// The `SYSTEM_AUDIO_UNAVAILABLE` notice's detail (SDD wording).
+const SYSTEM_AUDIO_UNAVAILABLE_DETAIL: &str = "System audio can't be transcribed — only your microphone is used. If others are speaking, allow Notey under Screen & System Audio Recording";
+
 /// The `SYSTEM_AUDIO_SILENT` notice's detail (SDD wording).
 const SYSTEM_AUDIO_SILENT_DETAIL: &str = "No system audio received — if others are speaking, allow Notey under Screen & System Audio Recording";
 
@@ -709,10 +712,7 @@ impl<S: SpeechScorer> Capture<S> {
                     {
                         if let Err(e) = source.rebuild() {
                             warn!("[{}] {:?} source rebuild failed: {e}", self.id, self.stream);
-                            self.send(Msg::Failed {
-                                code: "SOURCE_FAILED",
-                                detail: e.to_string(),
-                            });
+                            self.source_failed(&e);
                             break;
                         }
                         zeros.watch.rebuilt();
@@ -721,10 +721,7 @@ impl<S: SpeechScorer> Capture<S> {
                 Ok(None) => break,
                 Err(e) => {
                     warn!("[{}] {:?} source failed: {e}", self.id, self.stream);
-                    self.send(Msg::Failed {
-                        code: "SOURCE_FAILED",
-                        detail: e.to_string(),
-                    });
+                    self.source_failed(&e);
                     break;
                 }
             }
@@ -733,6 +730,23 @@ impl<S: SpeechScorer> Capture<S> {
         drop(source);
         self.finish();
         guard.disarm();
+    }
+
+    /// The source ended with `e`: `SOURCE_FAILED` for the log, and for the
+    /// *Them* stream of a live two-stream session also `notice
+    /// SYSTEM_AUDIO_UNAVAILABLE` for the bar (user decision 2026-12-13; a
+    /// failing *Me* stays log-only).
+    fn source_failed(&self, e: &SourceError) {
+        self.send(Msg::Failed {
+            code: "SOURCE_FAILED",
+            detail: e.to_string(),
+        });
+        if self.zeros.is_some() {
+            self.send(Msg::Notice {
+                code: NoticeCode::SystemAudioUnavailable,
+                detail: SYSTEM_AUDIO_UNAVAILABLE_DETAIL.to_owned(),
+            });
+        }
     }
 
     /// Lines frames up with the stream: a gap becomes silence (so spool

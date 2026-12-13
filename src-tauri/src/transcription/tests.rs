@@ -507,6 +507,45 @@ fn non_fatal_write_and_capture_errors_become_notices_of_the_running_session() {
 
 #[test]
 #[cfg(unix)]
+fn a_failed_system_audio_source_reaches_the_bar_as_a_notice() {
+    // The sidecar reports a failed Them source twice: SOURCE_FAILED (log)
+    // and notice SYSTEM_AUDIO_UNAVAILABLE, which the bar shows.
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"started\"}}'\n\
+         echo '{{\"event\":\"error\",\"code\":\"SOURCE_FAILED\",\"detail\":\"tap gone\"}}'\n\
+         echo '{{\"event\":\"notice\",\"code\":\"SYSTEM_AUDIO_UNAVAILABLE\",\"detail\":\"only the microphone\"}}'\n\
+         read cmd\necho '{{\"event\":\"finished\",\"status\":\"done\"}}'\nexit 0\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    sup.start(f.request()).expect("start");
+    let unavailable = sink
+        .wait_for(|e| notice(e) == Some(NoticeKind::Notice(NoticeCode::SystemAudioUnavailable)));
+    let SupervisorEvent::Notice(unavailable) = unavailable else {
+        unreachable!()
+    };
+    assert_eq!(unavailable.detail.as_deref(), Some("only the microphone"));
+    let json = serde_json::to_value(&unavailable).expect("notice json");
+    assert_eq!(json["code"], "SYSTEM_AUDIO_UNAVAILABLE", "{json}");
+
+    // The session goes on (Me only) until it is stopped.
+    assert!(sup.status().is_some());
+    sup.stop().expect("stop");
+    sink.wait_for(|e| matches!(e, SupervisorEvent::Finished(_)));
+    let notices: Vec<_> = sink.events().iter().filter_map(notice).collect();
+    assert_eq!(
+        notices,
+        [NoticeKind::Notice(NoticeCode::SystemAudioUnavailable)],
+        "SOURCE_FAILED itself stays in the log"
+    );
+    assert!(f.log().contains("sidecar error SOURCE_FAILED: tap gone"));
+}
+
+#[test]
+#[cfg(unix)]
 fn a_non_fatal_error_before_started_does_not_fail_the_start() {
     let f = Fixture::new();
     let body = format!(

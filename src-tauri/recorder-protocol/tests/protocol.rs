@@ -73,6 +73,10 @@ fn notice_codes_use_screaming_snake_case() {
     let cases = [
         (NoticeCode::MicDenied, "MIC_DENIED"),
         (NoticeCode::SystemAudioSilent, "SYSTEM_AUDIO_SILENT"),
+        (
+            NoticeCode::SystemAudioUnavailable,
+            "SYSTEM_AUDIO_UNAVAILABLE",
+        ),
         (NoticeCode::DownloadFailed, "DOWNLOAD_FAILED"),
         (NoticeCode::AutoStopped, "AUTO_STOPPED"),
         (NoticeCode::SleepStopped, "SLEEP_STOPPED"),

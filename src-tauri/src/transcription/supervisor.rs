@@ -154,7 +154,10 @@ pub enum NoticeKind {
 
 /// Non-fatal sidecar `error`s forwarded as notices (every failure has a
 /// notice). The others (`SOURCE_FAILED`, `SPOOL_FAILED`, `VAD_FAILED`,
-/// `CLEANUP_FAILED`) only go to the log.
+/// `CLEANUP_FAILED`) only go to the log. A failed system-audio (*Them*)
+/// source is still told to the user: the sidecar sends `notice
+/// SYSTEM_AUDIO_UNAVAILABLE` with its `SOURCE_FAILED`, forwarded like every
+/// sidecar notice (user decision 2026-12-13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorNotice {

@@ -158,6 +158,9 @@ pub enum FinishStatus {
 pub enum NoticeCode {
     MicDenied,
     SystemAudioSilent,
+    /// The system-audio (*Them*) source of a live session failed, at start
+    /// or later: the session goes on with the microphone only.
+    SystemAudioUnavailable,
     DownloadFailed,
     AutoStopped,
     SleepStopped,

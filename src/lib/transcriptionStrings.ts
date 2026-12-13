@@ -33,6 +33,8 @@ export const TRANSCRIPTION_TEXT = {
   notice: {
     MIC_DENIED: "Microphone access is off: allow Notey under System Settings → Privacy & Security → Microphone",
     SYSTEM_AUDIO_SILENT: `No system audio received — if others are speaking, allow Notey under ${MACOS_SYSTEM_AUDIO_SETTING}`,
+    /** The system-audio source failed (start or mid-session); Me goes on. Nothing is kept for later. */
+    SYSTEM_AUDIO_UNAVAILABLE: `System audio can't be transcribed — only your microphone is used. If others are speaking, allow Notey under ${MACOS_SYSTEM_AUDIO_SETTING}`,
     DOWNLOAD_FAILED: "The model download failed — audio is kept",
     ENGINE_FAILED: "The transcription engine failed — audio is kept; stop now and finish the transcription later",
     AUTO_STOPPED: "Stopping: no one spoke for 15 minutes",

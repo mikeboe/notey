@@ -21,6 +21,7 @@ export type TranscriptionPhase = "starting" | "downloading" | "transcribing" | "
 export type NoticeCode =
   | "MIC_DENIED"
   | "SYSTEM_AUDIO_SILENT"
+  | "SYSTEM_AUDIO_UNAVAILABLE"
   | "DOWNLOAD_FAILED"
   | "AUTO_STOPPED"
   | "SLEEP_STOPPED"
@@ -158,6 +159,7 @@ const PHASES: readonly string[] = ["starting", "downloading", "transcribing", "f
 export const NOTICE_CODES: readonly NoticeCode[] = [
   "MIC_DENIED",
   "SYSTEM_AUDIO_SILENT",
+  "SYSTEM_AUDIO_UNAVAILABLE",
   "DOWNLOAD_FAILED",
   "AUTO_STOPPED",
   "SLEEP_STOPPED",

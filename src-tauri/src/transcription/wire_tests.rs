@@ -77,6 +77,7 @@ fn notice_kinds() -> Vec<NoticeKind> {
     let notices = [
         NoticeCode::MicDenied,
         NoticeCode::SystemAudioSilent,
+        NoticeCode::SystemAudioUnavailable,
         NoticeCode::DownloadFailed,
         NoticeCode::AutoStopped,
         NoticeCode::SleepStopped,
@@ -87,6 +88,7 @@ fn notice_kinds() -> Vec<NoticeKind> {
         match code {
             NoticeCode::MicDenied
             | NoticeCode::SystemAudioSilent
+            | NoticeCode::SystemAudioUnavailable
             | NoticeCode::DownloadFailed
             | NoticeCode::AutoStopped
             | NoticeCode::SleepStopped

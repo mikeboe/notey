@@ -67,6 +67,7 @@
     "noticeCode": [
       "MIC_DENIED",
       "SYSTEM_AUDIO_SILENT",
+      "SYSTEM_AUDIO_UNAVAILABLE",
       "DOWNLOAD_FAILED",
       "AUTO_STOPPED",
       "SLEEP_STOPPED",

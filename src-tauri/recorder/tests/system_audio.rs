@@ -17,7 +17,9 @@ use std::time::Duration;
 use notey_recorder::engine::{EngineError, SpeechEngine, Transcription};
 use notey_recorder::protocol::{Event, FinishStatus, NoticeCode, Stream};
 use notey_recorder::session::{Session, SessionConfig, SessionError};
-use notey_recorder::source::{AudioSource, Frames, Rebuilds, SourceError, WavSource, ZeroSource};
+use notey_recorder::source::{
+    AudioSource, FailedSource, Frames, Rebuilds, SourceError, WavSource, ZeroSource,
+};
 use notey_recorder::vad::{SpeechScorer, VadError};
 use notey_recorder_protocol::time::OffsetTime;
 use tempfile::TempDir;
@@ -188,6 +190,21 @@ impl Run {
         self.events
             .iter()
             .filter(|e| matches!(e, Event::Error { code, .. } if code == wanted))
+            .count()
+    }
+
+    fn unavailable_notices(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::Notice {
+                        code: NoticeCode::SystemAudioUnavailable,
+                        ..
+                    }
+                )
+            })
             .count()
     }
 
@@ -495,10 +512,53 @@ fn a_failed_rebuild_ends_them_as_source_failed_and_me_goes_on() {
     assert_eq!(run.outcome.as_ref().ok(), Some(&FinishStatus::Done));
     assert_eq!(run.rebuilds, 1);
     assert_eq!(run.errors("SOURCE_FAILED"), 1, "{:?}", run.events);
+    // The user is told (bar notice), not just the log.
+    assert_eq!(run.unavailable_notices(), 1, "{:?}", run.events);
     assert_eq!(run.silent_notices(), 0);
     let me_lines = run.lines(Stream::Me);
     assert_eq!(me_lines.len(), me_spans().len(), "{me_lines:?}");
     assert!(me_lines.iter().any(|&t0| t0 > secs(130)), "{me_lines:?}");
+}
+
+#[test]
+fn a_them_source_that_could_not_start_ends_as_source_failed_and_me_goes_on() {
+    // The process tap failed to come up (at start, or after the start gave
+    // up waiting for it): the factory hands the session a Them source that
+    // fails on its first call.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let me = dir.path().join("me.wav");
+    write_wav(&me, tone(&me_spans()));
+    let them = FailedSource::new(
+        Stream::Them,
+        SourceError::Unavailable(io::Error::other("creating the process tap failed")),
+    );
+
+    let run = run(&dir, &me, me_spans(), Box::new(them));
+
+    assert_eq!(run.outcome.as_ref().ok(), Some(&FinishStatus::Done));
+    assert_eq!(run.errors("SOURCE_FAILED"), 1, "{:?}", run.events);
+    assert_eq!(run.unavailable_notices(), 1, "{:?}", run.events);
+    assert_eq!(run.silent_notices(), 0);
+    assert_eq!(run.lines(Stream::Me).len(), me_spans().len());
+    assert!(run.lines(Stream::Them).is_empty());
+}
+
+#[test]
+fn a_failing_me_source_is_not_reported_as_missing_system_audio() {
+    // Me failing keeps its behaviour: SOURCE_FAILED in the log only.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let rebuilds = Arc::new(AtomicUsize::new(0));
+    let me = FailedSource::new(
+        Stream::Me,
+        SourceError::Unavailable(io::Error::other("the microphone is gone")),
+    );
+    let them = ZeroSource::new(Stream::Them, secs(5));
+    let sources: Vec<Box<dyn AudioSource>> = vec![Box::new(me), Box::new(them)];
+
+    let run = run_sources(&dir, sources, MeVad::Spans(vec![]), &rebuilds);
+
+    assert_eq!(run.errors("SOURCE_FAILED"), 1, "{:?}", run.events);
+    assert_eq!(run.unavailable_notices(), 0, "{:?}", run.events);
 }
 
 #[test]

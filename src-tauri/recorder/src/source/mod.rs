@@ -7,10 +7,23 @@
 //! thread; the WAV source just reads its file. Pulling also gives the capture
 //! thread a natural point to check for stop between calls.
 
+// Shared by the real-time sources; only they use it outside its tests.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod failed;
+mod live;
+#[cfg(target_os = "macos")]
+mod mic;
+#[cfg(target_os = "macos")]
+mod system;
 mod wav;
 mod zero_watch;
 mod zeros;
 
+pub use failed::FailedSource;
+#[cfg(target_os = "macos")]
+pub use mic::{MicError, MicSource};
+#[cfg(target_os = "macos")]
+pub use system::{SystemSource, prepare_hal};
 pub use wav::WavSource;
 pub use zero_watch::{SILENT_AFTER, SpeechMark, ZeroAction, ZeroWatch};
 pub use zeros::{Rebuilds, ZeroSource};
