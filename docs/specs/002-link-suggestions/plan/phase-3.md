@@ -36,7 +36,7 @@ phase: 3
 
 Delivers suggestions before anything is typed: an empty bullet under `## Related terms` lists related notes, and picking one writes `- [Title](path.md)`.
 
-- [ ] **T3.1 Related notes for an empty query** `[activity: domain-logic]` `[blocked_by: none]`
+- [x] **T3.1 Related notes for an empty query** `[activity: domain-logic]` `[blocked_by: none]`
 
   **Slice**: The note ranking returns related notes when `terms` is empty, and `[[` with nothing typed shows them in the app `[ref: requirements/Feature 2 AC1–AC4]`
 

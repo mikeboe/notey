@@ -409,6 +409,109 @@ describe("suggestNotes", () => {
     });
   });
 
+  describe("related notes (empty terms)", () => {
+    const from = "meetings/kickoff.md";
+    const related = () =>
+      new Map([
+        [
+          from,
+          "---\ntype: Meeting Note\ntags: [acme, Meeting, q4]\n---\nSee [ACME](../customers/acme.md), [Roadmap](/plans/roadmap.md#goals) and [L](linked.md).\n",
+        ],
+        ["customers/acme.md", "---\ntags: [acme]\n---\nalready linked, relative\n"],
+        ["plans/roadmap.md", "---\ntags: [acme, meeting, q4]\n---\nalready linked, absolute\n"],
+        ["meetings/linked.md", "---\ntags: [acme]\n---\nalready linked, sibling\n"],
+        ["concepts/two.md", "---\ntype: Concept\ntags: [acme, meeting]\n---\ntwo shared tags\n"],
+        ["concepts/one.md", "---\ntags: [q4]\n---\none shared tag\n"],
+        ["daily/both.md", "---\ntags: [ACME]\n---\nshares a tag and links [k](../meetings/kickoff.md)\n"],
+        ["meetings/shared.md", "---\ntags: [q4]\n---\nsibling sharing a tag\n"],
+        ["daily/d.md", "links [k](../meetings/kickoff.md)\n"],
+        ["daily/abs.md", "links [k](/meetings/kickoff.md)\n"],
+        ["meetings/other.md", "---\ndescription: A sibling\n---\nplain sibling\n"],
+        ["meetings/photo.png", "binary"],
+        ["unrelated/x.md", "---\ntags: [other]\n---\nnothing in common, links [n](../meetings/other.md)\n"],
+      ]);
+
+    it("lists notes sharing tags first, more shared tags first (F2 AC1)", () => {
+      const out = paths(related(), [], from);
+      expect(out[0]).toBe("concepts/two.md");
+      // One shared tag each (case-insensitive): shorter path first, then alphabetical.
+      expect(out.slice(1, 4)).toEqual(["daily/both.md", "concepts/one.md", "meetings/shared.md"]);
+    });
+
+    it("follows with backlinks, then same-folder notes, each note once (F2 AC2)", () => {
+      const out = paths(related(), [], from);
+      expect(out).toEqual([
+        "concepts/two.md",
+        "daily/both.md",
+        "concepts/one.md",
+        "meetings/shared.md",
+        "daily/d.md",
+        "daily/abs.md",
+        "meetings/other.md",
+      ]);
+      expect(new Set(out).size).toBe(out.length);
+      const scores = suggestNotes(related(), { from, terms: [] }).map((s) => s.score);
+      expect([...scores].sort((a, b) => b - a)).toEqual(scores);
+    });
+
+    it("excludes notes the current note already links to, relative and absolute (F2 AC3)", () => {
+      const out = paths(related(), [], from);
+      expect(out).not.toContain("customers/acme.md");
+      expect(out).not.toContain("plans/roadmap.md");
+      expect(out).not.toContain("meetings/linked.md");
+      expect(out).not.toContain(from);
+      expect(out).not.toContain("meetings/photo.png");
+      expect(out).not.toContain("unrelated/x.md");
+    });
+
+    it("returns [] for a note without tags, backlinks or siblings (F2 AC4)", () => {
+      const v = new Map([
+        ["alone/note.md", "# Alone\n"],
+        ["other/a.md", "---\ntags: [x]\n---\nlinks [b](b.md)\n"],
+        ["other/b.md", "# B\n"],
+      ]);
+      expect(suggestNotes(v, { from: "alone/note.md", terms: [] })).toEqual([]);
+    });
+
+    it("still lists siblings when the current note is not in files", () => {
+      expect(paths(related(), [], "meetings/new.md")).toEqual(["meetings/other.md", "meetings/linked.md", "meetings/shared.md", "meetings/kickoff.md"]);
+    });
+
+    it("shows type and tags as the context line, else the description", () => {
+      const out = suggestNotes(related(), { from, terms: [] });
+      expect(out.find((s) => s.path === "concepts/two.md")?.context).toBe("Concept · #acme #meeting");
+      expect(out.find((s) => s.path === "meetings/other.md")?.context).toBe("A sibling");
+      expect(out.find((s) => s.path === "daily/d.md")?.context).toBe("");
+    });
+
+    it("treats terms with only punctuation or brackets as empty", () => {
+      expect(paths(related(), ["", "  ", "[[", "…!"], from)).toEqual(paths(related(), [], from));
+    });
+
+    it("returns at most 20 related notes, or the given limit", () => {
+      const v = new Map(Array.from({ length: 25 }, (_, i) => [`f/n${String(i).padStart(2, "0")}.md`, "x\n"] as const));
+      expect(suggestNotes(v, { from: "f/n00.md", terms: [] })).toHaveLength(20);
+      expect(suggestNotes(v, { from: "f/n00.md", terms: [], limit: 5 }).map((s) => s.path)).toEqual([
+        "f/n01.md",
+        "f/n02.md",
+        "f/n03.md",
+        "f/n04.md",
+        "f/n05.md",
+      ]);
+    });
+
+    it("sees edits of the current note's tags and links (cached records follow the text)", () => {
+      const v = related();
+      paths(v, [], from);
+      v.set(from, "---\ntags: [other]\n---\nno links now\n");
+      const out = paths(v, [], from);
+      expect(out[0]).toBe("unrelated/x.md");
+      // The sibling was excluded as a link target before the edit; now it is a plain sibling.
+      expect(out).toContain("meetings/linked.md");
+      expect(out).not.toContain("customers/acme.md");
+    });
+  });
+
   it("ranks 2,000 notes of 500 words within the latency budget", () => {
     let seed = 42;
     const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
@@ -448,6 +551,21 @@ describe("suggestNotes", () => {
     console.info(`suggestNotes 2,000 notes: cold ${cold.toFixed(1)} ms, rebuild ${rebuild.toFixed(1)} ms, median ${median.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms`);
     expect(median).toBeLessThanOrEqual(20);
     expect(p95).toBeLessThanOrEqual(50);
+    // Empty terms (related notes): the first call also collects every note's outgoing links.
+    t0 = performance.now();
+    suggestNotes(files, { from: "folder0/note-0.md", terms: [] });
+    const relatedFirst = performance.now() - t0;
+    const related: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const t = performance.now();
+      suggestNotes(files, { from: `folder${i % 20}/note-${i}.md`, terms: [] });
+      related.push(performance.now() - t);
+    }
+    related.sort((a, b) => a - b);
+    const relatedMedian = related[15];
+    console.info(`suggestNotes 2,000 notes, empty terms: first ${relatedFirst.toFixed(1)} ms, median ${relatedMedian.toFixed(2)} ms`);
+    expect(relatedMedian).toBeLessThanOrEqual(20);
+    expect(relatedFirst).toBeLessThanOrEqual(300);
     // SDD cold-build target is 300 ms; the 500 ms cold bound also covers JIT and YAML warm-up on a fresh process.
     expect(rebuild).toBeLessThanOrEqual(300);
     expect(cold).toBeLessThanOrEqual(500);

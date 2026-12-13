@@ -276,6 +276,8 @@ interface NoteRecord {
   titleKey: string;
   /** Lowercased fields with their weight, best first. */
   fields: [string, number][];
+  /** Vault paths this note links to; filled on first use by the related-notes ranking. */
+  links: Set<string> | undefined;
 }
 
 type RecordCache = Map<string, { text: string; record: NoteRecord }>;
@@ -314,6 +316,7 @@ function noteRecord(records: RecordCache, path: string, text: string): NoteRecor
       [tags.join("\n").toLocaleLowerCase(), 3],
       [lowerBody, 1],
     ],
+    links: undefined,
   };
   records.set(path, { text, record });
   return record;
@@ -370,6 +373,68 @@ function contextLine(r: NoteRecord, query: string[]): string {
   return meta || r.description || "";
 }
 
+/** Vault paths `path` links to (relative or vault-absolute `/x.md`), cached in its record. */
+function outgoingLinks(r: NoteRecord, path: string, text: string): Set<string> {
+  if (r.links) return r.links;
+  const links = new Set<string>();
+  for (const target of localLinks(text)) {
+    try {
+      const to = resolveLink(path, target);
+      if (to) links.add(to);
+    } catch {
+      // A malformed percent escape points nowhere.
+    }
+  }
+  r.links = links;
+  return links;
+}
+
+/** Related-note groups, best first; the score is the group plus the number of shared tags. */
+const RELATED_BACKLINK = 2;
+const RELATED_FOLDER = 1;
+const RELATED_TAGS = 3;
+
+/**
+ * Related notes of `q.from` for an empty query: notes sharing frontmatter tags (case-insensitive,
+ * score 3 + shared tags), then notes linking to it (2), then notes in its folder (1). A note
+ * counts in its best group only. Notes `from` already links to are left out.
+ */
+function relatedNotes(files: Map<string, string>, q: SuggestQuery, records: RecordCache): NoteSuggestion[] {
+  const fromText = files.get(q.from);
+  let fromTags = new Set<string>();
+  let fromLinks = new Set<string>();
+  if (fromText !== undefined) {
+    try {
+      const r = noteRecord(records, q.from, fromText);
+      fromTags = new Set(r.tags.map((t) => t.toLocaleLowerCase()));
+      fromLinks = outgoingLinks(r, q.from, fromText);
+    } catch {
+      // Without its record the current note contributes no tags and excludes no links.
+    }
+  }
+  const folder = dirname(q.from);
+  const out: NoteSuggestion[] = [];
+  for (const [path, text] of files) {
+    if (path === q.from || !isMarkdown(path) || fromLinks.has(path)) continue;
+    try {
+      const r = noteRecord(records, path, text);
+      let score = 0;
+      if (fromTags.size) {
+        const shared = new Set(r.tags.map((t) => t.toLocaleLowerCase()).filter((t) => fromTags.has(t))).size;
+        if (shared) score = RELATED_TAGS + shared;
+      }
+      if (!score && outgoingLinks(r, path, text).has(q.from)) score = RELATED_BACKLINK;
+      if (!score && dirname(path) === folder) score = RELATED_FOLDER;
+      if (score) out.push({ path, title: r.title, context: contextLine(r, []), score });
+    } catch {
+      // A note whose record cannot be built is skipped rather than breaking the list.
+    }
+  }
+  pruneRecords(records, files);
+  out.sort((a, b) => b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path));
+  return out.slice(0, q.limit ?? 20);
+}
+
 /** Best field weight for one word in a note, 0 when it is nowhere. */
 function wordScore(fields: readonly [string, number][], word: string): number {
   for (const [text, weight] of fields) if (text.includes(word)) return weight;
@@ -381,15 +446,15 @@ function wordScore(fields: readonly [string, number][], word: string): number {
  * Per word the best field counts: title 8, file name 6, description 4, tag 3, body 1.
  * A term matches when all its words do; matching terms add up; a title starting with
  * any term adds 100 once. Notes matching more terms come first, then higher scores.
- * Never returns `from`, never throws.
+ * Without any word in `terms` (empty or punctuation only) it lists related notes instead
+ * (see `relatedNotes`). Never returns `from`, never throws.
  */
 export function suggestNotes(files: Map<string, string>, q: SuggestQuery): NoteSuggestion[] {
   const terms = q.terms.map(words).filter((ws) => ws.length > 0);
-  // Related notes for an empty query follow in T3.1.
-  if (!terms.length) return [];
+  const records = recordCache(q.scope ?? "");
+  if (!terms.length) return relatedNotes(files, q, records);
   const phrases = terms.map((ws) => ws.join(" "));
   const allWords = [...new Set(terms.flat())];
-  const records = recordCache(q.scope ?? "");
   const out: { s: NoteSuggestion; matched: number }[] = [];
   for (const [path, text] of files) {
     if (path === q.from || !isMarkdown(path)) continue;

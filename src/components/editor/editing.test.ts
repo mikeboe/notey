@@ -68,6 +68,15 @@ describe("link completion: [[ trigger", () => {
     expect((await complete("[[|", async () => t2)).result).toBeNull();
   });
 
+  it("shows related notes for [[ with nothing typed when the suggester has any", async () => {
+    const asked: string[][] = [];
+    const { targets } = stubTargets([], { suggest: (terms) => (asked.push(terms), terms.some((t) => t.trim()) ? [] : ranked) });
+    const { result } = await complete("See [[|", async () => targets);
+    expect(asked).toEqual([[""]]);
+    expect(result!.from).toBe("See [[".length);
+    expect(result!.options.map((o) => o.label)).toEqual(["Pricing Model", "2026-11-04 Kickoff", "ACME"]);
+  });
+
   it("returns null without a trigger and does not ask for targets", async () => {
     let called = 0;
     const { result } = await complete("plain text acme|", async () => (called++, stubTargets(ranked).targets));
