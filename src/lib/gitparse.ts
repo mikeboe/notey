@@ -84,3 +84,24 @@ export function statusLabel(f: FileStatus): string {
   const c = f.worktree !== " " ? f.worktree : f.index;
   return c === "?" ? "U" : c;
 }
+
+/** Where a git setting comes from (`git config --show-scope`). */
+export type ConfigScope = "local" | "worktree" | "global" | "system" | "command" | "unknown";
+
+export interface ConfigValue {
+  value: string;
+  scope: ConfigScope;
+}
+
+const SCOPES = new Set<string>(["local", "worktree", "global", "system", "command"]);
+
+/** Parses `git config --show-scope --get <key>` output (`<scope>\t<value>`); null when unset. */
+export function parseConfigValue(out: string): ConfigValue | null {
+  const line = out.replace(/\r?\n$/, "");
+  const tab = line.indexOf("\t");
+  if (tab < 0) return null;
+  const value = line.slice(tab + 1);
+  if (!value.trim()) return null;
+  const scope = line.slice(0, tab);
+  return { value, scope: SCOPES.has(scope) ? (scope as ConfigScope) : "unknown" };
+}

@@ -6,7 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { TreeNode } from "./okf";
-import { LOG_FORMAT, parseLog, parseStatus, type Commit, type StatusResult } from "./gitparse";
+import { LOG_FORMAT, parseConfigValue, parseLog, parseStatus, type Commit, type ConfigValue, type StatusResult } from "./gitparse";
 import { isWorkspaceRoot, locate, mountsOf, prefixTree, rootsOf, splitPath } from "./workspace";
 import {
   TRANSCRIPTION_EVENTS,
@@ -433,4 +433,13 @@ export const gitApi = {
   addRemote: (root: string, name: string, url: string) => git(root, ["remote", "add", name, url]),
   setRemoteUrl: (root: string, name: string, url: string) => git(root, ["remote", "set-url", name, url]),
   removeRemote: (root: string, name: string) => git(root, ["remote", "remove", name]),
+  /** The name and email commits in `root` are made with, and which config file sets each (null: unset). */
+  identity: async (root: string): Promise<{ name: ConfigValue | null; email: ConfigValue | null }> => {
+    const get = async (key: string) => {
+      const out = await gitRaw(root, ["config", "--show-scope", "--get", key]);
+      return out.code === 0 ? parseConfigValue(out.stdout) : null;
+    };
+    const [name, email] = await Promise.all([get("user.name"), get("user.email")]);
+    return { name, email };
+  },
 };

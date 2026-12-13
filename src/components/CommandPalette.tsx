@@ -124,7 +124,7 @@ export const COMMANDS: Command[] = [
     },
   },
   { id: "split", label: "Show editor and preview side by side", run: () => useApp.getState().setView("split") },
-  { id: "theme", label: "Color theme…", always: true, run: () => useApp.getState().set({ settingsOpen: true, settingsTab: "general" }) },
+  { id: "theme", label: "Color theme…", always: true, run: () => useApp.getState().set({ settingsOpen: true, settingsTab: "appearance" }) },
   { id: "history", label: "File history", keys: "mod+shift+h", run: () => useApp.getState().setView("history"), when: () => !!useApp.getState().openPath },
   { id: "repo-history", label: "Repository history", run: () => useApp.getState().openRepoHistory() },
   { id: "git", label: "Show git panel", keys: "mod+shift+g", run: () => useApp.getState().set({ leftTab: "git", leftOpen: true }) },

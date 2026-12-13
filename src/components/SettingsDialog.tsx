@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { currentVault, useApp, type Settings, type SettingsTab, type Vault } from "@/lib/store";
 import { fs, gitApi, openWindow } from "@/lib/backend";
+import type { ConfigScope, ConfigValue } from "@/lib/gitparse";
 import { pickAndOpenFolder } from "@/lib/openFolder";
 import { Textarea } from "@/components/ui/textarea";
 import { isTranscriptionModel, modelChoices, transcriptionOptions, type ModelChoice } from "@/lib/transcription";
@@ -35,6 +36,7 @@ const TT = TRANSCRIPTION_TEXT.settings;
 
 const SECTIONS: { id: SettingsTab; label: string; icon: typeof Settings2 }[] = [
   { id: "general", label: "General", icon: Settings2 },
+  { id: "appearance", label: "Appearance", icon: Palette },
   { id: "editor", label: "Editor", icon: Pencil },
   { id: "files", label: "Files", icon: FolderTree },
   { id: "bundle", label: "OKF bundle", icon: BookMarked },
@@ -202,7 +204,6 @@ function GeneralSection() {
   const set = useApp((s) => s.set);
   return (
     <div className="space-y-6">
-      <AppearanceSection />
       <Section
         title={vaults.length > 1 ? "Workspace" : "Vault"}
         description={
@@ -330,6 +331,63 @@ function GitSection() {
   );
 }
 
+const SCOPE_LABEL: Record<ConfigScope, string> = {
+  local: "this repository",
+  worktree: "this worktree",
+  global: "global ~/.gitconfig",
+  system: "system config",
+  command: "command line",
+  unknown: "git config",
+};
+
+/** The name and email git records on commits made here, and which config sets them. */
+function GitIdentity({ root }: { root: string }) {
+  const [id, setId] = useState<Awaited<ReturnType<typeof gitApi.identity>> | null | "error">(null);
+  useEffect(() => {
+    let live = true;
+    gitApi.identity(root).then(
+      (v) => live && setId(v),
+      () => live && setId("error"),
+    );
+    return () => {
+      live = false;
+    };
+  }, [root]);
+
+  const row = (label: string, key: "user.name" | "user.email", v: ConfigValue | null) => (
+    <div className="flex items-center gap-3 px-3 py-2 text-sm">
+      <span className="w-14 shrink-0 text-muted-foreground">{label}</span>
+      {v ? (
+        <>
+          <span className="min-w-0 flex-1 truncate">{v.value}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{SCOPE_LABEL[v.scope]}</span>
+        </>
+      ) : (
+        <span className="min-w-0 flex-1 truncate text-destructive">
+          Not set — <code className="text-xs">git config --global {key} …</code>
+        </span>
+      )}
+    </div>
+  );
+
+  return (
+    <Section title="Commit identity" description="The author git records on commits from this vault. Set with git config; a repository's own setting wins over the global one.">
+      <div className="divide-y rounded-lg border bg-card">
+        {id === null ? (
+          <p className="px-3 py-2 text-xs text-muted-foreground">Loading…</p>
+        ) : id === "error" ? (
+          <p className="px-3 py-2 text-xs text-destructive">Could not read the git configuration.</p>
+        ) : (
+          <>
+            {row("Name", "user.name", id.name)}
+            {row("Email", "user.email", id.email)}
+          </>
+        )}
+      </div>
+    </Section>
+  );
+}
+
 function RepoSettings({ vault }: { vault: Vault }) {
   const { root, isRepo } = vault;
   const branch = vault.status?.branch;
@@ -378,6 +436,7 @@ function RepoSettings({ vault }: { vault: Vault }) {
 
   return (
     <div className="space-y-6">
+      <GitIdentity root={root} />
       <Section
         title="Remotes"
         description="Where fetch, pull and push go. Uses your git credentials (SSH agent, credential helper)."
@@ -645,6 +704,7 @@ export function SettingsDialog() {
         </nav>
         <div className="min-w-0 flex-1 overflow-auto p-6">
           {active === "general" && <GeneralSection />}
+          {active === "appearance" && <AppearanceSection />}
           {active === "editor" && (
             <Section title="Editor">
               <Toggle k="livePreview" label="Live preview" hint="Render Markdown while typing; the cursor line shows the raw syntax (⌘⇧M)." />

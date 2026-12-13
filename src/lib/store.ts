@@ -47,7 +47,7 @@ export type { DiffTarget, NoteMode } from "./tabs";
 /** What the active tab shows (mirror of the active tab, see `mirror`). */
 export type View = NoteMode | "diff" | "attachment";
 export type LeftTab = "files" | "search" | "git";
-export type SettingsTab = "general" | "editor" | "files" | "bundle" | "git" | "transcription" | "shortcuts";
+export type SettingsTab = "general" | "appearance" | "editor" | "files" | "bundle" | "git" | "transcription" | "shortcuts";
 export type RightTab = "properties" | "outline" | "okf";
 
 /** Transcription keys: read through `transcriptionOptions`, which drops invalid stored values. */

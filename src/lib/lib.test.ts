@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { splitFrontmatter, updateFrontmatter } from "./frontmatter";
 import { appendLog, buildIndexBlock, escapeLinkText, localLinks, renderIndex, resolveLink, uniqueName, validateBundle, conceptMeta, type TreeNode } from "./okf";
 import { hasConflictMarkers, parseConflicts, resolveSegments } from "./conflict";
-import { parseLog, parseStatus } from "./gitparse";
+import { parseConfigValue, parseLog, parseStatus } from "./gitparse";
 
 describe("frontmatter", () => {
   it("splits and parses", () => {
@@ -172,5 +172,17 @@ describe("uniqueName", () => {
     expect(await uniqueName("a.md", (n) => taken.has(n))).toBe("a 3.md");
     expect(await uniqueName("x.md", async (n) => n === "x.md", 2)).toBe("x 2.md");
     expect(await uniqueName("noext", (n) => n === "noext")).toBe("noext 1");
+  });
+});
+
+describe("parseConfigValue", () => {
+  it("reads the scope and value of `git config --show-scope --get`", () => {
+    expect(parseConfigValue("global\tJane Doe\n")).toEqual({ value: "Jane Doe", scope: "global" });
+    expect(parseConfigValue("local\tjane@example.com\n")).toEqual({ value: "jane@example.com", scope: "local" });
+    expect(parseConfigValue("odd\tx\tz\n")).toEqual({ value: "x\tz", scope: "unknown" });
+  });
+  it("is null when the key is unset or empty", () => {
+    expect(parseConfigValue("")).toBeNull();
+    expect(parseConfigValue("global\t\n")).toBeNull();
   });
 });
