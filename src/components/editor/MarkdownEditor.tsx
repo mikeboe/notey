@@ -48,7 +48,7 @@ const theme = EditorView.theme({
     margin: "0 auto",
     padding: "0 32px",
     caretColor: "var(--color-foreground)",
-    // Geist draws `->`, `=>`, `!=` … as one glyph; the caret then lands inside it.
+    // Inter (calt) draws `->`, `=>` … as one glyph; the caret then lands inside it.
     fontVariantLigatures: "none",
     fontFeatureSettings: '"liga" 0, "calt" 0',
   },
