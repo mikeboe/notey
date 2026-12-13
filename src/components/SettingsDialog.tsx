@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AppWindow, BookMarked, FolderGit2, FolderInput, FolderTree, GitBranch, Keyboard, Pencil, Plus, Settings2, Trash2, X } from "lucide-react";
+import { AppWindow, AudioLines, BookMarked, FolderGit2, FolderInput, FolderTree, GitBranch, Keyboard, Pencil, Plus, Settings2, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
@@ -9,10 +9,15 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { currentVault, useApp, type Settings, type SettingsTab, type Vault } from "@/lib/store";
-import { fs, gitApi, openWindow } from "@/lib/backend";
+import { fs, gitApi, openWindow, transcription } from "@/lib/backend";
 import { pickAndOpenFolder } from "@/lib/openFolder";
 import { Textarea } from "@/components/ui/textarea";
+import { isTranscriptionModel, modelChoices, transcriptionOptions, type ModelChoice, type ModelInfo } from "@/lib/transcription";
+import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
 import { COMMANDS } from "./CommandPalette";
+
+/** Settings → Transcription wording (checked by the wording test with the rest of the feature). */
+const TT = TRANSCRIPTION_TEXT.settings;
 
 type Theme = "system" | "light" | "dark";
 
@@ -27,6 +32,7 @@ const SECTIONS: { id: SettingsTab; label: string; icon: typeof Settings2 }[] = [
   { id: "files", label: "Files", icon: FolderTree },
   { id: "bundle", label: "OKF bundle", icon: BookMarked },
   { id: "git", label: "Git", icon: GitBranch },
+  { id: "transcription", label: TT.section, icon: AudioLines },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
 ];
 
@@ -42,20 +48,24 @@ function Section({ title, description, children }: { title: string; description?
   );
 }
 
-/** A boolean setting as a row: label and hint on the left, switch on the right. */
-function Toggle({ k, label, hint }: { k: keyof Settings; label: string; hint?: string }) {
-  const checked = useApp((s) => s.settings[k]) as boolean;
-  const update = useApp((s) => s.updateSettings);
-  const id = `setting-${k}`;
+/** A switch as a row: label and hint on the left, switch on the right. */
+function SwitchRow({ id, label, hint, checked, onCheckedChange }: { id: string; label: string; hint?: string; checked: boolean; onCheckedChange(v: boolean): void }) {
   return (
     <div className="flex items-start justify-between gap-4 rounded-lg border bg-card px-3 py-2.5">
       <Label htmlFor={id} className="block font-normal leading-snug">
         {label}
         {hint && <span className="mt-0.5 block text-xs text-muted-foreground">{hint}</span>}
       </Label>
-      <Switch id={id} checked={checked} onCheckedChange={(v) => update({ [k]: v } as Partial<Settings>)} />
+      <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
     </div>
   );
+}
+
+/** A boolean setting as a row. */
+function Toggle({ k, label, hint }: { k: keyof Settings; label: string; hint?: string }) {
+  const checked = useApp((s) => s.settings[k]) as boolean;
+  const update = useApp((s) => s.updateSettings);
+  return <SwitchRow id={`setting-${k}`} label={label} {...(hint ? { hint } : {})} checked={checked} onCheckedChange={(v) => update({ [k]: v } as Partial<Settings>)} />;
 }
 
 function GeneralSection() {
@@ -419,6 +429,81 @@ function GitignoreEditor({ root }: { root: string }) {
   );
 }
 
+/** What is known about a model's download, for the model choice. */
+function modelState(c: ModelChoice): string {
+  if (c.downloaded === null) return TT.stateUnknown;
+  if (c.downloaded) return c.size ? `${c.size} · ${TT.downloadedSuffix}` : TT.downloaded;
+  return c.size ? `${c.size} · ${TT.downloadsLaterSuffix}` : TT.downloadsLater;
+}
+
+/**
+ * Model and echo cancellation for the next transcription (the running one keeps its own).
+ * Values shown are the effective ones (`transcriptionOptions`), so an invalid stored value shows its default.
+ */
+function TranscriptionSection() {
+  const settings = useApp((s) => s.settings);
+  const update = useApp((s) => s.updateSettings);
+  const { model, echoCancellation } = transcriptionOptions(settings);
+  // Re-list when a session changes phase: a model download may have finished meanwhile.
+  const phase = useApp((s) => s.transcription.session?.phase ?? null);
+  // undefined while loading, null when the listing failed (MODELS_FAILED): the choice still works.
+  const [listing, setListing] = useState<ModelInfo[] | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    transcription.models().then(
+      (m) => live && setListing(m),
+      (e: unknown) => {
+        console.warn("notey: cannot list transcription models:", e);
+        if (live) setListing(null);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [phase]);
+  const choices = modelChoices(listing ?? null);
+  const selected = choices.find((c) => c.id === model);
+  return (
+    <div className="space-y-6">
+      <Section title={TT.modelTitle} description={TT.modelDescription}>
+        <div className="flex items-start justify-between gap-4 rounded-lg border bg-card px-3 py-2.5">
+          <Label htmlFor="setting-transcriptionModel" className="block font-normal leading-snug">
+            {TT.modelLabel}
+            <span className="mt-0.5 block text-xs text-muted-foreground">
+              {listing === undefined ? TT.checkingDownloads : selected ? modelState(selected) : null}
+            </span>
+          </Label>
+          <Select value={model} onValueChange={(v) => isTranscriptionModel(v) && update({ transcriptionModel: v })}>
+            <SelectTrigger id="setting-transcriptionModel" className="w-56">
+              <SelectValue>{(v: string) => choices.find((c) => c.id === v)?.name ?? v}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {choices.map((c) => (
+                <SelectItem key={c.id} value={c.id}>
+                  <span className="flex flex-col">
+                    {c.name}
+                    {listing !== undefined && <span className="text-xs text-muted-foreground">{modelState(c)}</span>}
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <p className="text-xs text-muted-foreground">{TT.modelHint}</p>
+      </Section>
+      <Section title={TT.audioTitle}>
+        <SwitchRow
+          id="setting-transcriptionEchoCancellation"
+          label={TT.echoCancellation}
+          hint={TT.echoCancellationHint}
+          checked={echoCancellation}
+          onCheckedChange={(v) => update({ transcriptionEchoCancellation: v })}
+        />
+      </Section>
+    </div>
+  );
+}
+
 function ShortcutsSection() {
   return (
     <div className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-xs">
@@ -436,6 +521,10 @@ export function SettingsDialog() {
   const open = useApp((s) => s.settingsOpen);
   const tab = useApp((s) => s.settingsTab);
   const set = useApp((s) => s.set);
+  const transcriptionAvailable = useApp((s) => s.transcription.available);
+  const sections = SECTIONS.filter((s) => s.id !== "transcription" || transcriptionAvailable);
+  // A stored tab whose section is hidden (transcription unavailable) shows General, never a blank pane.
+  const active: SettingsTab = sections.some((s) => s.id === tab) ? tab : "general";
 
   return (
     <Dialog open={open} onOpenChange={(o) => set({ settingsOpen: o })}>
@@ -444,12 +533,12 @@ export function SettingsDialog() {
           <DialogHeader className="px-2 pt-1 pb-3">
             <DialogTitle>Settings</DialogTitle>
           </DialogHeader>
-          {SECTIONS.map(({ id, label, icon: Icon }) => (
+          {sections.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               className={cn(
                 "flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground [&_svg]:size-4",
-                tab === id && "bg-sidebar-accent font-medium text-foreground",
+                active === id && "bg-sidebar-accent font-medium text-foreground",
               )}
               onClick={() => set({ settingsTab: id })}
             >
@@ -459,14 +548,14 @@ export function SettingsDialog() {
           ))}
         </nav>
         <div className="min-w-0 flex-1 overflow-auto p-6">
-          {tab === "general" && <GeneralSection />}
-          {tab === "editor" && (
+          {active === "general" && <GeneralSection />}
+          {active === "editor" && (
             <Section title="Editor">
               <Toggle k="livePreview" label="Live preview" hint="Render Markdown while typing; the cursor line shows the raw syntax (⌘⇧M)." />
               <Toggle k="autoSave" label="Auto-save" hint="Save notes shortly after you stop typing." />
             </Section>
           )}
-          {tab === "files" && (
+          {active === "files" && (
             <Section title="Files">
               <Toggle
                 k="showBundleFiles"
@@ -476,15 +565,16 @@ export function SettingsDialog() {
               <Toggle k="updateLinks" label="Update links on rename" hint="Renaming or moving a note or folder rewrites the links that point to it." />
             </Section>
           )}
-          {tab === "bundle" && (
+          {active === "bundle" && (
             <Section title="OKF bundle automation" description="Maintenance that runs when notes are created, renamed, deleted or saved.">
               <Toggle k="autoLog" label="Keep log.md up to date" hint="Creation, rename, deletion and one update per note per day." />
               <Toggle k="autoIndex" label="Keep index.md files up to date" hint="Folders that have an index.md are refreshed when notes change." />
               <ExcludedFolders />
             </Section>
           )}
-          {tab === "git" && <GitSection />}
-          {tab === "shortcuts" && (
+          {active === "git" && <GitSection />}
+          {active === "transcription" && <TranscriptionSection />}
+          {active === "shortcuts" && (
             <Section title="Keyboard shortcuts">
               <ShortcutsSection />
             </Section>

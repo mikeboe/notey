@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EMPTY_TRANSCRIPTION,
   barFor,
@@ -11,9 +11,23 @@ import {
   sourceFromTranscript,
   transcriptName,
   windowPathOf,
+  withoutNotice,
+  barViewKey,
+  throttleLatest,
+  LEVEL_INTERVAL_MS,
+  recoveryOffer,
+  recoveryText,
+  discardDescription,
+  formatDuration,
+  actionErrorText,
+  noticeMessage,
+  endedMessage,
+  parsePendingSessions,
+  type PendingSession,
   type TranscriptionState,
   type TranscriptionStatus,
 } from "./transcription";
+import { MACOS_SYSTEM_AUDIO_SETTING, TRANSCRIPTION_TEXT } from "./transcriptionStrings";
 
 const at = (y: number, mo: number, d: number, h: number, mi: number) => new Date(y, mo - 1, d, h, mi, 7);
 
@@ -178,10 +192,10 @@ describe("transcription slice", () => {
     });
     expect(failed.ended).toMatchObject({ path: "transcripts/t.md", outcome: "failed", code: "SESSION_FAILED" });
     const interrupted = run(started(), { event: "transcription://notice", payload: { code: "INTERRUPTED", detail: "exit 9" } });
-    expect(interrupted.ended).toMatchObject({ path: "transcripts/t.md", outcome: "interrupted" });
-    // Other notices are not this task's (T3.3) and leave the state alone.
-    const s = started();
-    expect(run(s, { event: "transcription://notice", payload: { code: "SYSTEM_AUDIO_SILENT" } })).toEqual(s);
+    expect(interrupted.ended).toMatchObject({ path: "transcripts/t.md", outcome: "interrupted", sessionId: "s1", detail: "exit 9" });
+    // Other notices go to the running bar, not to the ended state.
+    const s = run(started(), { event: "transcription://notice", payload: { code: "SYSTEM_AUDIO_SILENT" } });
+    expect(s.ended).toBeNull();
   });
 
   it("tracks the model download while the phase is downloading", () => {
@@ -199,6 +213,329 @@ describe("transcription slice", () => {
     expect(s.session).not.toBeNull();
     expect(s.transcriptPath).toBeNull();
     expect(barFor(s, "transcripts/t.md")).toBeNull();
+  });
+});
+
+describe("notices, levels and the finished state (T3.3)", () => {
+  const T = "transcripts/t.md";
+  const ABS = "/v/transcripts/t.md";
+  const running = (over: Partial<TranscriptionStatus> = {}) =>
+    run(
+      { ...EMPTY_TRANSCRIPTION, source: { transcript: T, note: "meetings/weekly.md" } },
+      { event: "transcription://state", payload: status({ phase: "transcribing", streams: { me: true, them: true }, ...over }) },
+    );
+  const notice = (code: string, detail?: string) => ({ event: "transcription://notice", payload: { code, ...(detail ? { detail } : {}) } });
+  const running0 = () => {
+    const v = barFor(running(), T);
+    if (v?.kind !== "running") throw new Error("not running");
+    return v;
+  };
+
+  it("queues notices in both bars, one per code, latest detail wins", () => {
+    const s = run(running(), notice("SYSTEM_AUDIO_SILENT"), notice("ENGINE_FAILED", "load"), notice("SYSTEM_AUDIO_SILENT", "again"));
+    expect(s.notices).toEqual([{ code: "ENGINE_FAILED", detail: "load" }, { code: "SYSTEM_AUDIO_SILENT", detail: "again" }]);
+    for (const path of [T, "meetings/weekly.md"]) {
+      const v = barFor(s, path);
+      expect(v).toMatchObject({ kind: "running" });
+      if (v?.kind === "running") expect(v.notices.map((n) => n.code)).toEqual(["ENGINE_FAILED", "SYSTEM_AUDIO_SILENT"]);
+    }
+  });
+
+  it("offers Retry for a failed download and drops it when the phase moves on", () => {
+    let s = run(running({ phase: "downloading" }), notice("DOWNLOAD_FAILED"));
+    const v = barFor(s, T);
+    expect(v?.kind === "running" && v.notices).toEqual([
+      { code: "DOWNLOAD_FAILED", message: "The model download failed — audio is kept", retry: true, dismissible: false },
+    ]);
+    s = run(s, { event: "transcription://state", payload: status({ phase: "downloading", streams: { me: true, them: true } }) });
+    expect(s.notices).toHaveLength(1); // still downloading: still failed
+    s = run(s, { event: "transcription://state", payload: status({ phase: "transcribing", streams: { me: true, them: true } }) });
+    expect(s.notices).toEqual([]);
+  });
+
+  it("dismisses one notice", () => {
+    const s = run(running(), notice("SYSTEM_AUDIO_SILENT"), notice("ENGINE_FAILED"));
+    expect(withoutNotice(s, "SYSTEM_AUDIO_SILENT").notices.map((n) => n.code)).toEqual(["ENGINE_FAILED"]);
+    expect(withoutNotice(s, "MIC_DENIED")).toBe(s);
+  });
+
+  it("ignores notices without a session", () => {
+    expect(run(EMPTY_TRANSCRIPTION, notice("SYSTEM_AUDIO_SILENT"))).toEqual(EMPTY_TRANSCRIPTION);
+  });
+
+  it("clears notices, levels and the stop reason with the session and for a new one", () => {
+    const s = run(running(), notice("ENGINE_FAILED"), { event: "transcription://level", payload: { me: 0.5, them: 0.1 } });
+    const cleared = run(s, { event: "transcription://state", payload: null });
+    expect(cleared).toMatchObject({ notices: [], levels: null, stopReason: null });
+    const next = run(s, { event: "transcription://state", payload: status({ sessionId: "s2" }) });
+    expect(next).toMatchObject({ notices: [], levels: null });
+  });
+
+  it("names the stop reason while finishing and in the finished bar", () => {
+    let s = run(running(), notice("AUTO_STOPPED"));
+    expect(s.stopReason).toBe("AUTO_STOPPED");
+    const v = barFor(s, T);
+    expect(v?.kind === "running" && v.notices[0]).toMatchObject({ code: "AUTO_STOPPED", dismissible: false, retry: false });
+    s = run(
+      s,
+      { event: "transcription://finished", payload: { sessionId: "s1", transcriptPath: ABS, status: "done" } },
+      { event: "transcription://state", payload: null },
+    );
+    expect(barFor(s, T)).toMatchObject({ kind: "ended", message: "Transcription finished — stopped after 15 minutes of silence", sessionId: null });
+    expect(barFor(s, "meetings/weekly.md")).toBeNull();
+    const slept = run(
+      running(),
+      notice("SLEEP_STOPPED"),
+      { event: "transcription://finished", payload: { sessionId: "s1", transcriptPath: ABS, status: "done" } },
+      { event: "transcription://state", payload: null },
+    );
+    expect(barFor(slept, T)).toMatchObject({ message: "Transcription finished — stopped when the Mac went to sleep" });
+  });
+
+  it("shows levels only for captured streams, 0 before the first event", () => {
+    expect(running0().levels).toEqual({ me: 0, them: 0 });
+    const s = run(running({ streams: { me: true, them: false } }), { event: "transcription://level", payload: { me: 0.4, them: 2 } });
+    expect(s.levels).toEqual({ me: 0.4, them: 1 });
+    const v = barFor(s, T);
+    expect(v?.kind === "running" && v.levels).toEqual({ me: 0.4, them: null });
+    expect(run(EMPTY_TRANSCRIPTION, { event: "transcription://level", payload: { me: 1, them: 1 } }).levels).toBeNull();
+  });
+
+  it("offers Finish transcription / Discard after a fatal error or an interruption", () => {
+    const failed = run(
+      running(),
+      { event: "transcription://error", payload: { code: "SESSION_FAILED", sessionId: "s1", transcriptPath: ABS } },
+      { event: "transcription://state", payload: null },
+    );
+    expect(barFor(failed, T)).toEqual({
+      kind: "ended",
+      outcome: "failed",
+      message: "Transcription ended before it could finish — audio kept",
+      sessionId: "s1",
+      busy: false,
+      error: null,
+    });
+    const interrupted = run(running(), notice("INTERRUPTED"), { event: "transcription://state", payload: null });
+    expect(barFor(interrupted, T)).toMatchObject({ kind: "ended", outcome: "interrupted", sessionId: "s1" });
+    const done = run(
+      running(),
+      { event: "transcription://finished", payload: { sessionId: "s1", transcriptPath: ABS, status: "done" } },
+      { event: "transcription://state", payload: null },
+    );
+    expect(barFor(done, T)).toMatchObject({ sessionId: null });
+  });
+
+  it("a message about a session in another window goes away with that session", () => {
+    let s: TranscriptionState = { ...running(), ended: { path: "a.md", outcome: "running-elsewhere" } };
+    expect(barFor(s, "a.md")).toMatchObject({ kind: "ended", message: "A transcription is running in another window" });
+    s = run(s, { event: "transcription://state", payload: null });
+    expect(s.ended).toBeNull();
+  });
+});
+
+describe("a start that dies before `started` (event vs. rejection order)", () => {
+  const T = "transcripts/t.md";
+  // This window sent the start; `starting` is set by the store before the request.
+  const sent: TranscriptionState = { ...EMPTY_TRANSCRIPTION, starting: { transcript: T, failed: false } };
+  const reserved = { event: "transcription://state", payload: status() };
+  const died = { event: "transcription://notice", payload: { code: "INTERRUPTED", detail: "exit 1" } };
+  const cleared = { event: "transcription://state", payload: null };
+  // What the store does when the start rejects (here: INTERRUPTED) — see startTranscription.
+  const rejected = (s: TranscriptionState): TranscriptionState => ({
+    ...s,
+    starting: { transcript: T, failed: true },
+    ended: { path: "meetings/weekly.md", outcome: "not-started", code: "INTERRUPTED" },
+  });
+  const notStarted = { path: "meetings/weekly.md", outcome: "not-started", code: "INTERRUPTED" };
+
+  it("events first, then the rejection", () => {
+    const s = rejected(run(sent, reserved, died, cleared));
+    expect(s.ended).toEqual(notStarted);
+  });
+
+  it("the rejection between the notice and the cleared state", () => {
+    const s = run(rejected(run(sent, reserved, died)), cleared);
+    expect(s.ended).toEqual(notStarted);
+    expect(s.starting).toBeNull();
+  });
+
+  it("the rejection before any event", () => {
+    const s = run(rejected(sent), reserved, died, cleared);
+    expect(s.ended).toEqual(notStarted);
+    expect(s.starting).toBeNull();
+  });
+
+  it("an interruption of a session that did start is still reported", () => {
+    const s = run({ ...EMPTY_TRANSCRIPTION }, reserved, died);
+    expect(s.ended).toMatchObject({ path: T, outcome: "interrupted" });
+  });
+
+  it("a lingering failed start does not hide another session's interruption", () => {
+    const other = { event: "transcription://state", payload: status({ sessionId: "s2", transcriptPath: "/v/transcripts/u.md" }) };
+    const s = run({ ...EMPTY_TRANSCRIPTION, starting: { transcript: T, failed: true } }, other, died);
+    expect(s.starting).toBeNull();
+    expect(s.ended).toMatchObject({ path: "transcripts/u.md", outcome: "interrupted", sessionId: "s2" });
+  });
+});
+
+describe("INTERRUPTED names its session", () => {
+  it("parses the optional sessionId", () => {
+    expect(parseTranscriptionEvent({ event: "transcription://notice", payload: { code: "INTERRUPTED", sessionId: "x" } })).toEqual({
+      kind: "notice",
+      code: "INTERRUPTED",
+      sessionId: "x",
+    });
+    expect(parseTranscriptionEvent({ event: "transcription://notice", payload: { code: "INTERRUPTED", sessionId: 3 } })).toBeNull();
+  });
+
+  it("prefers the notice's sessionId, falls back to the running session's", () => {
+    const s = run(EMPTY_TRANSCRIPTION, { event: "transcription://state", payload: status() });
+    const named = run(s, { event: "transcription://notice", payload: { code: "INTERRUPTED", sessionId: "s7" } });
+    expect(named.ended).toMatchObject({ outcome: "interrupted", sessionId: "s7" });
+    const unnamed = run(s, { event: "transcription://notice", payload: { code: "INTERRUPTED" } });
+    expect(unnamed.ended).toMatchObject({ outcome: "interrupted", sessionId: "s1" });
+  });
+
+  it("a failed start whose audio is kept offers the same actions in the source note", () => {
+    const s: TranscriptionState = {
+      ...EMPTY_TRANSCRIPTION,
+      ended: { path: "meetings/weekly.md", outcome: "not-started", code: "INTERRUPTED", sessionId: "s9" },
+    };
+    expect(barFor(s, "meetings/weekly.md")).toMatchObject({ kind: "ended", outcome: "not-started", sessionId: "s9" });
+  });
+});
+
+describe("barViewKey", () => {
+  it("ignores level values (meters subscribe on their own) but not what the bar shows", () => {
+    const base = run(EMPTY_TRANSCRIPTION, { event: "transcription://state", payload: status({ phase: "transcribing", streams: { me: true, them: true } }) });
+    const loud = run(base, { event: "transcription://level", payload: { me: 0.9, them: 0.2 } });
+    expect(barViewKey(barFor(loud, "transcripts/t.md"))).toBe(barViewKey(barFor(base, "transcripts/t.md")));
+    const noticed = run(base, { event: "transcription://notice", payload: { code: "ENGINE_FAILED" } });
+    expect(barViewKey(barFor(noticed, "transcripts/t.md"))).not.toBe(barViewKey(barFor(base, "transcripts/t.md")));
+    const meOnly = run(EMPTY_TRANSCRIPTION, { event: "transcription://state", payload: status({ phase: "transcribing", streams: { me: true, them: false } }) });
+    expect(barViewKey(barFor(meOnly, "transcripts/t.md"))).not.toBe(barViewKey(barFor(base, "transcripts/t.md")));
+    expect(barViewKey(null)).toBe("null");
+  });
+});
+
+describe("level throttling", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("renders the first level at once, then the latest at most every interval", () => {
+    const out: number[] = [];
+    const t = throttleLatest((v: number) => out.push(v), 150, () => Date.now());
+    t.push(1);
+    expect(out).toEqual([1]);
+    t.push(2);
+    vi.advanceTimersByTime(100);
+    t.push(3);
+    expect(out).toEqual([1]);
+    vi.advanceTimersByTime(50);
+    expect(out).toEqual([1, 3]); // 2 superseded, the last value is kept
+    vi.advanceTimersByTime(1000);
+    expect(out).toEqual([1, 3]);
+  });
+
+  it("keeps at least 5 Hz for a 10 Hz input", () => {
+    const out: number[] = [];
+    const t = throttleLatest((v: number) => out.push(v), LEVEL_INTERVAL_MS, () => Date.now());
+    for (let i = 0; i < 20; i++) {
+      t.push(i);
+      vi.advanceTimersByTime(100);
+    }
+    expect(out.length).toBeGreaterThanOrEqual(10); // 2 s of input
+    expect(out.length).toBeLessThanOrEqual(15);
+    expect(out.at(-1)).toBe(19);
+  });
+
+  it("cancel drops a pending value", () => {
+    const out: number[] = [];
+    const t = throttleLatest((v: number) => out.push(v), 150, () => Date.now());
+    t.push(1);
+    t.push(2);
+    t.cancel();
+    vi.advanceTimersByTime(500);
+    expect(out).toEqual([1]);
+  });
+});
+
+describe("recovery offer (T3.5)", () => {
+  const pending = (over: Partial<PendingSession> = {}): PendingSession => ({
+    sessionId: "p1",
+    transcriptPath: "/v/transcripts/2026-12-12 1430 Weekly.md",
+    startedAt: "2026-12-12T14:30:00+01:00",
+    untranscribedSeconds: 190,
+    discardOnly: false,
+    ...over,
+  });
+
+  it("parses the backend's list and drops malformed entries", () => {
+    expect(
+      parsePendingSessions([
+        pending(),
+        { sessionId: "p2", transcriptPath: null, startedAt: null, untranscribedSeconds: 0, discardOnly: true, audioBytes: 5_000_000 },
+        { sessionId: "bad" },
+        "x",
+      ]),
+    ).toEqual([pending(), { sessionId: "p2", transcriptPath: null, startedAt: null, untranscribedSeconds: 0, discardOnly: true, audioBytes: 5_000_000 }]);
+    expect(parsePendingSessions(null)).toEqual([]);
+  });
+
+  it("offers the first pending session only while nothing runs or starts", () => {
+    const s: TranscriptionState = { ...EMPTY_TRANSCRIPTION, available: true, pending: [pending(), pending({ sessionId: "p2" })] };
+    expect(recoveryOffer(s)?.sessionId).toBe("p1");
+    expect(recoveryOffer({ ...s, available: false })).toBeNull();
+    expect(recoveryOffer({ ...s, session: status() })).toBeNull();
+    expect(recoveryOffer({ ...s, starting: { transcript: "x", failed: false } })).toBeNull();
+    expect(recoveryOffer({ ...s, pending: [] })).toBeNull();
+  });
+
+  it("describes recoverable and discard-only sessions", () => {
+    expect(recoveryText(pending())).toEqual({
+      title: "An interrupted transcription was found",
+      description: "2026-12-12 1430 Weekly · 3 min not transcribed yet",
+    });
+    expect(recoveryText(pending({ discardOnly: true, transcriptPath: null, audioBytes: 12_400_000 }))).toEqual({
+      title: "Leftover transcription audio was found",
+      description: "It cannot be finished; only discarding is possible (12 MB)",
+    });
+    expect(discardDescription(2_500_000_000)).toMatch(/\(2\.5 GB\)$/);
+  });
+
+  it("formats durations", () => {
+    expect(formatDuration(45)).toBe("45 s");
+    expect(formatDuration(190)).toBe("3 min");
+    expect(formatDuration(3900)).toBe("1 h 5 min");
+    expect(formatDuration(7200)).toBe("2 h");
+  });
+
+  it("says why finish or discard did not work", () => {
+    expect(actionErrorText("finish", { code: "ALREADY_RUNNING" })).toBe("Another transcription is running — finish this one when it has ended");
+    expect(actionErrorText("discard", { code: "SESSION_BUSY", detail: "locked" })).toBe("Could not discard the audio (SESSION_BUSY: locked)");
+  });
+});
+
+describe("wording (F1): user-visible strings say transcription, never record", () => {
+  const strings = (v: unknown): string[] =>
+    typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(strings) : [];
+
+  it("holds for every string constant", () => {
+    const all = strings(TRANSCRIPTION_TEXT);
+    expect(all.length).toBeGreaterThan(30);
+    // Settings → Transcription is covered too.
+    expect(all).toContain(TRANSCRIPTION_TEXT.settings.echoCancellation);
+    for (const text of all) expect(text.replaceAll(MACOS_SYSTEM_AUDIO_SETTING, "")).not.toMatch(/record/i);
+  });
+
+  it("holds for composed messages", () => {
+    const composed = [
+      ...(["MIC_DENIED", "SYSTEM_AUDIO_SILENT", "DOWNLOAD_FAILED", "AUTO_STOPPED", "SLEEP_STOPPED", "ENGINE_FAILED", "INTERRUPTED"] as const).map(noticeMessage),
+      ...(["done", "recovered", "failed", "interrupted", "not-started", "running-elsewhere"] as const).map((outcome) => endedMessage({ path: "a", outcome })),
+      endedMessage({ path: "a", outcome: "not-started", code: "INTERRUPTED", detail: "x" }),
+      recoveryText({ sessionId: "s", transcriptPath: "/v/t.md", startedAt: null, untranscribedSeconds: 60, discardOnly: false }).title,
+    ];
+    for (const text of composed) expect(text.replaceAll(MACOS_SYSTEM_AUDIO_SETTING, "")).not.toMatch(/record/i);
   });
 });
 

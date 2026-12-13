@@ -346,8 +346,24 @@ fn a_sidecar_that_exits_mid_session_is_interrupted_and_its_stderr_is_logged() {
     assert_eq!(state.backlog_seconds, 2.5);
     assert_eq!(sup.status().expect("running").backlog_seconds, 2.5);
 
-    sink.wait_for(|e| notice(e) == Some(NoticeCode::Interrupted));
+    let interrupted = sink.wait_for(|e| notice(e) == Some(NoticeCode::Interrupted));
+    let SupervisorEvent::Notice(interrupted) = interrupted else {
+        unreachable!()
+    };
+    assert_eq!(
+        interrupted.session_id.as_deref(),
+        Some(started.session_id.as_str())
+    );
+    let json = serde_json::to_value(&interrupted).expect("notice json");
+    assert_eq!(json["sessionId"], started.session_id.as_str(), "{json}");
     sink.wait_for(is_state_none);
+    // The notice precedes `state: null`.
+    let events = sink.events();
+    let notice_at = events
+        .iter()
+        .position(|e| notice(e) == Some(NoticeCode::Interrupted));
+    let cleared_at = events.iter().position(is_state_none);
+    assert!(notice_at < cleared_at, "{events:?}");
     assert!(sup.status().is_none());
 
     let log = f.log();

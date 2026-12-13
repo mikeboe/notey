@@ -12,6 +12,7 @@ import { splitFrontmatter } from "./frontmatter";
 import { relativePath, walkPath } from "./links";
 import { uniqueName } from "./okf";
 import { join } from "./workspace";
+import { TRANSCRIPTION_TEXT as TEXT } from "./transcriptionStrings";
 
 // ---------------------------------------------------------------- backend contract (SDD Internal API Changes)
 
@@ -58,7 +59,7 @@ export interface TranscriptionError {
 export type TranscriptionEvent =
   | { kind: "state"; status: TranscriptionStatus | null }
   | { kind: "level"; me: number; them: number }
-  | { kind: "notice"; code: NoticeCode; detail?: string }
+  | { kind: "notice"; code: NoticeCode; detail?: string; /** The session it concerns (sent with INTERRUPTED). */ sessionId?: string }
   | { kind: "download"; modelId: string; received: number; total: number }
   | { kind: "finished"; sessionId: string; transcriptPath: string; status: "done" | "recovered" }
   | { kind: "error"; code: string; detail?: string; sessionId: string; transcriptPath: string };
@@ -79,12 +80,61 @@ export interface ModelInfo {
   downloaded: boolean;
 }
 
+// ---------------------------------------------------------------- settings (SDD Settings entity)
+
+/** The models Settings → Transcription offers, in display order; the first is the default. */
+export const TRANSCRIPTION_MODELS: readonly { id: TranscriptionModel; name: string }[] = [
+  { id: "cohere-transcribe-2.0", name: "Cohere Transcribe 2" },
+  { id: "cohere-transcribe-2.0-nano", name: "Cohere Transcribe 2 Nano" },
+];
+
+/** The transcription keys of the app's Settings (localStorage), with their defaults. */
+export interface TranscriptionSettings {
+  transcriptionModel: TranscriptionModel;
+  transcriptionEchoCancellation: boolean;
+}
+
+export const TRANSCRIPTION_DEFAULTS: TranscriptionSettings = {
+  transcriptionModel: "cohere-transcribe-2.0",
+  transcriptionEchoCancellation: true,
+};
+
+export const isTranscriptionModel = (v: unknown): v is TranscriptionModel => TRANSCRIPTION_MODELS.some((m) => m.id === v);
+
 /**
- * Model and echo cancellation for the next session. The one place Settings → Transcription
- * (T3.4) replaces; until then the defaults of the SDD Settings entity.
+ * Model and echo cancellation for the next session, from the stored settings. They come from
+ * localStorage unchecked, so each invalid value falls back to its default.
  */
-export function transcriptionOptions(): Pick<StartRequest, "model" | "echoCancellation"> {
-  return { model: "cohere-transcribe-2.0", echoCancellation: true };
+export function transcriptionOptions(stored: { [K in keyof TranscriptionSettings]?: unknown }): Pick<StartRequest, "model" | "echoCancellation"> {
+  const { transcriptionModel: model, transcriptionEchoCancellation: echo } = stored;
+  return {
+    model: isTranscriptionModel(model) ? model : TRANSCRIPTION_DEFAULTS.transcriptionModel,
+    echoCancellation: typeof echo === "boolean" ? echo : TRANSCRIPTION_DEFAULTS.transcriptionEchoCancellation,
+  };
+}
+
+export interface ModelChoice {
+  id: TranscriptionModel;
+  name: string;
+  /** Download size (`2.4 GB`); null when the listing failed or lacks the model. */
+  size: string | null;
+  /** null when unknown (listing failed or lacks the model). */
+  downloaded: boolean | null;
+}
+
+/** The model choice with what `transcription_models` reported; `listing` null when it failed. */
+export function modelChoices(listing: readonly ModelInfo[] | null): ModelChoice[] {
+  return TRANSCRIPTION_MODELS.map(({ id, name }) => {
+    const info = listing?.find((m) => m.id === id);
+    return { id, name, size: info ? formatBytes(info.bytes) : null, downloaded: info ? info.downloaded : null };
+  });
+}
+
+/** Decimal units, as macOS shows file sizes. */
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${Math.round(bytes / 1e6)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 }
 
 // ---------------------------------------------------------------- boundary parsing
@@ -130,7 +180,9 @@ export function parseTranscriptionEvent({ event, payload: p }: { event: string; 
     case "transcription://level":
       return isRec(p) && isNum(p.me) && isNum(p.them) ? { kind: "level", me: p.me, them: p.them } : null;
     case "transcription://notice":
-      return isRec(p) && isNotice(p.code) && optStr(p.detail) ? { kind: "notice", code: p.code, ...withDetail(p.detail) } : null;
+      return isRec(p) && isNotice(p.code) && optStr(p.detail) && optStr(p.sessionId)
+        ? { kind: "notice", code: p.code, ...withDetail(p.detail), ...(isStr(p.sessionId) ? { sessionId: p.sessionId } : {}) }
+        : null;
     case "transcription://download":
       return isRec(p) && isStr(p.modelId) && isNum(p.received) && isNum(p.total)
         ? { kind: "download", modelId: p.modelId, received: p.received, total: p.total }
@@ -168,6 +220,39 @@ export function parseModels(v: unknown): ModelInfo[] {
       ? [{ id: m.id, name: m.name, bytes: m.bytes, downloaded: m.downloaded }]
       : [],
   );
+}
+
+/** `transcription_pending_sessions` entry: an interrupted session whose audio is kept. */
+export interface PendingSession {
+  sessionId: string;
+  /** Absolute path; null when the session record is unreadable (discard-only). */
+  transcriptPath: string | null;
+  /** RFC 3339; null when unknown. */
+  startedAt: string | null;
+  untranscribedSeconds: number;
+  /** No readable session record: can only be discarded. */
+  discardOnly: boolean;
+  audioBytes?: number;
+}
+
+/** Well-formed pending sessions, in the backend's order (recoverable first). */
+export function parsePendingSessions(v: unknown): PendingSession[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((p: unknown): PendingSession[] => {
+    if (!isRec(p) || !isStr(p.sessionId) || !optStr(p.transcriptPath) || !optStr(p.startedAt)) return [];
+    if (!isNum(p.untranscribedSeconds) || typeof p.discardOnly !== "boolean") return [];
+    if (p.audioBytes !== undefined && p.audioBytes !== null && !isNum(p.audioBytes)) return [];
+    return [
+      {
+        sessionId: p.sessionId,
+        transcriptPath: isStr(p.transcriptPath) ? p.transcriptPath : null,
+        startedAt: isStr(p.startedAt) ? p.startedAt : null,
+        untranscribedSeconds: p.untranscribedSeconds,
+        discardOnly: p.discardOnly,
+        ...(isNum(p.audioBytes) ? { audioBytes: p.audioBytes } : {}),
+      },
+    ];
+  });
 }
 
 // ---------------------------------------------------------------- transcript file
@@ -232,13 +317,33 @@ export function formatElapsed(ms: number): string {
 // ---------------------------------------------------------------- store slice
 
 /** How the last session (or start attempt) ended; shown until dismissed or the tab closes. */
-export type EndOutcome = "done" | "recovered" | "failed" | "interrupted" | "not-started";
+export type EndOutcome = "done" | "recovered" | "failed" | "interrupted" | "not-started" | "running-elsewhere";
+
+/** Why a session stopped on its own (F8); the finished bar names it. */
+export type StopReason = "AUTO_STOPPED" | "SLEEP_STOPPED";
+const isStopReason = (c: NoticeCode): c is StopReason => c === "AUTO_STOPPED" || c === "SLEEP_STOPPED";
 
 export interface TranscriptionEnded {
   /** Window path of the note whose bar shows it: the transcript, or the source note if the start failed. */
   path: string;
   outcome: EndOutcome;
   code?: string;
+  detail?: string;
+  /** The session to finish or discard (`failed`, `interrupted`, a `not-started` one that kept audio). */
+  sessionId?: string;
+  /** A `done` session that stopped on its own. */
+  reason?: StopReason;
+  /** Finish or discard is in flight. */
+  busy?: boolean;
+  /** Why the last finish or discard did not work. */
+  error?: string;
+  /** Window path of the session's transcript when the bar is on another note (a failed start's source note). */
+  transcript?: string;
+}
+
+/** A notice of the running session, shown in its bars until it no longer applies or is dismissed. */
+export interface BarNotice {
+  code: NoticeCode;
   detail?: string;
 }
 
@@ -253,6 +358,23 @@ export interface TranscriptionState {
   source: { transcript: string; note: string } | null;
   download: { received: number; total: number } | null;
   ended: TranscriptionEnded | null;
+  /** Latest stream levels (0..1) of the running session, throttled by the store. */
+  levels: { me: number; them: number } | null;
+  /** Notices of the running session, one per code, in arrival order. */
+  notices: BarNotice[];
+  /** The running session stops on its own (AUTO_STOPPED, SLEEP_STOPPED). */
+  stopReason: StopReason | null;
+  /**
+   * A start this window sent (window path of its transcript). While set, an INTERRUPTED notice
+   * for that transcript belongs to the start, whose rejection reports it in the source note; after
+   * a failed start it stays (`failed`) until the backend clears the session, because the notice
+   * and the rejection travel on different channels and may arrive in either order.
+   */
+  starting: { transcript: string; failed: boolean } | null;
+  /** Interrupted sessions found at launch, offered once each (recoverable first). */
+  pending: PendingSession[];
+  /** A finish or discard is in flight for this session: no launch offer meanwhile. */
+  answering: string | null;
 }
 
 export const EMPTY_TRANSCRIPTION: TranscriptionState = {
@@ -262,48 +384,102 @@ export const EMPTY_TRANSCRIPTION: TranscriptionState = {
   source: null,
   download: null,
   ended: null,
+  levels: null,
+  notices: [],
+  stopReason: null,
+  starting: null,
+  pending: [],
+  answering: null,
 };
+
+/** Session-scoped fields reset when the session ends or another one begins. */
+const NO_SESSION_EXTRAS = { download: null, levels: null, notices: [], stopReason: null } satisfies Partial<TranscriptionState>;
 
 /** Applies a backend event. `locate` maps an absolute path to this window's path (null outside its vaults). */
 export function reduceTranscription(s: TranscriptionState, e: TranscriptionEvent, locate: (absolute: string) => string | null): TranscriptionState {
   switch (e.kind) {
     case "state": {
-      if (!e.status) return { ...s, session: null, transcriptPath: null, source: null, download: null };
+      if (!e.status) {
+        return {
+          ...s,
+          ...NO_SESSION_EXTRAS,
+          session: null,
+          transcriptPath: null,
+          source: null,
+          starting: s.starting?.failed ? null : s.starting,
+          ended: s.ended?.outcome === "running-elsewhere" ? null : s.ended,
+        };
+      }
       const transcriptPath = locate(e.status.transcriptPath);
       const same = s.session?.sessionId === e.status.sessionId;
+      const base = same ? s : { ...s, ...NO_SESSION_EXTRAS };
       return {
-        ...s,
+        ...base,
         session: e.status,
         transcriptPath,
         source: s.source && s.source.transcript === transcriptPath ? s.source : null,
         download: same && e.status.phase === "downloading" ? s.download : null,
+        // A download failure no longer applies once the phase moved on.
+        notices: e.status.phase === "downloading" ? base.notices : base.notices.filter((n) => n.code !== "DOWNLOAD_FAILED"),
+        starting: s.starting?.failed && s.starting.transcript !== transcriptPath ? null : s.starting,
         ended: !same && s.ended && (s.ended.path === transcriptPath || s.ended.path === s.source?.note) ? null : s.ended,
       };
     }
     case "download":
       return s.session ? { ...s, download: { received: e.received, total: e.total } } : s;
+    case "level":
+      return s.session ? { ...s, levels: { me: clamp01(e.me), them: clamp01(e.them) } } : s;
     case "finished": {
       const path = locate(e.transcriptPath);
-      return path ? { ...s, ended: { path, outcome: e.status } } : s;
+      if (!path) return s;
+      const reason = s.session?.sessionId === e.sessionId ? s.stopReason : null;
+      return { ...s, ended: { path, outcome: e.status, sessionId: e.sessionId, ...(reason ? { reason } : {}) } };
     }
     case "error": {
       const path = locate(e.transcriptPath);
-      return path ? { ...s, ended: { path, outcome: "failed", code: e.code, ...(e.detail ? { detail: e.detail } : {}) } } : s;
+      return path
+        ? { ...s, ended: { path, outcome: "failed", code: e.code, sessionId: e.sessionId, ...(e.detail ? { detail: e.detail } : {}) } }
+        : s;
     }
     case "notice":
-      // The sidecar died; the state event clearing the session follows. Other notices: T3.3.
-      if (e.code === "INTERRUPTED" && s.transcriptPath) {
-        return { ...s, ended: { path: s.transcriptPath, outcome: "interrupted", ...(e.detail ? { detail: e.detail } : {}) } };
-      }
-      return s;
-    case "level":
-      return s; // levels in the bar: T3.3
+      return reduceNotice(s, e.code, e.detail, e.sessionId);
   }
+}
+
+function reduceNotice(s: TranscriptionState, code: NoticeCode, detail: string | undefined, sessionId: string | undefined): TranscriptionState {
+  const d = detail ? { detail } : {};
+  if (code === "INTERRUPTED") {
+    // The sidecar died; the state event clearing the session follows. During this window's own
+    // start the start's rejection reports it (in the source note), see `starting`.
+    const st = s.starting;
+    if (st && (s.transcriptPath === null || s.transcriptPath === st.transcript)) return s;
+    if (!s.session || !s.transcriptPath) return s;
+    // The notice names its session; the running one is the fallback (sent before `state: null`).
+    return { ...s, ended: { path: s.transcriptPath, outcome: "interrupted", sessionId: sessionId ?? s.session.sessionId, ...d } };
+  }
+  if (!s.session) return s;
+  const notices = [...s.notices.filter((n) => n.code !== code), { code, ...d }];
+  return { ...s, notices, ...(isStopReason(code) ? { stopReason: code } : {}) };
+}
+
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+/** Removes a notice (dismissed, or a retried download). */
+export function withoutNotice(s: TranscriptionState, code: NoticeCode): TranscriptionState {
+  return s.notices.some((n) => n.code === code) ? { ...s, notices: s.notices.filter((n) => n.code !== code) } : s;
 }
 
 /** The transcript in a tab cannot be edited while the sidecar writes it (derived, not stored on tabs). */
 export function isReadOnly(s: TranscriptionState, path: string | null): boolean {
   return !!path && s.transcriptPath !== null && s.transcriptPath === path;
+}
+
+export interface BarNoticeView {
+  code: NoticeCode;
+  message: string;
+  /** Retry offers `transcription_retry_download` (DOWNLOAD_FAILED only). */
+  retry: boolean;
+  dismissible: boolean;
 }
 
 export type TranscriptionBarView =
@@ -316,50 +492,161 @@ export type TranscriptionBarView =
       /** Model download progress (`43 %`), shown outside the live region. */
       progress: string | null;
       startedAt: string;
+      /** Level per captured stream (0..1, 0 before the first level event); null for a stream not captured. */
+      levels: { me: number | null; them: number | null };
+      notices: BarNoticeView[];
     }
-  | { kind: "ended"; outcome: EndOutcome; message: string };
+  | {
+      kind: "ended";
+      outcome: EndOutcome;
+      message: string;
+      /** Finish transcription / Discard for a session whose audio is kept. */
+      sessionId: string | null;
+      busy: boolean;
+      error: string | null;
+    };
 
 /** What the transcription bar of the note at `path` shows, if anything. */
 export function barFor(s: TranscriptionState, path: string): TranscriptionBarView | null {
   if (s.session && s.transcriptPath) {
     const role = path === s.transcriptPath ? "transcript" : s.source && s.source.transcript === s.transcriptPath && s.source.note === path ? "source" : null;
     if (role) {
-      const { phase, startedAt } = s.session;
+      const { phase, startedAt, streams } = s.session;
       const d = phase === "downloading" ? s.download : null;
       const progress = d && d.total > 0 ? `${Math.floor((d.received / d.total) * 100)} %` : null;
-      return { kind: "running", role, phase, phaseLabel: phaseLabel(phase), progress, startedAt };
+      const levels = { me: streams.me ? (s.levels?.me ?? 0) : null, them: streams.them ? (s.levels?.them ?? 0) : null };
+      const notices = s.notices.map((n) => ({
+        code: n.code,
+        message: noticeMessage(n.code),
+        retry: n.code === "DOWNLOAD_FAILED",
+        dismissible: !isStopReason(n.code) && n.code !== "DOWNLOAD_FAILED",
+      }));
+      return { kind: "running", role, phase, phaseLabel: phaseLabel(phase), progress, startedAt, levels, notices };
     }
   }
-  if (s.ended && s.ended.path === path) return { kind: "ended", outcome: s.ended.outcome, message: endedMessage(s.ended) };
+  if (s.ended && s.ended.path === path) {
+    const e = s.ended;
+    // Also a start that died before `started` but left its audio (found in the pending list).
+    const keptAudio = (e.outcome === "failed" || e.outcome === "interrupted" || e.outcome === "not-started") && e.sessionId ? e.sessionId : null;
+    return { kind: "ended", outcome: e.outcome, message: endedMessage(e), sessionId: keptAudio, busy: !!e.busy, error: e.error ?? null };
+  }
   return null;
 }
 
+/**
+ * Identity of a bar view for re-rendering: everything it shows except the level values, which
+ * change up to ~7 times a second and are read by the meters themselves.
+ */
+export function barViewKey(v: TranscriptionBarView | null): string {
+  if (v?.kind !== "running") return JSON.stringify(v);
+  return JSON.stringify({ ...v, levels: { me: v.levels.me !== null, them: v.levels.them !== null } });
+}
+
 export function phaseLabel(phase: TranscriptionPhase): string {
-  switch (phase) {
-    case "starting":
-      return "Starting transcription…";
-    case "downloading":
-      return "Downloading model";
-    case "transcribing":
-      return "Transcribing";
-    case "finishing":
-      return "Finishing…";
-  }
+  return TEXT.phase[phase];
+}
+
+const NOTICE_TEXT: Record<NoticeCode, string> = TEXT.notice;
+
+export function noticeMessage(code: NoticeCode): string {
+  return NOTICE_TEXT[code];
 }
 
 export function endedMessage(e: TranscriptionEnded): string {
   switch (e.outcome) {
     case "done":
-      return "Transcription finished";
+      return e.reason === "AUTO_STOPPED" ? TEXT.ended.doneAutoStopped : e.reason === "SLEEP_STOPPED" ? TEXT.ended.doneSleepStopped : TEXT.ended.done;
     case "recovered":
-      return "Transcription finished (recovered)";
+      return TEXT.ended.recovered;
     case "failed":
-      return "Transcription ended before it could finish — audio kept";
+      return TEXT.ended.failed;
     case "interrupted":
-      return "Transcription was interrupted — audio kept";
+      return TEXT.ended.interrupted;
+    case "running-elsewhere":
+      return TEXT.ended.runningElsewhere;
     case "not-started":
-      return e.code === "MIC_DENIED"
-        ? "Transcription could not start: allow Notey under System Settings → Privacy & Security → Microphone"
-        : `Transcription could not start (${e.code ?? "unknown error"}${e.detail ? `: ${e.detail}` : ""})`;
+      return e.code === "MIC_DENIED" ? TEXT.ended.micDenied : `${TEXT.ended.notStarted} (${errorText({ code: e.code ?? "UNKNOWN", ...(e.detail ? { detail: e.detail } : {}) })})`;
   }
+}
+
+/** `CODE: detail` of a command error; INTERRUPTED in words. */
+export function errorText(err: TranscriptionError): string {
+  const head = err.code === "INTERRUPTED" ? TEXT.notice.INTERRUPTED : err.code;
+  return err.detail ? `${head}: ${err.detail}` : head;
+}
+
+/** The bar's message when Finish transcription or Discard did not work. */
+export function actionErrorText(action: "finish" | "discard", err: TranscriptionError): string {
+  if (action === "finish" && err.code === "ALREADY_RUNNING") return TEXT.finishBusy;
+  return `${action === "finish" ? TEXT.finishFailed : TEXT.discardFailed} (${errorText(err)})`;
+}
+
+// ---------------------------------------------------------------- levels
+
+/** Level events arrive at ≤ 10 Hz; the bar renders at most this often (≈ 6.7 Hz, above the 5 Hz floor). */
+export const LEVEL_INTERVAL_MS = 150;
+
+/**
+ * Calls `fn` at most once per `ms` with the latest value: the first value at once, later ones at
+ * the end of the interval (trailing), so a steady input rate renders at `1000 / ms` Hz and the last
+ * value is never lost. `cancel` drops a pending value.
+ */
+export function throttleLatest<T>(fn: (v: T) => void, ms: number, now: () => number = Date.now): { push(v: T): void; cancel(): void } {
+  let last = -Infinity;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let latest: { v: T } | null = null;
+  const flush = () => {
+    timer = null;
+    if (!latest) return;
+    const { v } = latest;
+    latest = null;
+    last = now();
+    fn(v);
+  };
+  return {
+    push(v) {
+      latest = { v };
+      if (timer) return;
+      const wait = last + ms - now();
+      if (wait <= 0) flush();
+      else timer = setTimeout(flush, wait);
+    },
+    cancel() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      latest = null;
+    },
+  };
+}
+
+// ---------------------------------------------------------------- recovery at launch
+
+/** The pending session to offer now: no toast while a session runs or a start is in flight (D18). */
+export function recoveryOffer(s: TranscriptionState): PendingSession | null {
+  if (!s.available || s.session || s.answering || (s.starting && !s.starting.failed)) return null;
+  return s.pending[0] ?? null;
+}
+
+/** Title and description of the recovery toast for `p`. */
+export function recoveryText(p: PendingSession): { title: string; description: string } {
+  if (p.discardOnly || !p.transcriptPath) {
+    const size = p.audioBytes !== undefined ? ` (${formatBytes(p.audioBytes)})` : "";
+    return { title: TEXT.discardOnlyTitle, description: `${TEXT.discardOnly}${size}` };
+  }
+  const name = p.transcriptPath.split("/").pop() ?? p.transcriptPath;
+  const left = p.untranscribedSeconds >= 1 ? ` · ${formatDuration(p.untranscribedSeconds)} ${TEXT.recoveryUntranscribed}` : "";
+  return { title: TEXT.recoveryTitle, description: `${name.replace(/\.md$/, "")}${left}` };
+}
+
+/** The discard confirmation's description, with the audio size when known. */
+export function discardDescription(audioBytes?: number): string {
+  return audioBytes !== undefined ? `${TEXT.confirmDiscard} (${formatBytes(audioBytes)})` : TEXT.confirmDiscard;
+}
+
+/** `45 s`, `12 min`, `1 h 5 min`. */
+export function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
 }

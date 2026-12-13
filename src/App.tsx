@@ -45,6 +45,8 @@ import { CommandPalette, useGlobalShortcuts } from "@/components/CommandPalette"
 import { PromptDialog } from "@/components/PromptDialog";
 import { SettingsDialog, applyTheme } from "@/components/SettingsDialog";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { TranscriptionRecovery } from "@/components/TranscriptionRecovery";
+import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
 
 function Welcome() {
   const recent = useApp((s) => s.recent);
@@ -128,8 +130,8 @@ function TranscribeButton() {
     <Button
       variant="ghost"
       size="icon-sm"
-      aria-label="Start transcription"
-      title="Transcribe"
+      aria-label={TRANSCRIPTION_TEXT.start}
+      title={TRANSCRIPTION_TEXT.transcribe}
       disabled={!openPath}
       onClick={() => {
         if (openPath) void useApp.getState().startTranscription(openPath);
@@ -303,7 +305,17 @@ export default function App() {
     void useApp
       .getState()
       .initTranscription()
-      .then((f) => (disposed ? f() : (off = f)))
+      .then((f) => {
+        if (disposed) return f();
+        off = f;
+        // Interrupted sessions are offered once per launch, in the launch window only (not in
+        // windows opened later with "New window", which bring their folders).
+        if (!startupRoots())
+          void useApp
+            .getState()
+            .loadPendingTranscriptions()
+            .catch((e) => console.warn("notey: cannot list interrupted transcriptions:", e));
+      })
       .catch((e) => console.warn("notey: transcription unavailable:", e));
     return () => {
       disposed = true;
@@ -491,6 +503,7 @@ export default function App() {
       <PromptDialog />
       <SettingsDialog />
       <Toaster position="bottom-right" />
+      <TranscriptionRecovery />
     </TooltipProvider>
   );
 }

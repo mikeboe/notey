@@ -122,10 +122,14 @@ pub struct LevelPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NoticePayload {
     pub code: NoticeCode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// The session that died; always set for `INTERRUPTED`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -570,6 +574,7 @@ impl<S: EventSink> Supervisor<S> {
     /// Reserves the slot, runs the sidecar up to `started` and hands it to
     /// a pump thread. On failure the slot is free again.
     fn launch(&self, status: Status, model_id: String, command: Command) -> Result<()> {
+        let session_id = status.session_id.clone();
         let generation = self.reserve(status, model_id)?;
         let result = self.connect(generation, command);
         if let Err(e) = &result {
@@ -577,6 +582,7 @@ impl<S: EventSink> Supervisor<S> {
                 self.inner.emit(&SupervisorEvent::Notice(NoticePayload {
                     code: NoticeCode::Interrupted,
                     detail: e.detail.clone(),
+                    session_id: Some(session_id),
                 }));
             }
             self.inner.release(generation);
@@ -779,7 +785,11 @@ impl<S: EventSink> Inner<S> {
                     }));
                 }
                 Event::Notice { code, detail } => {
-                    out.push(SupervisorEvent::Notice(NoticePayload { code, detail }));
+                    out.push(SupervisorEvent::Notice(NoticePayload {
+                        code,
+                        detail,
+                        session_id: None,
+                    }));
                 }
                 Event::Finished { status } => {
                     let running = slot.running.take();
@@ -838,6 +848,7 @@ impl<S: EventSink> Inner<S> {
         self.emit(&SupervisorEvent::Notice(NoticePayload {
             code: NoticeCode::Interrupted,
             detail: Some(exit.detail),
+            session_id: Some(running.status.session_id),
         }));
         self.emit(&SupervisorEvent::State(None));
     }

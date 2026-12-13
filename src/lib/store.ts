@@ -3,8 +3,16 @@ import { toast } from "sonner";
 import { fs, gitApi, gitRaw, transcription } from "./backend";
 import {
   EMPTY_TRANSCRIPTION,
+  LEVEL_INTERVAL_MS,
   TRANSCRIPTS_DIR,
+  actionErrorText,
+  endedMessage,
   isReadOnly,
+  throttleLatest,
+  withoutNotice,
+  type NoticeCode,
+  type TranscriptionEnded,
+  type TranscriptionError,
   parseTranscriptionError,
   reduceTranscription,
   relativeSource,
@@ -12,6 +20,8 @@ import {
   transcriptName,
   transcriptionOptions,
   windowPathOf,
+  TRANSCRIPTION_DEFAULTS,
+  type TranscriptionSettings,
   type TranscriptionEvent,
   type TranscriptionState,
 } from "./transcription";
@@ -30,10 +40,11 @@ export type { DiffTarget, NoteMode } from "./tabs";
 /** What the active tab shows (mirror of the active tab, see `mirror`). */
 export type View = NoteMode | "diff" | "attachment";
 export type LeftTab = "files" | "search" | "git";
-export type SettingsTab = "general" | "editor" | "files" | "bundle" | "git" | "shortcuts";
+export type SettingsTab = "general" | "editor" | "files" | "bundle" | "git" | "transcription" | "shortcuts";
 export type RightTab = "properties" | "outline" | "okf";
 
-export interface Settings {
+/** Transcription keys: read through `transcriptionOptions`, which drops invalid stored values. */
+export interface Settings extends TranscriptionSettings {
   autoLog: boolean;
   autoIndex: boolean;
   autoSave: boolean;
@@ -52,6 +63,7 @@ const DEFAULT_SETTINGS: Settings = {
   livePreview: true,
   updateLinks: true,
   showBundleFiles: true,
+  ...TRANSCRIPTION_DEFAULTS,
 };
 
 function loadJSON<T>(key: string, fallback: T): T {
@@ -221,13 +233,31 @@ interface AppState {
   transcriptionEvent(e: TranscriptionEvent): void;
   /**
    * Prepares the vault of `notePath` (idempotent: `transcripts/`, its `.gitignore` entry and bundle
-   * exclusion) and picks a free transcript name. The note itself is not touched.
+   * exclusion) and picks a free transcript name. The note itself is not touched. Without a note:
+   * the current vault, `… Transcription.md`, no `source`.
    */
-  prepareTranscript(notePath: string, now?: Date): Promise<{ path: string; absolutePath: string; source: string }>;
-  /** Starts transcribing with `notePath` as the source; while a session runs, focuses its transcript instead. */
-  startTranscription(notePath: string, now?: Date): Promise<void>;
+  prepareTranscript(notePath: string | null, now?: Date): Promise<{ path: string; absolutePath: string; source?: string }>;
+  /**
+   * Starts transcribing with `notePath` as the source (null: none, in the current vault). While a
+   * session runs, focuses its transcript instead, or says in the note's bar that it runs in another window.
+   */
+  startTranscription(notePath: string | null, now?: Date): Promise<void>;
   stopTranscription(): Promise<void>;
   dismissTranscriptionEnded(): void;
+  dismissTranscriptionNotice(code: NoticeCode): void;
+  /** Retries the failed model download (shown only after DOWNLOAD_FAILED). */
+  retryTranscriptionDownload(): Promise<void>;
+  /**
+   * Finishes a session whose audio is kept (`transcription_recover`): it runs as the session and
+   * ends `recovered`. `reveal` (absolute transcript path) opens the transcript. Resolves with the error, if any.
+   */
+  finishTranscription(sessionId: string, opts?: { reveal?: string | null }): Promise<TranscriptionError | null>;
+  /** Deletes a kept session's audio, never the transcript (ask first). Resolves with the error, if any. */
+  discardTranscription(sessionId: string): Promise<TranscriptionError | null>;
+  /** Loads the interrupted sessions to offer at launch. */
+  loadPendingTranscriptions(): Promise<void>;
+  /** The launch offer for `sessionId` was closed: not offered again until the next launch. */
+  dismissPendingTranscription(sessionId: string): void;
 }
 
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -386,6 +416,63 @@ export const useApp = create<AppState>((set, get) => {
   function dropEndedOfClosedTab() {
     const t = get().transcription;
     if (t.ended && !T.openNotePaths(get().layout).has(t.ended.path)) set({ transcription: { ...t, ended: null } });
+  }
+
+  const setT = (p: Partial<TranscriptionState>) => set({ transcription: { ...get().transcription, ...p } });
+
+  /** Level events of the running session, applied at most every LEVEL_INTERVAL_MS. */
+  const levelUpdates = throttleLatest<TranscriptionEvent>((e) => {
+    set({ transcription: reduceTranscription(get().transcription, e, (a) => windowPathOf(get().vaults, a)) });
+  }, LEVEL_INTERVAL_MS);
+
+  /** Updates the ended bar of a session whose audio is kept (finish / discard in flight or failed). */
+  function updateKept(sessionId: string, p: Pick<TranscriptionEnded, "busy"> & { error?: string }) {
+    const e = get().transcription.ended;
+    if (e?.sessionId !== sessionId) return;
+    const { error: _old, ...rest } = e;
+    setT({ ended: { ...rest, ...p } });
+  }
+
+  /**
+   * After a failed start from `notePath`: when the pending list holds a session for the planned
+   * transcript, the note's "could not start" bar offers Finish transcription / Discard for it.
+   */
+  async function offerKeptAudio(notePath: string, transcript: string, transcriptAbsolute: string) {
+    let kept: string | undefined;
+    try {
+      kept = (await transcription.pendingSessions()).find((p) => p.transcriptPath === transcriptAbsolute)?.sessionId;
+    } catch (e) {
+      console.warn("notey: cannot list interrupted transcriptions:", parseTranscriptionError(e));
+    }
+    const e = get().transcription.ended;
+    if (kept && e?.path === notePath && e.outcome === "not-started" && !e.sessionId) setT({ ended: { ...e, sessionId: kept, transcript } });
+  }
+
+  /** Finish or discard of `sessionId` returned: its launch offer is answered, the next may show. */
+  function answered(sessionId: string) {
+    dropPending(sessionId);
+    if (get().transcription.answering === sessionId) setT({ answering: null });
+  }
+
+  /** The launch offer of `sessionId` is answered (or closed). */
+  function dropPending(sessionId: string) {
+    const t = get().transcription;
+    if (t.pending.some((p) => p.sessionId === sessionId)) setT({ pending: t.pending.filter((p) => p.sessionId !== sessionId) });
+  }
+
+  /**
+   * Shows a transcript: focuses its tab where it is open, else opens it next to the note of
+   * `fromGroup` (the source stays focused), or in that group when it shows nothing.
+   */
+  async function revealTranscript(path: string, fromGroup?: string) {
+    const l = get().layout;
+    for (const g of l.groups) {
+      const tab = g.tabs.find((t) => t.kind === "note" && t.path === path);
+      if (tab) return get().activateTab(g.id, tab.id);
+    }
+    const from = l.groups.find((g) => g.id === (fromGroup ?? l.activeGroup));
+    if (from?.tabs.length) await get().openToSide(path, from.id);
+    else await get().openFile(path, "edit", { pin: true, ...(from ? { groupId: from.id } : {}) });
   }
 
   async function ensureDoc(path: string): Promise<string> {
@@ -1015,6 +1102,9 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     transcriptionEvent(e) {
+      // Levels arrive at up to 10 Hz: rendered throttled, and never into a later session.
+      if (e.kind === "level") return levelUpdates.push(e);
+      if (e.kind === "state" && e.status?.sessionId !== get().transcription.session?.sessionId) levelUpdates.cancel();
       const locate = (absolute: string) => windowPathOf(get().vaults, absolute);
       const next = reduceTranscription(get().transcription, e, locate);
       set({ transcription: next });
@@ -1046,23 +1136,24 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     async prepareTranscript(notePath, now = new Date()) {
-      const a = vaultAt(get(), notePath);
-      if (!a?.rel) throw new Error(`/${notePath} is not inside a vault`);
-      const { root: vaultRoot, prefix } = a.vault;
+      const a = notePath === null ? null : vaultAt(get(), notePath);
+      if (notePath !== null && !a?.rel) throw new Error(`/${notePath} is not inside a vault`);
+      const vault = a?.vault ?? currentVault(get());
+      if (!vault) throw new Error("no vault open");
+      const { root: vaultRoot, prefix } = vault;
       const dir = join(prefix, TRANSCRIPTS_DIR);
       if (!(await fs.exists(vaultRoot, TRANSCRIPTS_DIR))) await fs.mkdir(vaultRoot, TRANSCRIPTS_DIR);
-      if (!a.vault.excluded.includes(TRANSCRIPTS_DIR)) await get().setExcluded(dir, true);
+      if (!vault.excluded.includes(TRANSCRIPTS_DIR)) await get().setExcluded(dir, true);
       await get().setIgnored(dir, true, true); // no-op when the entry exists
-      const text = get().docs[notePath]?.content ?? (await fs.read(root(), notePath));
-      const name = await transcriptName(now, conceptMeta(notePath, text).title, (n) =>
-        fs.exists(vaultRoot, okf.joinPath(TRANSCRIPTS_DIR, n)),
-      );
+      // Without a source note the name ends in `Transcription` (F4).
+      const title = notePath === null ? "" : conceptMeta(notePath, get().docs[notePath]?.content ?? (await fs.read(root(), notePath))).title;
+      const name = await transcriptName(now, title, (n) => fs.exists(vaultRoot, okf.joinPath(TRANSCRIPTS_DIR, n)));
       const rel = okf.joinPath(TRANSCRIPTS_DIR, name);
       await get().refreshTree();
       return {
         path: join(prefix, rel),
         absolutePath: `${vaultRoot.replace(/\/+$/, "")}/${rel}`,
-        source: relativeSource(rel, a.rel),
+        ...(a ? { source: relativeSource(rel, a.rel) } : {}),
       };
     },
 
@@ -1070,44 +1161,63 @@ export const useApp = create<AppState>((set, get) => {
       if (transcriptionStarting) return;
       const running = get().transcription;
       if (running.session) {
+        // One session per app (F1): show the running one instead of starting another.
         if (running.transcriptPath)
-          await get()
-            .openToSide(running.transcriptPath)
-            .catch((e) => console.warn("notey: cannot open the running transcript:", e));
+          await revealTranscript(running.transcriptPath).catch((e) => console.warn("notey: cannot open the running transcript:", e));
+        else if (notePath) setT({ ended: { path: notePath, outcome: "running-elsewhere" } });
         return;
       }
       transcriptionStarting = true;
       const fromGroup = get().layout.activeGroup;
-      const setT = (p: Partial<TranscriptionState>) => set({ transcription: { ...get().transcription, ...p } });
       let path: string | null = null;
+      let absolutePath: string | null = null;
       try {
         const plan = await get().prepareTranscript(notePath, now);
         path = plan.path;
-        setT({ source: { transcript: plan.path, note: notePath }, ended: null });
-        await transcription.start({ transcriptPath: plan.absolutePath, source: plan.source, ...transcriptionOptions() });
+        absolutePath = plan.absolutePath;
+        setT({
+          source: notePath === null ? null : { transcript: plan.path, note: notePath },
+          ended: null,
+          starting: { transcript: plan.path, failed: false },
+        });
+        await transcription.start({
+          transcriptPath: plan.absolutePath,
+          ...(plan.source !== undefined ? { source: plan.source } : {}),
+          ...transcriptionOptions(get().settings),
+        });
+        setT({ starting: null });
       } catch (e) {
         const err = parseTranscriptionError(e);
         const t = get().transcription;
-        if (t.source && t.source.transcript === path) setT({ source: null });
+        setT({
+          source: t.source && t.source.transcript === path ? null : t.source,
+          // A late INTERRUPTED notice of this start must not replace the message below (see
+          // `starting`): only while its session is still bound, else notice and `state: null` came already.
+          starting: path !== null && err.code !== "ALREADY_RUNNING" && t.session && t.transcriptPath === path ? { transcript: path, failed: true } : null,
+        });
         if (err.code === "ALREADY_RUNNING") {
           // Started meanwhile in another window: show that one.
           const other = err.transcriptPath ? windowPathOf(get().vaults, err.transcriptPath) : null;
-          if (other)
-            await get()
-              .openToSide(other, fromGroup)
-              .catch(() => undefined);
-        } else {
+          if (other) await revealTranscript(other, fromGroup).catch(() => undefined);
+          else if (notePath) setT({ ended: { path: notePath, outcome: "running-elsewhere" } });
+        } else if (notePath) {
           setT({
             ended: { path: notePath, outcome: "not-started", code: err.code, ...(err.detail ? { detail: err.detail } : {}) },
           });
+          // The sidecar may have died after creating the session: its audio is kept, offer it here.
+          if (path && absolutePath && err.code !== "MIC_DENIED") await offerKeptAudio(notePath, path, absolutePath);
+        } else if (!get().transcription.session || get().transcription.transcriptPath === path) {
+          // No note to show it in; no session runs (or only this failed one, its `state: null` still
+          // on the way), so a toast does not reveal one (D18).
+          toast.error(endedMessage({ path: "", outcome: "not-started", code: err.code, ...(err.detail ? { detail: err.detail } : {}) }));
+        } else {
+          console.warn("notey: transcription could not start:", err);
         }
         return;
       } finally {
         transcriptionStarting = false;
       }
-      await get()
-        .openToSide(path, fromGroup)
-        .catch((e) => console.warn("notey: cannot open the transcript:", e));
+      await revealTranscript(path, fromGroup).catch((e) => console.warn("notey: cannot open the transcript:", e));
     },
 
     async stopTranscription() {
@@ -1116,6 +1226,76 @@ export const useApp = create<AppState>((set, get) => {
 
     dismissTranscriptionEnded() {
       set({ transcription: { ...get().transcription, ended: null } });
+    },
+
+    dismissTranscriptionNotice(code) {
+      set({ transcription: withoutNotice(get().transcription, code) });
+    },
+
+    async retryTranscriptionDownload() {
+      // The notice goes first, so a double click sends one retry; it comes back if sending fails.
+      const t = get().transcription;
+      const failed = t.notices.find((n) => n.code === "DOWNLOAD_FAILED");
+      if (!failed || !t.session) return;
+      const sessionId = t.session.sessionId;
+      set({ transcription: withoutNotice(t, "DOWNLOAD_FAILED") });
+      try {
+        await transcription.retryDownload();
+      } catch (e) {
+        console.warn("notey: transcription_retry_download failed:", parseTranscriptionError(e));
+        const now = get().transcription;
+        if (now.session?.sessionId === sessionId && !now.notices.some((n) => n.code === "DOWNLOAD_FAILED"))
+          setT({ notices: [...now.notices, failed] });
+      }
+    },
+
+    async finishTranscription(sessionId, opts = {}) {
+      const before = get().transcription.ended;
+      // A failed start of this window must not hide this session's interruption (see `starting`).
+      setT({ starting: null, answering: sessionId });
+      updateKept(sessionId, { busy: true });
+      try {
+        await transcription.recover(sessionId);
+      } catch (e) {
+        const err = parseTranscriptionError(e);
+        updateKept(sessionId, { busy: false, error: actionErrorText("finish", err) });
+        answered(sessionId);
+        return err;
+      }
+      answered(sessionId);
+      // It runs as the session now; its state event replaces the ended bar (if not already).
+      const ended = get().transcription.ended;
+      if (ended?.sessionId === sessionId && ended.outcome !== "done" && ended.outcome !== "recovered") setT({ ended: null });
+      // Finished from the toast, or from a note that is not the transcript ("could not start"): show it.
+      const fromOtherNote = before?.sessionId === sessionId && before.transcript && before.transcript !== before.path ? before.transcript : null;
+      const at = opts.reveal ? windowPathOf(get().vaults, opts.reveal) : fromOtherNote;
+      if (at) await revealTranscript(at).catch((e) => console.warn("notey: cannot open the transcript:", e));
+      return null;
+    },
+
+    async discardTranscription(sessionId) {
+      setT({ answering: sessionId });
+      updateKept(sessionId, { busy: true });
+      try {
+        await transcription.discard(sessionId);
+      } catch (e) {
+        const err = parseTranscriptionError(e);
+        updateKept(sessionId, { busy: false, error: actionErrorText("discard", err) });
+        answered(sessionId);
+        return err;
+      }
+      answered(sessionId);
+      if (get().transcription.ended?.sessionId === sessionId) setT({ ended: null });
+      return null;
+    },
+
+    async loadPendingTranscriptions() {
+      if (!get().transcription.available) return;
+      setT({ pending: await transcription.pendingSessions() });
+    },
+
+    dismissPendingTranscription(sessionId) {
+      dropPending(sessionId);
     },
   };
 });

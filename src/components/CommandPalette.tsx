@@ -21,6 +21,7 @@ import { addLogFlow } from "@/components/properties/OkfPanel";
 import { pickAndOpenFolder } from "@/lib/openFolder";
 import { searchVault } from "@/lib/links";
 import { vaultFiles } from "@/lib/vault";
+import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
 
 interface Command {
   id: string;
@@ -127,6 +128,23 @@ export const COMMANDS: Command[] = [
       const s = useApp.getState();
       s.updateSettings({ showBundleFiles: !s.settings.showBundleFiles });
     },
+  },
+  // Meeting transcription (desktop with the sidecar). Start with a note open uses it as the source,
+  // without one it starts in the current vault; while a session runs it shows the running transcript.
+  {
+    id: "transcription.start",
+    label: TRANSCRIPTION_TEXT.start,
+    run: () => {
+      const s = useApp.getState();
+      return s.startTranscription(s.openPath);
+    },
+    when: () => useApp.getState().transcription.available,
+  },
+  {
+    id: "transcription.stop",
+    label: TRANSCRIPTION_TEXT.stop,
+    run: () => useApp.getState().stopTranscription(),
+    when: () => !!useApp.getState().transcription.session,
   },
   { id: "terminal", label: "Toggle terminal", keys: "ctrl+`", run: toggleTerminal },
   { id: "new-terminal", label: "New terminal in the current note's folder", keys: "ctrl+shift+`", run: () => openTerminal() },

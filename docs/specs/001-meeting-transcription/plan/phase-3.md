@@ -72,7 +72,7 @@ Connects the sidecar to Notey: start from a note, live read-only transcript, tra
 
   **Success**: A transcript fills live next to the note and nothing in the window chrome changed `[ref: requirements/F1, F4, F5; solution/D18]`
 
-- [ ] **T3.3 No-source start, second-start focus, notices and levels in the bar** `[activity: frontend]` `[blocked_by: T3.2]` `[parallel: true]`
+- [x] **T3.3 No-source start, second-start focus, notices and levels in the bar** `[activity: frontend]` `[blocked_by: T3.2]` `[parallel: true]`
 
   **Slice**: ⌘K *Start transcription* without an open note creates `YYYY-MM-DD HHmm Transcription.md` in `currentVault()` without `source`; *Start* while running (button or ⌘K) focuses the running transcript; *Stop transcription* in ⌘K while running; the bar shows Me/Them levels (≥ 5 Hz), phase text, notices with actions (`DOWNLOAD_FAILED` → Retry/Stop, `SYSTEM_AUDIO_SILENT`, `ENGINE_FAILED`) and, after the session, a dismissible finished state with the reason (`AUTO_STOPPED`, `SLEEP_STOPPED`); every string says "transcription" `[ref: solution/UI & UX; Events]` `[ref: requirements/F1 AC no note, AC second start, AC wording, AC notices; F4 AC no-source name; F8 AC silence/sleep notices; Should levels]`
 
@@ -88,7 +88,7 @@ Connects the sidecar to Notey: start from a note, live read-only transcript, tra
 
   **Success**: All notices appear inside the notes, never as toasts during a session `[ref: requirements/F1 AC notices]`
 
-- [ ] **T3.4 Settings → Transcription** `[activity: frontend]` `[blocked_by: T3.2]` `[parallel: true]`
+- [x] **T3.4 Settings → Transcription** `[activity: frontend]` `[blocked_by: T3.2]` `[parallel: true]`
 
   **Slice**: A *Transcription* section shows the model choice (Cohere Transcribe 2 default, Nano) with sizes and downloaded state from `transcription_models`, and the echo-cancellation switch (default on); both are passed to the next `transcription_start`; the section is hidden when the feature is unavailable `[ref: solution/Settings entity; UI & UX]` `[ref: requirements/F6 AC settings; F2 AC toggle]`
 
@@ -104,7 +104,7 @@ Connects the sidecar to Notey: start from a note, live read-only transcript, tra
 
   **Success**: Switching to Nano makes the next session use Nano `[ref: requirements/F6]`
 
-- [ ] **T3.5 Interrupted sessions: finish or discard** `[activity: frontend]` `[blocked_by: T3.2]` `[parallel: true]`
+- [x] **T3.5 Interrupted sessions: finish or discard** `[activity: frontend]` `[blocked_by: T3.2]` `[parallel: true]`
 
   **Slice**: When the sidecar dies mid-session, the transcript's bar offers *Finish transcription* / *Discard*; at Notey launch, leftover sessions from `transcription_pending_sessions` produce a toast with the same actions; finishing sets `status: recovered`, discarding (after confirm) deletes the audio and leaves the transcript `[ref: solution/Complex Logic › Recovery; Error Handling › Sidecar dies]` `[ref: requirements/F9 AC crash, AC decline]`
 

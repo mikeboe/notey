@@ -393,7 +393,7 @@ transcription_retry_download: () -> ()                  # resolves once `retry` 
 ```yaml
 transcription://state     {status as above | null}
 transcription://level     {me: 0..1, them: 0..1}          # ≤ 10 Hz
-transcription://notice    {code: "MIC_DENIED"|"SYSTEM_AUDIO_SILENT"|"DOWNLOAD_FAILED"|"AUTO_STOPPED"|"SLEEP_STOPPED"|"ENGINE_FAILED"|"INTERRUPTED", detail?}
+transcription://notice    {code: "MIC_DENIED"|"SYSTEM_AUDIO_SILENT"|"DOWNLOAD_FAILED"|"AUTO_STOPPED"|"SLEEP_STOPPED"|"ENGINE_FAILED"|"INTERRUPTED", detail?, sessionId?}   # sessionId always set for INTERRUPTED
 transcription://download  {modelId, received, total}
 transcription://quit-requested {}                          # frontend shows the Stop & finish / Cancel dialog
 transcription://finished  {sessionId, transcriptPath, status: "done"|"recovered"}

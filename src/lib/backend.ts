@@ -13,8 +13,10 @@ import {
   parseModels,
   parseStartResponse,
   parseTranscriptionEvent,
+  parsePendingSessions,
   parseTranscriptionStatus,
   type StartRequest,
+  type PendingSession,
   type TranscriptionEvent,
   type TranscriptionStatus,
 } from "./transcription";
@@ -270,8 +272,12 @@ export const transcription = {
   stop: () => call<void>("transcription_stop"),
   status: async (): Promise<TranscriptionStatus | null> => parseTranscriptionStatus(await call<unknown>("transcription_status")) ?? null,
   models: async () => parseModels(await call<unknown>("transcription_models")),
+  /** Interrupted sessions left in the sessions folder (not the running one), recoverable first. */
+  pendingSessions: async (): Promise<PendingSession[]> => parsePendingSessions(await call<unknown>("transcription_pending_sessions")),
+  /** Finishes an interrupted session as the running session; resolves once it started. */
   recover: (sessionId: string) => call<void>("transcription_recover", { sessionId }),
   discard: (sessionId: string) => call<void>("transcription_discard", { sessionId }),
+  /** Resolves once `retry` is sent (no acknowledgement); offered only after DOWNLOAD_FAILED. */
   retryDownload: () => call<void>("transcription_retry_download"),
   /** Every well-formed `transcription://*` event (malformed payloads are dropped with a warning). */
   onEvent: async (cb: (e: TranscriptionEvent) => void): Promise<UnlistenFn> => {
