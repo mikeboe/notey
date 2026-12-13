@@ -285,15 +285,16 @@ function headingAbove(state: EditorState, lineNo: number): string | null {
 
 /**
  * The T4 trigger at `pos`: the line is a list item (`-`, `*` or `+`) under a Links, Related, Related terms,
- * References or Sources heading, `pos` is at or after the bullet, and the content before `pos` has no
- * `[` or `(` (so T1–T3 never overlap it). `from` is the content start, `typed` the content up to `pos`.
+ * References or Sources heading, `pos` is at or after the bullet, and the whole item content (also after
+ * `pos`) has no `[` or `(`: T1–T3 never overlap it, and a pick, which replaces to the end of the line, never
+ * swallows an existing link. `from` is the content start, `typed` the content up to `pos`.
  */
 function sectionItemAt(state: EditorState, pos: number): ListItem | null {
   const item = listItemAt(state, pos);
   return item && underReferenceHeading(state, item) ? item : null;
 }
 
-/** A list item at `pos` without `[` or `(` before `pos`: the cheap part of the T4 check. */
+/** A list item at `pos` whose content has no `[` or `(`: the cheap part of the T4 check. */
 interface ListItem {
   /** Start of the content after the bullet. */
   from: number;
@@ -311,7 +312,7 @@ function listItemAt(state: EditorState, pos: number): ListItem | null {
   const m = LIST_ITEM.exec(line.text.slice(0, pos - line.from));
   if (!m) return null;
   const [, marker = "", typed = ""] = m;
-  if (/[[(]/.test(typed)) return null;
+  if (/[[(]/.test(line.text.slice(marker.length))) return null;
   return { from: line.from + marker.length, typed, lineFrom: line.from, lineTo: line.to, lineNo: line.number };
 }
 
@@ -326,12 +327,18 @@ function cursorLine(tr: Transaction): number {
   return tr.newDoc.lineAt(tr.newSelection.main.head).from;
 }
 
-/** Records the line start of a T4 item whose popup was dismissed with Escape. */
+/**
+ * Records the line start of a T4 item whose popup was dismissed with Escape.
+ *
+ * @internal exported for tests
+ */
 export const dismissSectionItem = StateEffect.define<number>();
 
 /**
  * Line start of the last T4 item dismissed with Escape, or `null`. Cleared when the cursor leaves that line
  * or the document changes on another line; mapped through changes on the line itself.
+ *
+ * @internal exported for tests
  */
 export const sectionDismissal = StateField.define<number | null>({
   create: () => null,
@@ -358,13 +365,19 @@ function isDismissed(state: EditorState, pos: number): boolean {
   return line !== undefined && line !== null && state.doc.lineAt(pos).from === line;
 }
 
-/** Records (line start) or clears (`null`) that the user moved through an open T4 popup. */
+/**
+ * Records (line start) or clears (`null`) that the user moved through an open T4 popup.
+ *
+ * @internal exported for tests
+ */
 export const markSectionNavigation = StateEffect.define<number | null>();
 
 /**
  * Line start of the T4 item whose popup the user navigated with the arrow or page keys, or `null`.
  * Cleared by any document change (new results start at the first option again), when the cursor leaves
  * the line, or by `markSectionNavigation.of(null)` when the popup is opened anew.
+ *
+ * @internal exported for tests
  */
 export const sectionNavigation = StateField.define<number | null>({
   create: () => null,
@@ -391,12 +404,18 @@ function emptySectionItem(state: EditorState): ListItem | null {
 /**
  * Whether the T4 popup should open explicitly: a single cursor on an empty T4 item (nothing after the bullet),
  * not dismissed, no completion already active or pending. Used by the update listener of `linkCompletion`.
+ *
+ * @internal exported for tests
  */
 export function shouldOpenSectionCompletion(state: EditorState): boolean {
   return completionStatus(state) === null && emptySectionItem(state) !== null;
 }
 
-/** What `enterEndsSectionList` needs to know about the completion popup. */
+/**
+ * What `enterEndsSectionList` needs to know about the completion popup.
+ *
+ * @internal exported for tests
+ */
 export interface PopupState {
   active: boolean;
   /** Index of the highlighted option, `null` without a popup. */
@@ -407,6 +426,8 @@ export interface PopupState {
  * Whether Enter should close the T4 popup and leave the list to the Markdown keymap (continue or end it)
  * instead of accepting: the popup is open on an empty T4 item, its first option is highlighted, and the
  * user has not navigated it. Otherwise Enter accepts the highlighted option as usual.
+ *
+ * @internal exported for tests
  */
 export function enterEndsSectionList(
   state: EditorState,

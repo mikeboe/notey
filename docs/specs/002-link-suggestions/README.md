@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-13 |
-| **Current Phase** | Implementation (Phase 3) |
+| **Current Phase** | Implementation (Phase 4) |
 | **Last Updated** | 2026-12-13 |
 | **Mode** | run through |
 
@@ -79,6 +79,9 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Enter on an auto-opened, un-navigated T4 popup ends the list instead of picking; Tab / arrows + Enter pick | T3.2 review: otherwise the Markdown list-exit gesture (Enter on empty bullet) would insert a link (Class A UX decision) |
 | 2026-12-13 | Tab accepts an open link popup (acceptCompletion; falls through to table/indent otherwise) | Tab was unbound for completion; needed for the Enter-ends-list rule (Class A) |
 | 2026-12-13 | T3.2 APPROVED (3 review rounds): T4 trigger, dismissal mapped per line, Enter/Tab rules, `)` on T2/T3 pick | 154 tests; key-binding order stays a manual check (no DOM env) |
+| 2026-12-13 | Phase 3 drift check: PASS; spec text aligned (forward scan, Enter/Tab, related scoring); bug fixed: T4 must not fire when the item already contains `[`/`(` after the cursor (pick would overwrite an existing link) | Drift WARN-1 was a data-loss bug |
+| 2026-12-13 | Section-item state fields/predicates exported as `@internal` test seams | Node tests without a DOM |
+| 2026-12-13 | Phase 3 completed | T3.1, T3.2 approved; drift fixed |
 
 ## Context
 

@@ -369,6 +369,35 @@ describe("link completion: section items (T4)", () => {
     }
   });
 
+  it("does not trigger when the item has [ or ( after the cursor, so a pick cannot swallow a link", async () => {
+    const docs = [
+      "## Related\n- |[Foo](foo.md)",
+      "## Related\n- x|[Foo](foo.md)",
+      "## Related\n- see |(x)",
+      "## Links\n- word| and [Bar](bar.md)",
+    ];
+    for (const doc of docs) {
+      let called = 0;
+      const { state, result } = await complete(doc, async () => (called++, always().targets));
+      expect(result, doc).toBeNull();
+      expect(called, doc).toBe(0);
+      expect(shouldOpenSectionCompletion(state), doc).toBe(false);
+    }
+  });
+
+  it("still triggers with plain text after the cursor, and a pick replaces the whole item content", async () => {
+    const { targets, asked } = always();
+    const doc = "## Related\n- pric| rest";
+    const { state, result } = await complete(doc, async () => targets);
+    expect(asked).toEqual([["pric"]]);
+    expect(result!.from).toBe(doc.indexOf("pric"));
+    const note = suggestion("notes/concepts/pricing.md", "Pricing Model", 1);
+    const next = state.update(
+      linkInsertion({ kind: "section-item", from: result!.from, to: state.selection.main.head }, note, "notes/meetings/kickoff.md", state),
+    ).state;
+    expect(next.doc.toString()).toBe("## Related\n- [Pricing Model](../concepts/pricing.md)");
+  });
+
   it("ignores items inside fenced code and headings inside fences", async () => {
     const docs = [
       "## Links\n```\n- |\n```",
