@@ -47,6 +47,8 @@ use super::pending::{self, PendingSession, rfc3339};
 /// is killed, and how long a `discard` may take.
 const EXIT_GRACE: Duration = Duration::from_secs(10);
 const DISCARD_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often [`Supervisor::wait_idle`] looks at the slot.
+const IDLE_POLL: Duration = Duration::from_millis(50);
 
 /// Where the sidecar is and what it works on.
 #[derive(Debug, Clone)]
@@ -433,6 +435,23 @@ impl<S: EventSink> Supervisor<S> {
             .map(|running| running.status.clone())
     }
 
+    /// Waits until no session runs any more (it finished, failed or was
+    /// interrupted, see `transcription://finished`/`error`/`notice`), at
+    /// most `timeout`. True when the slot is free.
+    pub fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.status().is_none() {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            thread::sleep(left.min(IDLE_POLL));
+        }
+    }
+
     /// The running sidecar's process id (tests kill it to simulate a crash).
     #[cfg(test)]
     pub fn child_pid(&self) -> Option<u32> {
@@ -785,10 +804,13 @@ impl<S: EventSink> Inner<S> {
                     }));
                 }
                 Event::Notice { code, detail } => {
+                    // `INTERRUPTED` names its session (the payload's contract).
+                    let session_id = (code == NoticeCode::Interrupted)
+                        .then(|| running.status.session_id.clone());
                     out.push(SupervisorEvent::Notice(NoticePayload {
                         code,
                         detail,
-                        session_id: None,
+                        session_id,
                     }));
                 }
                 Event::Finished { status } => {

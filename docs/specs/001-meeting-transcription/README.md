@@ -89,6 +89,8 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Open nit: model display names are duplicated in TS (transcription.ts) and recorder/src/models.rs; the frontend ignores ModelInfo.name | Accepted; left for the quality loop. Class A |
 | 2026-12-13 | Phase-3 drift: non-fatal sidecar errors WRITE_FAILED/CAPTURE_FAILED will be surfaced as a bar notice (quality goal "every failure has a notice"); SOURCE_FAILED/SPOOL_FAILED/VAD_FAILED/CLEANUP_FAILED stay log-only | Not yet implemented; Class A |
 | 2026-12-13 | Phase-3 drift: an interrupted/failed/ended state when the transcript tab is closed is offered via the recovery toast (no session runs) | Bar is gone with the tab; the pending list covers it. Class A |
+| 2026-12-13 | T5.1: the predefined macOS Quit item (muda `terminate:`; tao implements only applicationWillTerminate) does not raise ExitRequested → replaced by a custom "Quit Notey" item (⌘Q) routed through the quit gate; ExitRequested handling kept for other exit paths. No answering window → Stop & finish without asking (loses nothing); a second ⌘Q during the ≤120 s wait is ignored (force quit remains); with no focused window the first visible window is asked | Source reading of muda 0.20 / tao 0.37; plan's documented fallback taken before the Mac check. Class A |
+| 2026-12-13 | T5.1 accepted edges: a start racing Stop & finish can leave a session that Notey exits on (recoverable, nothing lost); QUITTING refuses start/recover during the ≤120 s wait; a prompt displaced by another resolves as cancelled | Review nits; Class A |
 
 ## Context
 

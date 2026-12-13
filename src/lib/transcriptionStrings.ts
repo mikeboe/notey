@@ -61,6 +61,13 @@ export const TRANSCRIPTION_TEXT = {
   confirmDiscard: "The audio of this transcription is deleted for good. The transcript stays as it is.",
   confirmDiscardOk: "Discard audio",
 
+  // quitting Notey during a session (⌘Q, closing the last window)
+  confirmQuitTitle: "Transcription in progress",
+  confirmQuit: "Stop & finish ends the transcription and writes the rest of the transcript, then Notey quits. Cancel keeps Notey and the transcription running.",
+  confirmQuitOk: "Stop & finish",
+  /** Start or Finish transcription while Notey quits after Stop & finish (error QUITTING). */
+  quitting: "Notey is quitting",
+
   // Settings → Transcription
   settings: {
     section: "Transcription",

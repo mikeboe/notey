@@ -387,11 +387,11 @@ transcription_models: () -> [{id, name, bytes, downloaded: bool}]   # errors: MO
 transcription_start:
   request: {transcriptPath: abs string, source?: string (relative from transcript), model: "cohere-transcribe-2.0"|"cohere-transcribe-2.0-nano", echoCancellation: bool}
   response: {sessionId}
-  errors: ALREADY_RUNNING {transcriptPath}, UNAVAILABLE, PROTOCOL_MISMATCH, SPAWN_FAILED, START_FAILED (no `started` within 120 s), INTERRUPTED (sidecar died before `started`), any fatal sidecar code (e.g. MIC_DENIED, INVALID_TRANSCRIPT_PATH)
+  errors: ALREADY_RUNNING {transcriptPath}, UNAVAILABLE, PROTOCOL_MISMATCH, SPAWN_FAILED, START_FAILED (no `started` within 120 s), INTERRUPTED (sidecar died before `started`), any fatal sidecar code (e.g. MIC_DENIED, INVALID_TRANSCRIPT_PATH), QUITTING (Notey waits for a session to finish before quitting: *Stop & finish*)
 transcription_stop: () -> ()                            # resolves once `stop` is written (no ack in the protocol); completion is signalled by `finished` or `error`; no session → no-op
 transcription_status: () -> null | {sessionId, transcriptPath, startedAt, phase: "starting"|"downloading"|"transcribing"|"finishing", backlogSeconds, streams: {me: bool, them: bool}}
 transcription_pending_sessions: () -> [{sessionId, transcriptPath: string|null, startedAt: string|null, untranscribedSeconds, discardOnly: bool, audioBytes?}]   # recoverable first, then discard-only (unreadable session.json) by id; running session excluded; one shared implementation with the sidecar (notey-recorder-protocol, feature `spool`)
-transcription_recover: (sessionId) -> ()                 # errors: RECOVER_FAILED (incl. discard-only), SESSION_BUSY, ALREADY_RUNNING, plus every start error (recover shares the launch path: SPAWN_FAILED, PROTOCOL_MISMATCH, START_FAILED, INTERRUPTED, fatal sidecar codes)
+transcription_recover: (sessionId) -> ()                 # errors: RECOVER_FAILED (incl. discard-only), SESSION_BUSY, ALREADY_RUNNING, plus every start error (recover shares the launch path: SPAWN_FAILED, PROTOCOL_MISMATCH, START_FAILED, INTERRUPTED, fatal sidecar codes, QUITTING)
 transcription_discard: (sessionId) -> ()                 # errors: DISCARD_FAILED, SESSION_BUSY, SPAWN_FAILED, PROTOCOL_MISMATCH
 transcription_confirm_quit: (choice: "stop_and_finish"|"cancel") -> ()
 transcription_retry_download: () -> ()                  # resolves once `retry` is written (no ack); errors: NO_SESSION; a sidecar NOTHING_TO_RETRY is only logged — the bar's Retry button is shown only after DOWNLOAD_FAILED

@@ -643,3 +643,82 @@ fn a_hanging_models_listing_times_out() {
     assert_eq!(code(sup.models()), "MODELS_FAILED");
     assert!(begun.elapsed() < Duration::from_secs(10));
 }
+
+#[test]
+#[cfg(unix)]
+fn an_interrupted_notice_from_the_sidecar_names_the_running_session() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"started\"}}'\n\
+         echo '{{\"event\":\"notice\",\"code\":\"INTERRUPTED\",\"detail\":\"x\"}}'\n\
+         echo '{{\"event\":\"notice\",\"code\":\"AUTO_STOPPED\"}}'\n\
+         read cmd\necho '{{\"event\":\"finished\",\"status\":\"done\"}}'\nexit 0\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    let started = sup.start(f.request()).expect("start");
+    let interrupted = sink.wait_for(|e| notice(e) == Some(NoticeCode::Interrupted));
+    let SupervisorEvent::Notice(interrupted) = interrupted else {
+        unreachable!()
+    };
+    assert_eq!(
+        interrupted.session_id.as_deref(),
+        Some(started.session_id.as_str())
+    );
+    let other = sink.wait_for(|e| notice(e) == Some(NoticeCode::AutoStopped));
+    let SupervisorEvent::Notice(other) = other else {
+        unreachable!()
+    };
+    assert_eq!(other.session_id, None, "only INTERRUPTED names its session");
+    sup.stop().expect("stop");
+    sink.wait_for(is_state_none);
+}
+
+#[test]
+#[cfg(unix)]
+fn wait_idle_returns_once_the_session_ended_or_at_its_timeout() {
+    let f = Fixture::new();
+    // Finishing takes a moment after `stop`, like a backlog being written.
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"started\"}}'\n\
+         read cmd\nsleep 0.3\necho '{{\"event\":\"finished\",\"status\":\"done\"}}'\nexit 0\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    assert!(sup.wait_idle(Duration::ZERO), "no session: idle at once");
+    sup.start(f.request()).expect("start");
+    let before = Instant::now();
+    assert!(!sup.wait_idle(Duration::from_millis(200)), "still running");
+    assert!(before.elapsed() >= Duration::from_millis(200));
+    assert!(sup.status().is_some());
+
+    sup.stop().expect("stop");
+    assert!(sup.wait_idle(TIMEOUT));
+    assert!(sup.status().is_none());
+    assert!(
+        sink.events()
+            .iter()
+            .any(|e| matches!(e, SupervisorEvent::Finished(_)))
+    );
+}
+
+/// While Notey waits to quit (*Stop & finish*), no session may start or be
+/// recovered: both commands get their supervisor from `launcher`.
+#[test]
+fn no_new_session_while_quitting() {
+    let state = super::TranscriptionState {
+        supervisor: None,
+        quit: Mutex::default(),
+    };
+    let code_of = |state: &super::TranscriptionState| state.launcher().err().map(|e| e.code);
+    assert_eq!(code_of(&state).as_deref(), Some("UNAVAILABLE"));
+    // Nobody to ask: the quit goes straight to finishing.
+    state.quit().request(true, &[]);
+    assert_eq!(code_of(&state).as_deref(), Some("QUITTING"));
+    state.quit().finished();
+    assert_eq!(code_of(&state).as_deref(), Some("UNAVAILABLE"));
+}

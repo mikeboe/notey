@@ -569,9 +569,9 @@ export function endedMessage(e: TranscriptionEnded): string {
   }
 }
 
-/** `CODE: detail` of a command error; INTERRUPTED in words. */
+/** `CODE: detail` of a command error; INTERRUPTED and QUITTING in words. */
 export function errorText(err: TranscriptionError): string {
-  const head = err.code === "INTERRUPTED" ? TEXT.notice.INTERRUPTED : err.code;
+  const head = err.code === "INTERRUPTED" ? TEXT.notice.INTERRUPTED : err.code === "QUITTING" ? TEXT.quitting : err.code;
   return err.detail ? `${head}: ${err.detail}` : head;
 }
 
@@ -649,4 +649,51 @@ export function formatDuration(seconds: number): string {
   if (s < 60) return `${s} s`;
   const m = Math.round(s / 60);
   return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`;
+}
+
+// ---------------------------------------------------------------- quit (F8)
+
+/** `transcription_confirm_quit` choice. */
+export type QuitChoice = "stop_and_finish" | "cancel";
+
+/** Answers `transcription://quit-requested` in this window; see `quitRequestHandler`. */
+export interface QuitRequestHandler {
+  /** A quit request from the backend. */
+  request(): Promise<void>;
+  /** `transcription://state` null: the session is over. */
+  sessionEnded(): void;
+}
+
+/**
+ * The handler of `transcription://quit-requested` in this window: asks once (`ask` resolves true
+ * for Stop & finish) and sends the answer.
+ *
+ * - A request while the question is open is ignored — the backend sends it again on a repeated
+ *   ⌘Q, which must not open a second dialog.
+ * - A failing `ask` counts as Cancel: Notey and the transcription keep running.
+ * - The session ending while the question is open dismisses it as Cancel (through `ask`'s
+ *   signal). That returns the backend's quit gate to idle, consistent with a session that is gone:
+ *   the next ⌘Q quits at once. Answering Stop & finish instead would quit the app although the
+ *   user never chose to.
+ */
+export function quitRequestHandler(ask: (signal: AbortSignal) => Promise<boolean>, answer: (choice: QuitChoice) => Promise<void>): QuitRequestHandler {
+  let open: AbortController | null = null;
+  return {
+    async request() {
+      if (open) return;
+      const current = new AbortController();
+      open = current;
+      try {
+        const stop = await ask(current.signal).catch(() => false);
+        await answer(stop && !current.signal.aborted ? "stop_and_finish" : "cancel").catch((e: unknown) =>
+          console.warn("notey: cannot answer the quit question:", e),
+        );
+      } finally {
+        open = null;
+      }
+    },
+    sessionEnded() {
+      open?.abort();
+    },
+  };
 }

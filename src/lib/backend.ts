@@ -15,6 +15,7 @@ import {
   parseTranscriptionEvent,
   parsePendingSessions,
   parseTranscriptionStatus,
+  type QuitChoice,
   type StartRequest,
   type PendingSession,
   type TranscriptionEvent,
@@ -279,6 +280,13 @@ export const transcription = {
   discard: (sessionId: string) => call<void>("transcription_discard", { sessionId }),
   /** Resolves once `retry` is sent (no acknowledgement); offered only after DOWNLOAD_FAILED. */
   retryDownload: () => call<void>("transcription_retry_download"),
+  /** The answer to `transcription://quit-requested` (Stop & finish quits once the session ended). */
+  confirmQuit: (choice: QuitChoice) => call<void>("transcription_confirm_quit", { choice }),
+  /**
+   * ⌘Q or closing the last window during a session: the backend asks this window (the focused
+   * one) and holds the quit until `confirmQuit`.
+   */
+  onQuitRequested: async (cb: () => void): Promise<UnlistenFn> => (isTauri ? windowListen<unknown>("transcription://quit-requested", () => cb()) : () => {}),
   /** Every well-formed `transcription://*` event (malformed payloads are dropped with a warning). */
   onEvent: async (cb: (e: TranscriptionEvent) => void): Promise<UnlistenFn> => {
     if (!isTauri) return () => {};

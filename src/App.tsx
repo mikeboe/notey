@@ -32,7 +32,9 @@ import { cn } from "@/lib/utils";
 import { currentVault, useApp, lastVault, type LeftTab, type NoteMode } from "@/lib/store";
 import { Kbd } from "@/components/Kbd";
 import { EditorGroups } from "@/components/editor/EditorGroups";
-import { devVault, fs, isTauri, onVaultChange, pickFolder, startupRoots } from "@/lib/backend";
+import { devVault, fs, isTauri, onVaultChange, pickFolder, startupRoots, transcription } from "@/lib/backend";
+import { quitRequestHandler } from "@/lib/transcription";
+import { confirmQuit } from "@/components/confirmQuit";
 import { openFolder, pickAndOpenFolder } from "@/lib/openFolder";
 import { isWorkspaceRoot, mountsOf } from "@/lib/workspace";
 import { FileTree, newFolderFlow, newNoteFlow, toggleBundleFiles } from "@/components/sidebar/FileTree";
@@ -320,6 +322,23 @@ export default function App() {
     return () => {
       disposed = true;
       off?.();
+    };
+  }, []);
+
+  // Quitting during a transcription (⌘Q, closing the last window): the backend asks this window;
+  // the question goes away (as Cancel) when the session ends meanwhile.
+  useEffect(() => {
+    const offs: (() => void)[] = [];
+    let disposed = false;
+    const quit = quitRequestHandler(confirmQuit, transcription.confirmQuit);
+    const keep = (f: () => void) => (disposed ? f() : offs.push(f));
+    void Promise.all([
+      transcription.onQuitRequested(() => void quit.request()).then(keep),
+      transcription.onEvent((e) => e.kind === "state" && e.status === null && quit.sessionEnded()).then(keep),
+    ]).catch((e) => console.warn("notey: cannot listen for quit requests:", e));
+    return () => {
+      disposed = true;
+      offs.forEach((f) => f());
     };
   }, []);
 

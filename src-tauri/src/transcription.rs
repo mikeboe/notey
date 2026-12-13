@@ -13,17 +13,20 @@
 
 mod log;
 mod pending;
+mod quit;
 mod supervisor;
 #[cfg(test)]
 mod tests;
 
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tauri::path::BaseDirectory;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Webview, Window};
 
 use pending::PendingSession;
+use quit::{OnChoice, OnRequest, QuitChoice, QuitGate};
 use supervisor::{
     EventSink, ModelInfo, SidecarConfig, StartRequest, StartResponse, Status, Supervisor,
     SupervisorEvent, TranscriptionError,
@@ -32,6 +35,14 @@ use supervisor::{
 /// The bundled VAD model, relative to the resource dir (and to
 /// `src-tauri/` in development).
 const VAD_RESOURCE: &str = "resources/silero-vad-v6.2-F32.gguf";
+
+/// How long *Stop & finish* waits for the session's end before quitting
+/// anyway; the session then stays recoverable at the next launch (SDD
+/// Error Handling › App quit).
+const QUIT_FINISH_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Sent to the window that shows the quit dialog.
+const QUIT_REQUESTED: &str = "transcription://quit-requested";
 
 /// Broadcasts to all windows.
 struct TauriSink(AppHandle);
@@ -44,21 +55,186 @@ impl EventSink for TauriSink {
     }
 }
 
-/// Managed state: `None` when the feature is unavailable here.
-pub struct TranscriptionState(Option<Supervisor<TauriSink>>);
+/// Managed state: the supervisor (`None` when the feature is unavailable
+/// here) and the quit state.
+pub struct TranscriptionState {
+    supervisor: Option<Supervisor<TauriSink>>,
+    quit: Mutex<QuitGate>,
+}
 
 impl TranscriptionState {
     pub fn new(app: &AppHandle) -> Self {
         let supervisor = sidecar_path()
             .and_then(|program| config(app, program))
             .map(|config| Supervisor::new(config, TauriSink(app.clone())));
-        Self(supervisor)
+        Self {
+            supervisor,
+            quit: Mutex::default(),
+        }
     }
 
     fn supervisor(&self) -> Result<Supervisor<TauriSink>, TranscriptionError> {
-        self.0
+        self.supervisor
             .clone()
             .ok_or_else(|| TranscriptionError::new("UNAVAILABLE", None))
+    }
+
+    /// The supervisor for a new session (start, recover).
+    ///
+    /// # Errors
+    /// `QUITTING` while Notey waits for a session to finish before quitting
+    /// (*Stop & finish*), `UNAVAILABLE` without the feature.
+    fn launcher(&self) -> Result<Supervisor<TauriSink>, TranscriptionError> {
+        if self.quit().is_finishing() {
+            return Err(TranscriptionError::new("QUITTING", None));
+        }
+        self.supervisor()
+    }
+
+    fn session_running(&self) -> bool {
+        self.supervisor
+            .as_ref()
+            .is_some_and(|supervisor| supervisor.status().is_some())
+    }
+
+    /// Plain data: still usable after a panic elsewhere.
+    fn quit(&self) -> MutexGuard<'_, QuitGate> {
+        self.quit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+// ---------------------------------------------------------------- quit (F8)
+//
+// The decisions are in `quit.rs`; here they are carried out. Entry points:
+// the custom Quit menu item (⌘Q, `quit_from_menu`), `RunEvent::ExitRequested`
+// (`app.exit`, the last window destroyed, other exit sources) and the last
+// window's `CloseRequested`, all from `lib.rs`.
+
+/// A quit request (`RunEvent::ExitRequested`). True: prevent the exit.
+pub fn request_quit(app: &AppHandle) -> bool {
+    let windows = answering_windows(app);
+    let windows: Vec<&str> = windows.iter().map(String::as_str).collect();
+    handle_quit_request(app, &windows)
+}
+
+/// `CloseRequested` of `window`: closing the last window quits the app, so
+/// during a session it asks first, in that window. True: prevent the close.
+pub fn request_close(window: &Window) -> bool {
+    let app = window.app_handle();
+    let last = app
+        .webview_windows()
+        .keys()
+        .all(|label| label == window.label());
+    last && handle_quit_request(app, &[window.label()])
+}
+
+/// A window is gone: a question it was showing is void.
+pub fn window_destroyed(app: &AppHandle, label: &str) {
+    if let Some(state) = app.try_state::<TranscriptionState>() {
+        state.quit().window_destroyed(label);
+    }
+}
+
+fn handle_quit_request(app: &AppHandle, windows: &[&str]) -> bool {
+    let Some(state) = app.try_state::<TranscriptionState>() else {
+        return false;
+    };
+    let running = state.session_running();
+    // Bound to a local: the guard is dropped before acting (emitting, the
+    // waiting thread) — the gate's lock is never held across either.
+    let decision = state.quit().request(running, windows);
+    let held = decision.holds();
+    match decision {
+        OnRequest::Allow | OnRequest::Prevent => {}
+        OnRequest::Ask(window) => {
+            // `Ok` only means the event was queued: a window whose listener
+            // is not mounted (yet, or after a reload) misses it. The next ⌘Q
+            // re-sends it to the same window (see `QuitGate::request`).
+            if let Err(e) = app.emit_to(window.as_str(), QUIT_REQUESTED, serde_json::json!({})) {
+                // Nobody will answer: quit the safe way instead.
+                eprintln!("notey: cannot ask {window} about quitting: {e}");
+                state.quit().window_destroyed(&window);
+                return handle_quit_request(app, &[]);
+            }
+        }
+        OnRequest::StopAndFinish => finish_then_exit(app),
+    }
+    held
+}
+
+/// The custom Quit menu item (⌘Q): quits at once unless a transcription
+/// holds the quit (then the dialog or the finish-then-exit takes over).
+/// The predefined Quit item would call `terminate:`, which never raises
+/// `ExitRequested` on macOS (muda maps it to `terminate:`, tao handles only
+/// `applicationWillTerminate:`), so it could not be held.
+pub fn quit_from_menu(app: &AppHandle) {
+    if !request_quit(app) {
+        app.exit(0);
+    }
+}
+
+/// The visible windows, the focused one first: the one that asks.
+fn answering_windows(app: &AppHandle) -> Vec<String> {
+    let mut windows: Vec<(bool, String)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(_, w)| w.is_visible().unwrap_or(false))
+        .map(|(label, w)| (!w.is_focused().unwrap_or(false), label))
+        .collect();
+    windows.sort();
+    windows.into_iter().map(|(_, label)| label).collect()
+}
+
+/// Stops the session, waits for its end (at most [`QUIT_FINISH_TIMEOUT`])
+/// on a thread of its own, then exits. On timeout it exits anyway: the
+/// sidecar keeps finishing on its own once Notey is gone, or the session
+/// is offered for recovery at the next launch.
+fn finish_then_exit(app: &AppHandle) {
+    let spawned = std::thread::Builder::new()
+        .name("transcription-quit".to_owned())
+        .spawn({
+            let app = app.clone();
+            move || {
+                let state = app.state::<TranscriptionState>();
+                if let Some(supervisor) = &state.supervisor {
+                    if let Err(e) = supervisor.stop() {
+                        eprintln!("notey: stop before quitting failed: {e}");
+                    }
+                    if !supervisor.wait_idle(QUIT_FINISH_TIMEOUT) {
+                        eprintln!(
+                            "notey: the transcription did not finish within {QUIT_FINISH_TIMEOUT:?}; \
+                             quitting, it stays recoverable"
+                        );
+                    }
+                }
+                let exit = state.quit().finished();
+                if exit {
+                    app.exit(0);
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        // Without the thread nothing would ever exit: quit now, the session
+        // stays recoverable.
+        eprintln!("notey: cannot wait for the transcription to finish: {e}");
+        let exit = app.state::<TranscriptionState>().quit().finished();
+        if exit {
+            app.exit(0);
+        }
+    }
+}
+
+/// The answer to the quit dialog, from the window that showed it.
+#[tauri::command]
+pub fn transcription_confirm_quit(
+    app: AppHandle,
+    webview: Webview,
+    state: State<'_, TranscriptionState>,
+    choice: QuitChoice,
+) {
+    let decision = state.quit().choose(webview.label(), choice);
+    if decision == OnChoice::StopAndFinish {
+        finish_then_exit(&app);
     }
 }
 
@@ -124,7 +300,7 @@ async fn blocking<T: Send + 'static>(
 
 #[tauri::command]
 pub fn transcription_available(state: State<'_, TranscriptionState>) -> bool {
-    state.0.is_some()
+    state.supervisor.is_some()
 }
 
 #[tauri::command]
@@ -140,7 +316,7 @@ pub async fn transcription_start(
     state: State<'_, TranscriptionState>,
     request: StartRequest,
 ) -> Result<StartResponse, TranscriptionError> {
-    let supervisor = state.supervisor()?;
+    let supervisor = state.launcher()?;
     blocking(move || supervisor.start(request)).await
 }
 
@@ -154,14 +330,14 @@ pub async fn transcription_stop(
 
 #[tauri::command]
 pub fn transcription_status(state: State<'_, TranscriptionState>) -> Option<Status> {
-    state.0.as_ref().and_then(Supervisor::status)
+    state.supervisor.as_ref().and_then(Supervisor::status)
 }
 
 #[tauri::command]
 pub async fn transcription_pending_sessions(
     state: State<'_, TranscriptionState>,
 ) -> Result<Vec<PendingSession>, TranscriptionError> {
-    let Some(supervisor) = state.0.clone() else {
+    let Some(supervisor) = state.supervisor.clone() else {
         return Ok(Vec::new());
     };
     blocking(move || Ok(supervisor.pending_sessions())).await
@@ -172,7 +348,7 @@ pub async fn transcription_recover(
     state: State<'_, TranscriptionState>,
     session_id: String,
 ) -> Result<(), TranscriptionError> {
-    let supervisor = state.supervisor()?;
+    let supervisor = state.launcher()?;
     blocking(move || supervisor.recover(&session_id)).await
 }
 

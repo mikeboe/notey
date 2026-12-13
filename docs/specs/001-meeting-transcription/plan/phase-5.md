@@ -52,6 +52,8 @@ Closes the lifecycle (quit) and proves the whole feature against the PRD on real
 
   **Success**: Quitting never silently loses a running transcription `[ref: requirements/F8]`
 
+  **Deviation (2026-12-13)**: the predefined Quit item is replaced by a custom "Quit Notey" item (⌘Q) routed through the quit gate, because muda 0.20 maps the predefined item to `terminate:` and tao 0.37.2 only implements `applicationWillTerminate:`, which bypasses `ExitRequested`. Quit from the Dock menu and logout still go through `terminate:` and are not held: the sidecar sees stdin EOF and finishes the session if the engine is ready, otherwise the session stays recoverable at next launch. Mac check: ⌘Q / menu / Dock / logout.
+
 - [ ] **T5.2 End-to-end acceptance on real meetings** `[activity: validate]` `[blocked_by: T5.1]`
 
   **Slice**: Run the complete manual checklist and measurements on the Mac: planned meeting from a note, spontaneous call via ⌘K, 60-minute session (backlog stays bounded, real-time factor < 0.5 from the log), latency p90 ≤ 10 s after the pause, auto-stop after 15 min silence (shortened via a debug env for the test), sleep mid-session, kill sidecar → finish, kill Notey → relaunch → finish, discard, screen sharing check (title row/status bar unchanged), Nano switch, offline run, first-run download `[ref: solution/Quality Requirements; Acceptance Criteria]` `[ref: requirements/F1–F9; Success Metrics › Quality]`

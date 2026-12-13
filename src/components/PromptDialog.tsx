@@ -18,23 +18,40 @@ interface Req {
 
 const usePrompt = create<{ req: Req | null }>(() => ({ req: null }));
 
-/** Promise-based replacement for window.prompt (not available in Tauri webviews). */
-export function askText(opts: Omit<Req, "resolve" | "confirmOnly">): Promise<string | null> {
-  return new Promise((resolve) => usePrompt.setState({ req: { ...opts, resolve } }));
+/**
+ * Shows `req`. One dialog at a time: a request still open is displaced and answered null
+ * (cancelled), so no caller waits forever — e.g. a displaced quit question answers Cancel.
+ * With `signal`, aborting closes the dialog as cancelled too (if it is still the open one).
+ */
+function open(req: Req, signal?: AbortSignal): void {
+  if (signal?.aborted) return req.resolve(null);
+  const previous = usePrompt.getState().req;
+  usePrompt.setState({ req });
+  previous?.resolve(null);
+  signal?.addEventListener(
+    "abort",
+    () => {
+      if (usePrompt.getState().req !== req) return;
+      usePrompt.setState({ req: null });
+      req.resolve(null);
+    },
+    { once: true },
+  );
 }
 
-export async function confirmAction(opts: Omit<Req, "resolve" | "confirmOnly" | "initial">): Promise<boolean> {
-  const v = await new Promise<string | null>((resolve) =>
-    usePrompt.setState({ req: { ...opts, confirmOnly: true, resolve } }),
-  );
+/** Promise-based replacement for window.prompt (not available in Tauri webviews). */
+export function askText(opts: Omit<Req, "resolve" | "confirmOnly">): Promise<string | null> {
+  return new Promise((resolve) => open({ ...opts, resolve }));
+}
+
+export async function confirmAction(opts: Omit<Req, "resolve" | "confirmOnly" | "initial">, signal?: AbortSignal): Promise<boolean> {
+  const v = await new Promise<string | null>((resolve) => open({ ...opts, confirmOnly: true, resolve }, signal));
   return v !== null;
 }
 
 /** Asks the user to pick one of `choices` (null when cancelled). */
 export function askChoice<T extends string>(opts: { title: string; description?: string; choices: { value: T; label: string }[] }): Promise<T | null> {
-  return new Promise((resolve) =>
-    usePrompt.setState({ req: { ...opts, confirmOnly: true, resolve: resolve as (v: string | null) => void } }),
-  );
+  return new Promise((resolve) => open({ ...opts, confirmOnly: true, resolve: resolve as (v: string | null) => void }));
 }
 
 export function PromptDialog() {
