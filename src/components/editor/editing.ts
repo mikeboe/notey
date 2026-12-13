@@ -7,6 +7,7 @@ import {
   Prec,
   StateEffect,
   StateField,
+  type ChangeSet,
   type EditorState,
   type Extension,
   type Transaction,
@@ -366,14 +367,15 @@ function isDismissed(state: EditorState, pos: number): boolean {
 }
 
 /**
- * Records (line start) or clears (`null`) that the user moved through an open T4 popup.
+ * Records (line start) or clears (`null`) that the user moved through an open T4 popup or requested it with Ctrl-Space.
  *
  * @internal exported for tests
  */
 export const markSectionNavigation = StateEffect.define<number | null>();
 
 /**
- * Line start of the T4 item whose popup the user navigated with the arrow or page keys, or `null`.
+ * Line start of the T4 item whose popup the user navigated with the arrow or page keys or opened with Ctrl-Space,
+ * or `null`.
  * Cleared by any document change (new results start at the first option again), when the cursor leaves
  * the line, or by `markSectionNavigation.of(null)` when the popup is opened anew.
  *
@@ -402,8 +404,8 @@ function emptySectionItem(state: EditorState): ListItem | null {
 }
 
 /**
- * Whether the T4 popup should open explicitly: a single cursor on an empty T4 item (nothing after the bullet),
- * not dismissed, no completion already active or pending. Used by the update listener of `linkCompletion`.
+ * Whether the T4 popup may open on `state`: a single cursor on an empty T4 item (nothing after the bullet),
+ * not dismissed, no completion already active or pending.
  *
  * @internal exported for tests
  */
@@ -411,8 +413,32 @@ export function shouldOpenSectionCompletion(state: EditorState): boolean {
   return completionStatus(state) === null && emptySectionItem(state) !== null;
 }
 
+/** The part of a `ViewUpdate` (or `Transaction`) that `autoOpensSectionCompletion` reads. */
+export interface SectionUpdate {
+  readonly state: EditorState;
+  readonly docChanged: boolean;
+  readonly changes: ChangeSet;
+}
+
 /**
- * What `enterEndsSectionList` needs to know about the completion popup.
+ * Whether an update opens the T4 popup by itself: the document changed on the cursor line (the bullet was
+ * just created or cleared) and `shouldOpenSectionCompletion` holds. Moving the caret onto an empty item does
+ * not open it, so the arrow keys keep moving the caret; Ctrl-Space still opens it explicitly.
+ *
+ * @internal exported for tests
+ */
+export function autoOpensSectionCompletion(u: SectionUpdate): boolean {
+  if (!u.docChanged) return false;
+  const line = u.state.doc.lineAt(u.state.selection.main.head);
+  let touched = false;
+  u.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+    if (fromB <= line.to && toB >= line.from) touched = true;
+  });
+  return touched && shouldOpenSectionCompletion(u.state);
+}
+
+/**
+ * What `untouchedSectionPopup` needs to know about the completion popup.
  *
  * @internal exported for tests
  */
@@ -423,13 +449,14 @@ export interface PopupState {
 }
 
 /**
- * Whether Enter should close the T4 popup and leave the list to the Markdown keymap (continue or end it)
- * instead of accepting: the popup is open on an empty T4 item, its first option is highlighted, and the
- * user has not navigated it. Otherwise Enter accepts the highlighted option as usual.
+ * Whether the popup is an untouched, auto-opened T4 popup: open on an empty T4 item, its first option
+ * highlighted, neither navigated by the user nor requested with Ctrl-Space (both set `sectionNavigation`). Then Enter and Tab close it and fall through to the Markdown
+ * keymap (Enter continues or ends the list, Tab indents) instead of accepting. Otherwise both accept the
+ * highlighted option as usual.
  *
  * @internal exported for tests
  */
-export function enterEndsSectionList(
+export function untouchedSectionPopup(
   state: EditorState,
   popup: PopupState = { active: completionStatus(state) === "active", selected: selectedCompletionIndex(state) },
 ): boolean {
@@ -463,15 +490,57 @@ function recordSectionNavigation(view: EditorView): boolean {
  * Markdown keymap's Enter continues or ends the list.
  */
 function endSectionList(view: EditorView): boolean {
-  if (!enterEndsSectionList(view.state)) return false;
+  if (!untouchedSectionPopup(view.state)) return false;
   view.dispatch({ effects: dismissSectionItem.of(view.state.doc.lineAt(view.state.selection.main.head).from) });
   closeCompletion(view);
   return false;
 }
 
-/** Opens the T4 popup when the cursor lands on an empty reference-section item (after the update completes). */
+/**
+ * The slice of an `EditorView` the T4 key handlers use; `EditorView` satisfies it.
+ *
+ * @internal exported for tests
+ */
+export interface CommandView {
+  readonly state: EditorState;
+  dispatch(spec: TransactionSpec): void;
+}
+
+/**
+ * Tab: on an untouched T4 popup `close` it and return false so `indentWithTab` nests the bullet; otherwise
+ * `accept` the highlighted option (without a popup `acceptCompletion` returns false and Tab indents as before).
+ * `accept` and `close` are `acceptCompletion` and `closeCompletion` in the keymap.
+ *
+ * @internal exported for tests
+ */
+export function tabInSectionPopup<V extends CommandView>(
+  view: V,
+  accept: (view: V) => boolean,
+  close: (view: V) => boolean,
+  popup?: PopupState,
+): boolean {
+  if (!untouchedSectionPopup(view.state, popup)) return accept(view);
+  close(view);
+  return false;
+}
+
+/**
+ * Ctrl-Space (and Alt-` / Alt-i on macOS, as in `completionKeymap`) on an empty T4 item: mark the item as
+ * navigated, because an explicitly requested popup is not untouched, so Enter and Tab pick from it. Returns
+ * false so `startCompletion` still runs.
+ *
+ * @internal exported for tests
+ */
+export function markExplicitSectionOpen(view: CommandView): boolean {
+  const item = emptySectionItem(view.state);
+  if (item && view.state.field(sectionNavigation, false) !== item.lineFrom)
+    view.dispatch({ effects: markSectionNavigation.of(item.lineFrom) });
+  return false;
+}
+
+/** Opens the T4 popup when an empty reference-section item was just created or cleared (after the update completes). */
 const openSectionCompletion = EditorView.updateListener.of((u) => {
-  if (!(u.docChanged || u.selectionSet) || !shouldOpenSectionCompletion(u.state)) return;
+  if (!autoOpensSectionCompletion(u)) return;
   queueMicrotask(() => {
     const { view } = u;
     if (!view.dom.isConnected || !shouldOpenSectionCompletion(view.state)) return;
@@ -589,14 +658,17 @@ export function linkCompletion(targets: () => Promise<LinkTargets | null>): Exte
     sectionNavigation,
     openSectionCompletion,
     // Before the completion keymap (same precedence, earlier wins), so the popup is still open here. Every
-    // binding but Tab returns false, so the completion keymap (or, once Enter closed the popup, the Markdown
-    // list continuation) still runs.
+    // binding but an accepting Tab returns false, so the completion keymap (or, once Enter or Tab closed the
+    // popup, the Markdown list continuation or indentWithTab) still runs.
     Prec.highest(
       keymap.of([
         { key: "Escape", run: recordSectionDismissal },
         { key: "Enter", run: endSectionList },
-        // Tab picks the highlighted link; without a popup acceptCompletion returns false and Tab indents as before.
-        { key: "Tab", run: acceptCompletion },
+        // Tab picks the highlighted link, except on an untouched T4 popup, where it indents (like Enter's rule).
+        { key: "Tab", run: (view) => tabInSectionPopup(view, acceptCompletion, closeCompletion) },
+        { key: "Ctrl-Space", run: markExplicitSectionOpen },
+        { mac: "Alt-`", run: markExplicitSectionOpen },
+        { mac: "Alt-i", run: markExplicitSectionOpen },
         ...["ArrowUp", "ArrowDown", "PageUp", "PageDown"].map((key): KeyBinding => ({ key, run: recordSectionNavigation })),
       ]),
     ),

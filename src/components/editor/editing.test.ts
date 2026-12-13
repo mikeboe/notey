@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { EditorSelection, EditorState, type Transaction } from "@codemirror/state";
+import { EditorSelection, EditorState, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { insertNewlineContinueMarkup, markdown } from "@codemirror/lang-markdown";
 import { CompletionContext, type Completion, type CompletionResult } from "@codemirror/autocomplete";
 import type { NoteSuggestion } from "@/lib/links";
 import {
+  autoOpensSectionCompletion,
   dismissSectionItem,
-  enterEndsSectionList,
   linkCompletionSource,
   linkInsertion,
+  markExplicitSectionOpen,
   markSectionNavigation,
   sectionDismissal,
   sectionNavigation,
   shouldOpenSectionCompletion,
+  tabInSectionPopup,
+  untouchedSectionPopup,
   type LinkTargets,
 } from "./editing";
 
@@ -501,12 +504,13 @@ describe("section items: activation and Escape dismissal", () => {
     expect(await run(state, targets)).not.toBeNull();
   });
 
-  it("clears when the cursor leaves the line, so returning opens again", () => {
+  it("clears when the cursor leaves the line, so returning answers Ctrl-Space again", async () => {
     let state = dismissed();
     state = state.update({ selection: { anchor: state.doc.length } }).state;
     expect(state.field(sectionDismissal)).toBeNull();
     state = state.update({ selection: { anchor: lineStart + 2 } }).state;
     expect(shouldOpenSectionCompletion(state)).toBe(true);
+    expect(await run(state, targets)).not.toBeNull();
   });
 
   it("does not affect T1–T3 on the dismissed line", async () => {
@@ -518,27 +522,134 @@ describe("section items: activation and Escape dismissal", () => {
   });
 });
 
+describe("section items: auto-open only on a document change of the item (A11y H2)", () => {
+  const doc = "## Links\n- a\n- \nafter";
+  const empty = doc.indexOf("- \n") + 2;
+  const base = () => stateAt(doc.replace("after", "|after"));
+
+  it("does not open when only the caret moves onto an empty item", () => {
+    const tr = base().update({ selection: { anchor: empty } });
+    expect(shouldOpenSectionCompletion(tr.state)).toBe(true);
+    expect(autoOpensSectionCompletion(tr)).toBe(false);
+  });
+
+  it("opens when the bullet is just created", () => {
+    const state = stateAt("## Links\n- a|");
+    const at = state.selection.main.head;
+    const tr = state.update({ changes: { from: at, insert: "\n- " }, selection: { anchor: at + 3 } });
+    expect(autoOpensSectionCompletion(tr)).toBe(true);
+  });
+
+  it("opens when the item is cleared", () => {
+    const state = stateAt("## Links\n- a\n- pri|");
+    const at = state.selection.main.head;
+    const tr = state.update({ changes: { from: at - 3, to: at }, selection: { anchor: at - 3 } });
+    expect(autoOpensSectionCompletion(tr)).toBe(true);
+  });
+
+  it("does not open on a change on another line while the caret sits on an empty item", () => {
+    const state = stateAt("## Links\n- a\n- |\nafter");
+    const tr = state.update({ changes: { from: state.doc.length, insert: "x" } });
+    expect(autoOpensSectionCompletion(tr)).toBe(false);
+  });
+
+  it("the source still answers an explicit request (Ctrl-Space) on an empty item", async () => {
+    const state = base().update({ selection: { anchor: empty } }).state;
+    const explicit = new CompletionContext(state, empty, true);
+    const result = await linkCompletionSource(async () => ({ ...stubTargets([]).targets, suggest: () => ranked }))(explicit);
+    expect(result?.options.length).toBe(ranked.length);
+  });
+});
+
+describe("section items: Tab on an untouched popup indents (A11y H1)", () => {
+  const open = { active: true, selected: 0 };
+
+  /** A view stub over `state` plus spies for the injected accept and close commands. */
+  const harness = (initial: EditorState, acceptResult = true) => {
+    const calls: string[] = [];
+    const view = {
+      state: initial,
+      dispatch(spec: TransactionSpec) {
+        view.state = view.state.update(spec).state;
+      },
+    };
+    const accept = () => (calls.push("accept"), acceptResult);
+    const close = () => (calls.push("close"), true);
+    return { view, calls, accept, close };
+  };
+
+  it("closes an untouched popup on an empty T4 item and returns false so Tab indents", () => {
+    const { view, calls, accept, close } = harness(stateAt("## Links\n- a\n- |"));
+    expect(tabInSectionPopup(view, accept, close, open)).toBe(false);
+    expect(calls).toEqual(["close"]);
+  });
+
+  it("delegates to accept after the user navigated the popup, returning its result", () => {
+    let state = stateAt("## Links\n- a\n- |");
+    state = state.update({ effects: markSectionNavigation.of(state.doc.lineAt(state.selection.main.head).from) }).state;
+    for (const result of [true, false]) {
+      const { view, calls, accept, close } = harness(state, result);
+      expect(tabInSectionPopup(view, accept, close, open)).toBe(result);
+      expect(calls).toEqual(["accept"]);
+    }
+  });
+
+  it("delegates to accept outside T4 items", () => {
+    const { view, calls, accept, close } = harness(stateAt("## Notes\n- |"));
+    expect(tabInSectionPopup(view, accept, close, open)).toBe(true);
+    expect(calls).toEqual(["accept"]);
+  });
+});
+
+describe("section items: Ctrl-Space counts as an explicit choice", () => {
+  const open = { active: true, selected: 0 };
+  const stub = (initial: EditorState) => {
+    const view = {
+      state: initial,
+      dispatch(spec: TransactionSpec) {
+        view.state = view.state.update(spec).state;
+      },
+    };
+    return view;
+  };
+
+  it("marks the empty T4 item, so Enter and Tab then pick, and returns false so startCompletion runs", () => {
+    const view = stub(stateAt("## Links\n- a\n- |"));
+    expect(markExplicitSectionOpen(view)).toBe(false);
+    expect(view.state.field(sectionNavigation)).toBe(view.state.doc.lineAt(view.state.selection.main.head).from);
+    expect(untouchedSectionPopup(view.state, open)).toBe(false);
+  });
+
+  it("leaves other lines unmarked", () => {
+    for (const doc of ["## Notes\n- |", "## Links\n- pri|", "plain|"]) {
+      const view = stub(stateAt(doc));
+      expect(markExplicitSectionOpen(view), doc).toBe(false);
+      expect(view.state.field(sectionNavigation), doc).toBeNull();
+    }
+  });
+});
+
 describe("section items: Enter on an untouched popup ends the list", () => {
   const open = { active: true, selected: 0 };
   const lineOf = (state: EditorState) => state.doc.lineAt(state.selection.main.head).from;
 
   it("ends the list on an empty T4 item with the first option selected", () => {
-    expect(enterEndsSectionList(stateAt("## Links\n- a\n- |"), open)).toBe(true);
+    expect(untouchedSectionPopup(stateAt("## Links\n- a\n- |"), open)).toBe(true);
   });
 
   it("accepts normally otherwise", () => {
-    expect(enterEndsSectionList(stateAt("## Links\n- a\n- |"), { active: false, selected: null })).toBe(false);
-    expect(enterEndsSectionList(stateAt("## Links\n- a\n- |"), { active: true, selected: 1 })).toBe(false);
-    expect(enterEndsSectionList(stateAt("## Links\n- pri|"), open)).toBe(false);
-    expect(enterEndsSectionList(stateAt("## Notes\n- |"), open)).toBe(false);
-    expect(enterEndsSectionList(stateAt("## Links\n- [[|"), open)).toBe(false);
+    expect(untouchedSectionPopup(stateAt("## Links\n- a\n- |"), { active: false, selected: null })).toBe(false);
+    expect(untouchedSectionPopup(stateAt("## Links\n- a\n- |"), { active: true, selected: 1 })).toBe(false);
+    expect(untouchedSectionPopup(stateAt("## Links\n- pri|"), open)).toBe(false);
+    expect(untouchedSectionPopup(stateAt("## Notes\n- |"), open)).toBe(false);
+    expect(untouchedSectionPopup(stateAt("## Links\n- [[|"), open)).toBe(false);
   });
 
   it("accepts after the user navigated the popup on that item, even back to the first option", () => {
     let state = stateAt("## Links\n- a\n- |");
     state = state.update({ effects: markSectionNavigation.of(lineOf(state)) }).state;
     expect(state.field(sectionNavigation)).toBe(lineOf(state));
-    expect(enterEndsSectionList(state, open)).toBe(false);
+    expect(untouchedSectionPopup(state, open)).toBe(false);
   });
 
   it("forgets the navigation on a document change, when the cursor leaves the line, or on reset", () => {
@@ -556,7 +667,7 @@ describe("section items: Enter on an untouched popup ends the list", () => {
     state = navigated();
     state = state.update({ effects: markSectionNavigation.of(null) }).state;
     expect(state.field(sectionNavigation)).toBeNull();
-    expect(enterEndsSectionList(state, open)).toBe(true);
+    expect(untouchedSectionPopup(state, open)).toBe(true);
   });
 });
 
