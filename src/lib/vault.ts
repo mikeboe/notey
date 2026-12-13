@@ -7,13 +7,14 @@
  */
 import { create } from "zustand";
 import { fs } from "./backend";
-import { allMarkdown, conceptMeta, type TreeNode } from "./okf";
+import { allFiles, allMarkdown, type TreeNode } from "./okf";
+import { suggestNotes, type NoteSuggestion } from "./links";
+import { join, splitPath } from "./workspace";
 
 export const useVault = create<{ version: number }>(() => ({ version: 0 }));
 
 let cache: { root: string; files: Map<string, string> } | null = null;
 let loading: { root: string; promise: Promise<Map<string, string>> } | null = null;
-let titles: { version: number; list: NoteRef[] } | null = null;
 
 const bump = () => useVault.setState((s) => ({ version: s.version + 1 }));
 
@@ -64,19 +65,52 @@ export async function vaultFiles(
   return out;
 }
 
-export interface NoteRef {
-  path: string;
-  title: string;
+/** Note suggestions for one open note, scoped to its vault (workspace paths in and out). */
+export interface NoteSuggester {
+  /** Workspace path of the open note. */
+  from: string;
+  /** Workspace path prefix of the note's vault (`""` in a single-vault window). */
+  prefix: string;
+  /** Ranked notes of the vault for `terms`; never `from`. */
+  suggest(terms: string[]): NoteSuggestion[];
+  /** All files (notes and attachments) of the vault. */
+  files: string[];
 }
 
-/** Path and title of every note (for link completion). */
-export async function noteRefs(root: string, tree: TreeNode[]): Promise<NoteRef[]> {
-  const v = useVault.getState().version;
-  if (titles?.version === v && cache?.root === root) return titles.list;
-  const files = await vaultFiles(root, tree);
-  const list = [...files].map(([path, text]) => ({ path, title: conceptMeta(path, text).title }));
-  titles = { version: useVault.getState().version, list };
-  return list;
+let warnedAt = -1;
+
+/**
+ * Builds a suggester over the vault of `fromPath`, or null when the note is outside every vault
+ * or the vault cannot be read. It snapshots `docs` (open buffers win over saved text), so callers
+ * build one per request: link completion does so on every completion request.
+ */
+export async function noteSuggester(
+  root: string,
+  tree: TreeNode[],
+  docs: Record<string, { content: string }>,
+  fromPath: string,
+): Promise<NoteSuggester | null> {
+  const at = splitPath(root, fromPath);
+  if (!at) return null;
+  let all: Map<string, string>;
+  try {
+    all = await vaultFiles(root, tree, docs);
+  } catch (e) {
+    const v = useVault.getState().version;
+    if (warnedAt !== v) console.warn("Note suggestions unavailable: vault could not be read", e);
+    warnedAt = v;
+    return null;
+  }
+  const { prefix } = at;
+  // Ranking works on vault-relative paths so path weights and the same-folder rule ignore the mount.
+  const notes = new Map<string, string>();
+  for (const [p, text] of all) if (p.startsWith(prefix)) notes.set(p.slice(prefix.length), text);
+  return {
+    from: fromPath,
+    prefix,
+    files: allFiles(tree).filter((p) => p.startsWith(prefix)),
+    suggest: (terms) => suggestNotes(notes, { from: at.rel, terms, scope: prefix }).map((s) => ({ ...s, path: join(prefix, s.path) })),
+  };
 }
 
 /** Re-reads changed paths (file watcher) into the cache; non-Markdown paths are ignored. */

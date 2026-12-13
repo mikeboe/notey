@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
-import { EditorSelection, EditorState } from "@codemirror/state";
-import { EditorView, keymap, drawSelection, highlightActiveLine, placeholder } from "@codemirror/view";
+import { EditorSelection, EditorState, Text } from "@codemirror/state";
+import { EditorView, keymap, drawSelection, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
@@ -10,14 +10,14 @@ import { tags as t } from "@lezer/highlight";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { isTauri } from "@/lib/backend";
-import { hideMarkup, imageResolver, linkHandler, livePreview } from "./livePreview";
+import { frontmatterRange, hideMarkup, imageResolver, linkHandler, livePreview } from "./livePreview";
 import { formattingKeymap, linkCompletion, pasteUrlAsLink, tableKeymap, type LinkTargets } from "./editing";
 
 /** The editor that had focus last, for commands run from the palette (insert table, formatting). */
 export let lastEditor: EditorView | null = null;
 let revealed = 0;
 
-/** Inline styling; heading sizes come from the live-preview line classes. */
+/** Inline styling; heading sizes and code boxes come from the live-preview classes. */
 const mdHighlight = HighlightStyle.define([
   { tag: [t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6], fontWeight: "700", color: "var(--syntax-heading)" },
   { tag: t.strong, fontWeight: "700", color: "var(--syntax-strong)" },
@@ -31,17 +31,29 @@ const mdHighlight = HighlightStyle.define([
   { tag: t.keyword, color: "var(--syntax-keyword)" },
   { tag: t.string, color: "var(--syntax-string)" },
   { tag: t.comment, color: "var(--syntax-comment)" },
-  { tag: [t.atom, t.number, t.bool], color: "var(--syntax-number)" },
+  { tag: [t.atom, t.number, t.bool, t.null], color: "var(--syntax-number)" },
   { tag: [t.propertyName, t.definition(t.propertyName)], color: "var(--syntax-property)" },
+  // Fenced code in other languages.
+  { tag: [t.typeName, t.className, t.namespace, t.tagName], color: "var(--syntax-keyword)" },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.attributeName], color: "var(--syntax-property)" },
+  { tag: [t.regexp, t.special(t.string)], color: "var(--syntax-string)" },
+  { tag: t.invalid, color: "var(--color-destructive)" },
 ]);
 
 const theme = EditorView.theme({
   "&": { height: "100%", fontSize: "15px", backgroundColor: "transparent" },
   ".cm-scroller": { fontFamily: "var(--font-sans)", lineHeight: "1.7", padding: "24px 0" },
-  ".cm-content": { maxWidth: "780px", margin: "0 auto", padding: "0 32px", caretColor: "var(--color-foreground)" },
+  ".cm-content": {
+    maxWidth: "780px",
+    margin: "0 auto",
+    padding: "0 32px",
+    caretColor: "var(--color-foreground)",
+    // Geist draws `->`, `=>`, `!=` … as one glyph; the caret then lands inside it.
+    fontVariantLigatures: "none",
+    fontFeatureSettings: '"liga" 0, "calt" 0',
+  },
   ".cm-line": { padding: "0" },
   "&.cm-focused": { outline: "none" },
-  ".cm-activeLine": { backgroundColor: "var(--line-highlight)" },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
     backgroundColor: "var(--selection) !important",
   },
@@ -61,6 +73,14 @@ const theme = EditorView.theme({
     color: "var(--color-accent-foreground)",
   },
   ".cm-completionDetail": { marginLeft: "12px", fontStyle: "normal", fontSize: "11px", opacity: "0.6" },
+  ".cm-completionContext": {
+    fontSize: "11px",
+    opacity: "0.6",
+    maxWidth: "36em",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
   ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "600" },
 });
 
@@ -109,10 +129,11 @@ export function MarkdownEditor({ docKey, value, onChange, onSave, readOnly, hide
       parent: host.current,
       state: EditorState.create({
         doc: value,
+        // Hidden frontmatter: start in the body.
+        selection: { anchor: hideSyntax ? (frontmatterRange(Text.of(value.split(/\r?\n/)))?.body ?? 0) : 0 },
         extensions: [
           history(),
           drawSelection(),
-          highlightActiveLine(),
           bracketMatching(),
           highlightSelectionMatches(),
           EditorView.lineWrapping,

@@ -9,8 +9,8 @@ import { Kbd } from "@/components/Kbd";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/lib/store";
-import { basename, type TreeNode } from "@/lib/okf";
-import { noteRefs } from "@/lib/vault";
+import { basename } from "@/lib/okf";
+import { noteSuggester } from "@/lib/vault";
 import { copyFiles, imageDataUrl, saveFiles } from "@/lib/attachments";
 import { followLink, revealInFinder } from "@/lib/openTarget";
 import { MAX_GROUPS, type Group, type Tab } from "@/lib/tabs";
@@ -20,6 +20,7 @@ import { HistoryView } from "./HistoryView";
 import { DiffViewer } from "./DiffViewer";
 import { ConflictResolver } from "./ConflictResolver";
 import { AttachmentView } from "./AttachmentView";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { startTabDrag, useTabDrag } from "./tabDrag";
 
 function tabTitle(t: Tab) {
@@ -174,8 +175,6 @@ function TabBar({ group, focused }: { group: Group; focused: boolean }) {
   );
 }
 
-const allFiles = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.is_dir ? allFiles(n.children) : [n.path]));
-
 function NoteView({ tab, path }: { tab: Tab; path: string }) {
   const root = useApp((s) => s.root)!;
   const content = useApp((s) => s.docs[path]?.content);
@@ -200,9 +199,10 @@ function NoteView({ tab, path }: { tab: Tab; path: string }) {
       resolveImage={(src) => imageDataUrl(root, path, src)}
       openLink={(href) => void followLink(path, href)}
       reveal={reveal}
-      linkTargets={async () => {
-        const { tree } = st();
-        return { from: path, notes: await noteRefs(root, tree), files: allFiles(tree) };
+      linkTargets={() => {
+        // Built per completion request, so unsaved text of every open note counts at once.
+        const { tree, docs } = st();
+        return noteSuggester(root, tree, docs, path);
       }}
       attachFiles={(files) =>
         saveFiles(root, path, files)
@@ -329,6 +329,7 @@ function GroupView({ group }: { group: Group }) {
       onFocusCapture={() => !focused && st().activateTab(group.id)}
     >
       <TabBar group={group} focused={focused} />
+      {tab?.path && (tab.kind === "note" || tab.kind === "attachment") && <Breadcrumbs path={tab.path} />}
       <div className="relative min-h-0 flex-1" data-drop-pane={group.id}>
         <ErrorBoundary key={tab?.id} label="the editor">
           {!tab ? (

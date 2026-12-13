@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { splitFrontmatter, updateFrontmatter } from "./frontmatter";
-import { appendLog, buildIndexBlock, renderIndex, resolveLink, validateBundle, conceptMeta, type TreeNode } from "./okf";
+import { appendLog, buildIndexBlock, escapeLinkText, localLinks, renderIndex, resolveLink, validateBundle, conceptMeta, type TreeNode } from "./okf";
 import { hasConflictMarkers, parseConflicts, resolveSegments } from "./conflict";
 import { parseLog, parseStatus } from "./gitparse";
 
@@ -113,6 +113,18 @@ describe("okf validation", () => {
     expect(resolveLink("x/y/z.md", "../a.md")).toBe("x/a.md");
     expect(resolveLink("x/y/z.md", "/tables/c%20d.md#h")).toBe("tables/c d.md");
     expect(resolveLink("x/z.md", "sub/")).toBe("x/sub/index.md");
+  });
+});
+
+describe("okf link text", () => {
+  it("localLinks finds links whose text contains escaped brackets", () => {
+    expect(localLinks("[a\\]b](x.md)")).toEqual(["x.md"]);
+    expect(localLinks("[a\\[b\\]](x.md) and [c](https://e)")).toEqual(["x.md"]);
+  });
+
+  it("escapeLinkText round-trips through localLinks as one link", () => {
+    expect(escapeLinkText("a\\b [c] d")).toBe("a\\\\b \\[c\\] d");
+    expect(localLinks(`[${escapeLinkText("x](y.md) [")}](z.md)`)).toEqual(["z.md"]);
   });
 });
 

@@ -251,20 +251,47 @@ html.tab-dragging * {
 
 .cm-lp-strike { text-decoration: line-through; }
 .cm-lp-link { color: var(--color-link); text-decoration: underline; cursor: pointer; }
-.cm-lp-quote {
-  border-left: 3px solid var(--color-border);
-  padding-left: 12px !important;
-  color: var(--syntax-quote);
+.cm-lp-link * { color: inherit; }
+.cm-lp-h6 { color: var(--color-muted-foreground); }
+
+/* Blockquotes: one bar per nesting level, drawn as inset shadows so text needs no extra markup. */
+.cm-line.cm-lp-quote { color: var(--syntax-quote); }
+.cm-line.cm-lp-quote-1 { padding-left: 16px; box-shadow: inset 3px 0 0 var(--color-border); }
+.cm-line.cm-lp-quote-2 {
+  padding-left: 30px;
+  box-shadow: inset 3px 0 0 var(--color-border), inset 14px 0 0 var(--color-background), inset 17px 0 0 var(--color-border);
 }
-.cm-lp-codeblock {
+.cm-line.cm-lp-quote-3 {
+  padding-left: 44px;
+  box-shadow: inset 3px 0 0 var(--color-border), inset 14px 0 0 var(--color-background), inset 17px 0 0 var(--color-border),
+    inset 28px 0 0 var(--color-background), inset 31px 0 0 var(--color-border);
+}
+
+/* Code blocks: one padded, rounded box; fence lines are slim and show only the language. */
+.cm-line.cm-lp-codeblock {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.9em;
+  line-height: 1.6;
   background-color: color-mix(in oklch, var(--color-muted) 60%, transparent);
+  padding: 0 16px;
 }
-.cm-lp-bullet { display: inline-block; width: 1ch; color: var(--color-muted-foreground); }
+.cm-line.cm-lp-codeblock-first { border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); padding-top: 8px; }
+.cm-line.cm-lp-codeblock-last { border-bottom-left-radius: var(--radius-lg); border-bottom-right-radius: var(--radius-lg); padding-bottom: 8px; }
+.cm-line.cm-lp-fence { font-size: 0.75em; color: var(--color-muted-foreground); }
+.cm-line.cm-lp-fence.cm-lp-codeblock-first { padding-top: 6px; }
+.cm-line.cm-lp-fence.cm-lp-codeblock-last { padding-bottom: 4px; }
+.cm-lp-codeinfo { color: var(--color-muted-foreground); letter-spacing: 0.02em; }
+
+/* Lists: marker box of fixed width; the line's negative text indent makes wrapped lines hang. */
+.cm-lp-li { display: inline-block; box-sizing: border-box; text-indent: 0; white-space: nowrap; }
+.cm-lp-li-mark { display: inline-block; width: 100%; color: var(--color-muted-foreground); }
+.cm-lp-li-bullet { text-align: center; font-weight: 700; }
+.cm-lp-li-ordered { text-align: right; padding-right: 0.45em; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+.cm-lp-li-task { text-align: center; }
+
 .cm-lp-task,
 .prose .task-list-item input[type="checkbox"] { margin: 0 0.4em 0 0; vertical-align: middle; accent-color: var(--color-primary); }
-.cm-lp-task { cursor: pointer; }
+.cm-lp-task { cursor: pointer; margin: 0; vertical-align: -0.1em; }
 .prose li.task-list-item { list-style: none; }
 .cm-lp-hr { display: inline-block; width: 100%; border-top: 1px solid var(--color-border); vertical-align: middle; }
 .cm-lp-img { display: block; padding: 4px 0; }

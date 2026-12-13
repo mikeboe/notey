@@ -3,7 +3,7 @@
  * index.md generation, log.md maintenance and bundle validation.
  * Spec: https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md
  */
-import { splitFrontmatter } from "./frontmatter";
+import { splitFrontmatter, type FrontmatterData } from "./frontmatter";
 
 export const OKF_VERSION = "0.2";
 export const OKF_TYPES = [
@@ -69,6 +69,11 @@ export function titleFromPath(p: string): string {
 
 export function conceptMeta(path: string, text: string): ConceptMeta {
   const { data, body } = splitFrontmatter(text);
+  return conceptMetaOf(path, data, body);
+}
+
+/** `conceptMeta` for an already split note. */
+export function conceptMetaOf(path: string, data: FrontmatterData, body: string): ConceptMeta {
   const h1 = /^#\s+(.+)$/m.exec(body)?.[1]?.trim();
   return {
     path,
@@ -102,6 +107,11 @@ export function allDirs(tree: TreeNode[], prefix = ""): string[] {
   const out = [prefix];
   for (const n of tree) if (n.is_dir) out.push(...allDirs(n.children, n.path));
   return out;
+}
+
+/** Every file path of the tree (notes and attachments). */
+export function allFiles(tree: TreeNode[]): string[] {
+  return tree.flatMap((n) => (n.is_dir ? allFiles(n.children) : [n.path]));
 }
 
 export function allMarkdown(tree: TreeNode[]): string[] {
@@ -145,6 +155,14 @@ export function buildIndexBlock(
 
 export function encodeLink(name: string) {
   return name.replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
+
+/**
+ * Link text safe inside `[...]`: backslashes and brackets are escaped, so a title cannot close the text
+ * early (and so disguise another link), and line breaks become a space, so the link stays on one line.
+ */
+export function escapeLinkText(text: string): string {
+  return text.replace(/[\\[\]]/g, "\\$&").replace(/\r?\n/g, " ");
 }
 
 /**
@@ -274,7 +292,7 @@ export function validateBundle(tree: TreeNode[], files: Map<string, string>, now
 
 export function localLinks(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g)) {
+  for (const m of text.matchAll(/(?<!!)\[(?:[^\]\\]|\\.)*\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g)) {
     const t = m[1];
     if (/^[a-z][a-z0-9+.-]*:/i.test(t) || t.startsWith("#")) continue;
     out.push(t);
