@@ -28,8 +28,10 @@
 //!   without a session;
 //! - with 1 after an `error` that ends it: a `start` or `recover` that
 //!   failed before `started` (any code but `ALREADY_RUNNING`, see
-//!   [`FATAL`]), `DISCARD_FAILED`, and `SESSION_FAILED` (the session ended
-//!   unfinished and is kept for recovery).
+//!   [`FATAL`]; `MIC_DENIED` included), a failed `discard` (`SESSION_BUSY`
+//!   when another process holds the session, else `DISCARD_FAILED`), and
+//!   `SESSION_FAILED` (the session ended unfinished and is kept for
+//!   recovery).
 //!
 //! `INVALID_COMMAND`, `ALREADY_RUNNING`, `NO_SESSION` and `NOTHING_TO_RETRY`
 //! leave the process running.
@@ -50,6 +52,17 @@
 //! download go on and finishes after the backlog is transcribed; a `stop`
 //! while the download has failed gives up on the engine: the session ends
 //! with `error SESSION_FAILED` and its audio is kept for recovery.
+//!
+//! # Model loading
+//!
+//! Once the model is there, the native engine loads in the background
+//! ([`DeferredEngine`](crate::native_engine::DeferredEngine)); the session
+//! sees it as pending meanwhile, just like during the download, so the
+//! session never blocks on the load. A `stop` while it loads finishes after
+//! the load and the backlog. A load that fails twice, or runs past its
+//! 180 s timeout, sends `notice ENGINE_FAILED`; capture goes on, and the
+//! `stop` then ends the session with `error SESSION_FAILED`, kept for
+//! recovery.
 
 pub mod factory;
 pub mod model;
@@ -85,18 +98,8 @@ const BACKLOG_STEP: f64 = 1.0;
 
 /// Error codes after which the process exits (with 1); the others leave it
 /// running. Notey treats the process as one-shot per session either way.
-pub const FATAL: [&str; 10] = [
-    "SPAWN_FAILED",
-    "INVALID_TRANSCRIPT_PATH",
-    "INVALID_START",
-    "UNKNOWN_MODEL",
-    "CAPTURE_UNAVAILABLE",
-    "START_FAILED",
-    "RECOVER_FAILED",
-    "SESSION_BUSY",
-    "DISCARD_FAILED",
-    "SESSION_FAILED",
-];
+/// Shared with Notey's supervisor through the protocol crate.
+pub use notey_recorder_protocol::FATAL;
 
 /// What the binary was started with: the real seams, or test fakes chosen
 /// by hidden flags.
@@ -407,7 +410,11 @@ impl<W: Write> Loop<W> {
                         Next::Exit(0)
                     }
                     Err(e) => {
-                        self.out.error("DISCARD_FAILED", Some(e.to_string()));
+                        let code = match e {
+                            SpoolError::Busy(_) => "SESSION_BUSY",
+                            _ => "DISCARD_FAILED",
+                        };
+                        self.out.error(code, Some(e.to_string()));
                         Next::Exit(1)
                     }
                 };

@@ -1,6 +1,7 @@
 mod fsops;
 mod git;
 mod term;
+mod transcription;
 mod watch;
 mod window;
 
@@ -14,6 +15,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(watch::WatchState::default());
             app.manage(term::TermState::default());
+            app.manage(transcription::TranscriptionState::new(app.handle()));
             #[cfg(target_os = "macos")]
             app.set_menu(app_menu(app.handle())?)?;
             Ok(())
@@ -45,6 +47,15 @@ pub fn run() {
             term::term_resize,
             term::term_close,
             window::open_window,
+            transcription::transcription_available,
+            transcription::transcription_models,
+            transcription::transcription_start,
+            transcription::transcription_stop,
+            transcription::transcription_status,
+            transcription::transcription_pending_sessions,
+            transcription::transcription_recover,
+            transcription::transcription_discard,
+            transcription::transcription_retry_download,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

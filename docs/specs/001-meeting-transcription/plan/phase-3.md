@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Notey integration"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 3
 ---
@@ -40,7 +40,7 @@ phase: 3
 
 Connects the sidecar to Notey: start from a note, live read-only transcript, transcription bar, settings, recovery — all testable on Linux with the sidecar's test sources.
 
-- [ ] **T3.1 Transcription supervisor in Notey's backend** `[activity: backend-rust]` `[blocked_by: none]`
+- [x] **T3.1 Transcription supervisor in Notey's backend** `[activity: backend-rust]` `[blocked_by: none]`
 
   **Slice**: `transcription_start/stop/status/pending_sessions/recover/discard/retry_download/models/available` commands spawn and drive the sidecar, enforce one session per app (`ALREADY_RUNNING`), broadcast `transcription://*` events, survive webview reloads, emit `INTERRUPTED` when the sidecar exits without `finished`, and append its stderr to `transcription.log` `[ref: solution/Internal API Changes; Logging/Auditing]` `[ref: requirements/F1 AC one per app; F8 AC reload; F9 AC crash]`
 

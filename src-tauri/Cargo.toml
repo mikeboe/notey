@@ -31,6 +31,16 @@ base64 = "0.23.1"
 tauri-plugin-dialog = "2"
 notify-debouncer-mini = "0.6"
 portable-pty = "0.9"
+# Transcription supervisor (src/transcription*): the sidecar protocol types,
+# session ids, startedAt with the local offset, and WAV lengths of pending
+# sessions. All already in the lockfile.
+notey-recorder-protocol = { path = "recorder-protocol", features = ["spool"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+hound = "3.5"
+
+[dev-dependencies]
+tempfile = "3"
 
 
 # Profiles apply to the whole workspace (Cargo ignores them in members).

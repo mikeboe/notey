@@ -31,15 +31,15 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
-use chrono::{DateTime, FixedOffset};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use notey_recorder_protocol::Stream;
-use serde::{Deserialize, Serialize};
+use notey_recorder_protocol::spool as shared;
+// The record and its reading are shared with Notey's supervisor.
+pub use notey_recorder_protocol::spool::{
+    SESSION_FILE, SessionRecord, SessionState, StreamRecord, StreamRecords, wav_file,
+};
 
 use crate::vad::SAMPLE_RATE;
-
-/// The checkpoint's file name inside the session directory.
-pub const SESSION_FILE: &str = "session.json";
 
 /// The checkpoint's temp file while it is rewritten.
 pub const SESSION_TMP_FILE: &str = ".session.json.tmp";
@@ -62,62 +62,6 @@ pub const LOCK_FILE: &str = ".lock";
 
 /// The WAV header is updated after at most this many samples (0.1 s).
 pub const FLUSH_SAMPLES: usize = SAMPLE_RATE / 10;
-
-/// `session.json`: the Session entity of the SDD.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionRecord {
-    pub id: String,
-    pub transcript_path: PathBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    pub started_at: DateTime<FixedOffset>,
-    pub model: String,
-    pub echo_cancellation: bool,
-    pub streams: StreamRecords,
-    pub state: SessionState,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamRecords {
-    pub me: StreamRecord,
-    pub them: StreamRecord,
-}
-
-impl StreamRecords {
-    pub fn get(&self, stream: Stream) -> StreamRecord {
-        match stream {
-            Stream::Me => self.me,
-            Stream::Them => self.them,
-        }
-    }
-
-    pub fn get_mut(&mut self, stream: Stream) -> &mut StreamRecord {
-        match stream {
-            Stream::Me => &mut self.me,
-            Stream::Them => &mut self.them,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StreamRecord {
-    /// Every line of this stream starting before this sample is in the
-    /// transcript (or held no words); recovery chunks the WAV from here.
-    /// If spooling failed mid-session (`SPOOL_FAILED`), this can lie past
-    /// the WAV's end: recovery must clamp it to the WAV's length.
-    pub transcribed_samples: u64,
-    /// Whether the session captures this stream (and has its WAV).
-    pub present: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SessionState {
-    Running,
-    Finishing,
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpoolError {
@@ -154,14 +98,6 @@ pub enum SpoolError {
     /// `session.json` vanished (the session was finished meanwhile).
     #[error("{} is not a session directory", .0.display())]
     NotASession(PathBuf),
-}
-
-/// The WAV file name of a stream's spool.
-pub fn wav_file(stream: Stream) -> &'static str {
-    match stream {
-        Stream::Me => "me.wav",
-        Stream::Them => "them.wav",
-    }
 }
 
 /// One session's directory under the sessions directory.
@@ -334,26 +270,24 @@ pub fn remove_session_dir(path: &Path) -> Result<(), SpoolError> {
 
 /// Reads `<session_dir>/session.json`.
 pub fn read_record(session_dir: &Path) -> Result<SessionRecord, SpoolError> {
-    let path = session_dir.join(SESSION_FILE);
-    let json = fs::read(&path).map_err(|e| io_error(&path, e))?;
-    serde_json::from_slice(&json).map_err(|source| SpoolError::Corrupt { path, source })
+    Ok(shared::read_record(session_dir)?)
 }
 
 /// Samples in a spool WAV as a reader sees them (up to the last header
 /// flush). A missing or empty file holds none: the stream crashed before its
 /// first flush, or never had audio.
 pub fn spooled_samples(path: &Path) -> Result<u64, SpoolError> {
-    match fs::metadata(path) {
-        Ok(meta) if meta.len() == 0 => return Ok(0),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(io_error(path, e)),
+    Ok(shared::spooled_samples(path)?)
+}
+
+impl From<shared::ReadError> for SpoolError {
+    fn from(e: shared::ReadError) -> Self {
+        match e {
+            shared::ReadError::Io { path, source } => Self::Io { path, source },
+            shared::ReadError::Corrupt { path, source } => Self::Corrupt { path, source },
+            shared::ReadError::ReadWav { path, source } => Self::ReadWav { path, source },
+        }
     }
-    let reader = hound::WavReader::open(path).map_err(|source| SpoolError::ReadWav {
-        path: path.to_owned(),
-        source,
-    })?;
-    Ok(u64::from(reader.duration()))
 }
 
 /// Appends one stream's audio to its WAV, keeping the header current.

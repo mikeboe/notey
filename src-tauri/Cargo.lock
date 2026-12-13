@@ -2323,6 +2323,9 @@ name = "notey"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
+ "hound",
+ "notey-recorder-protocol",
  "notify-debouncer-mini",
  "portable-pty",
  "serde",
@@ -2331,6 +2334,8 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -2355,6 +2360,8 @@ dependencies = [
 name = "notey-recorder-protocol"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "hound",
  "serde",
  "serde_json",
 ]

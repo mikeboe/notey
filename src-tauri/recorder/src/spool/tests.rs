@@ -259,3 +259,11 @@ fn a_record_that_vanished_before_the_lock_is_not_a_session() {
     ));
     drop(lock);
 }
+
+#[test]
+fn the_shared_listing_reads_spools_at_this_sample_rate() {
+    assert_eq!(
+        notey_recorder_protocol::spool::SAMPLE_RATE as usize,
+        SAMPLE_RATE
+    );
+}

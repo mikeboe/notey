@@ -147,6 +147,8 @@ pub enum EngineMode {
     /// `--test-engine scripted[:<file>]`: the file's lines in call order, or
     /// `chunk 1`, `chunk 2`, … without a file.
     Scripted(Option<Vec<String>>),
+    /// `--test-engine failing`: every call fails.
+    Failing,
 }
 
 impl EngineMode {
@@ -156,6 +158,7 @@ impl EngineMode {
             Self::Native => Box::new(TranscribeCppEngine::spawn_load(model)),
             Self::Scripted(Some(texts)) => Box::new(ScriptedEngine::new(texts.clone())),
             Self::Scripted(None) => Box::new(CountingEngine(0)),
+            Self::Failing => Box::new(FailingEngine),
         }
     }
 }
@@ -170,6 +173,17 @@ impl SpeechEngine for CountingEngine {
             text: format!("chunk {}", self.0),
             language: None,
         })
+    }
+}
+
+/// Fails every call, like a model that cannot run.
+struct FailingEngine;
+
+impl SpeechEngine for FailingEngine {
+    fn transcribe(&mut self, _samples: &[f32]) -> Result<Transcription, EngineError> {
+        Err(EngineError::Failed(
+            "the test engine always fails".to_owned(),
+        ))
     }
 }
 

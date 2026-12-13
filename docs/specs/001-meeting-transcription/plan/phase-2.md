@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Engine, models and sidecar protocol"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 2
 ---
@@ -102,6 +102,6 @@ Makes `notey-recorder` a working process: real engine, model download, the JSON-
 
   **Success**: Forgotten sessions end themselves `[ref: requirements/F8]`
 
-- [ ] **T2.5 Phase Validation** `[activity: validate]` `[blocked_by: T2.1, T2.2, T2.3, T2.4]`
+- [x] **T2.5 Phase Validation** `[activity: validate]` `[blocked_by: T2.1, T2.2, T2.3, T2.4]`
 
   - Run `cargo test --workspace` (+ the opt-in engine test once with Nano). Verify protocol messages against solution-design.md field by field. Confirm no transcript text appears in stderr logs.

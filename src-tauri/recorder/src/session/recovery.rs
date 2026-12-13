@@ -5,22 +5,22 @@
 //! recovered is still listed, for discarding: audio never lingers.
 
 use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 
-use chrono::{DateTime, FixedOffset};
 use log::warn;
+use notey_recorder_protocol::spool;
+pub use notey_recorder_protocol::spool::{Pending, PendingSession};
 use notey_recorder_protocol::{Event, FinishStatus, Stream};
 
 use super::{Session, SessionError, StreamPlan};
 use crate::engine::SpeechEngine;
 use crate::source::{AudioSource, Frames, SourceError, WavSource};
 use crate::spool::{
-    SESSION_ENTRIES, SessionDir, SessionRecord, SpoolError, lock, read_record, remove_session_dir,
+    SESSION_ENTRIES, SessionDir, SessionRecord, SpoolError, lock, remove_session_dir,
     spooled_samples, validate_id, wav_file,
 };
-use crate::vad::{SAMPLE_RATE, SpeechScorer, VadError};
+use crate::vad::{SpeechScorer, VadError};
 use crate::writer::{Frontmatter, TranscriptWriter, finished_status};
 
 impl Session {
@@ -149,7 +149,9 @@ impl AudioSource for NoAudio {
 /// wrong id deletes nothing else, `id` must be a plain name (a direct child
 /// of `sessions_dir`) and the directory must hold nothing but the entries a
 /// session writes (`session.json`, its temp file, `.lock`, `me.wav`, `them.wav`);
-/// `session.json` itself may be missing or corrupt.
+/// `session.json` itself may be missing or corrupt. A session another
+/// process runs or recovers is not deleted: [`SpoolError::Busy`] (the
+/// sidecar's `SESSION_BUSY`).
 pub fn discard(sessions_dir: &Path, id: &str) -> Result<(), SpoolError> {
     validate_id(id)?;
     let dir = sessions_dir.join(id);
@@ -181,122 +183,10 @@ pub fn discard(sessions_dir: &Path, id: &str) -> Result<(), SpoolError> {
     remove_session_dir(&dir)
 }
 
-/// A directory under the sessions directory, as Notey offers it at launch.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Pending {
-    /// Offer *Finish transcription* or *Discard*.
-    Recoverable(PendingSession),
-    /// `session.json` is missing or unreadable (corrupt, a crash before the
-    /// first checkpoint, a half-done deletion): offer only *Discard*.
-    DiscardOnly {
-        id: String,
-        /// Why it can't be recovered, for logs.
-        reason: String,
-        /// Size of the spooled audio in the directory.
-        audio_bytes: u64,
-    },
-}
-
-/// A recoverable session left behind.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PendingSession {
-    /// The session directory's name, which `recover`/`discard` address.
-    pub id: String,
-    pub transcript_path: PathBuf,
-    pub started_at: DateTime<FixedOffset>,
-    /// Meeting time still to transcribe: the spooled audio not yet
-    /// transcribed of the stream furthest behind (streams run in parallel,
-    /// so they are not summed).
-    pub untranscribed_seconds: f64,
-}
-
 /// Every session directory under `sessions_dir`: the recoverable ones
-/// oldest first, then the discard-only ones by id. A broken directory is
-/// listed as [`Pending::DiscardOnly`] rather than skipped, so its audio can
-/// still be deleted. A missing `sessions_dir` holds none.
+/// oldest first, then the discard-only ones by id (see
+/// [`notey_recorder_protocol::spool::list_pending`], shared with Notey).
+/// Problems are logged as warnings.
 pub fn list_pending(sessions_dir: &Path) -> Vec<Pending> {
-    let entries = match fs::read_dir(sessions_dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => {
-            warn!("can't list {}: {e}", sessions_dir.display());
-            return Vec::new();
-        }
-    };
-    let mut recoverable = Vec::new();
-    let mut discard_only = Vec::new();
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                warn!("can't list {}: {e}", sessions_dir.display());
-                continue;
-            }
-        };
-        let path = entry.path();
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
-            warn!("skipping {}: not a session id", path.display());
-            continue;
-        };
-        match read_record(&path) {
-            Ok(record) => recoverable.push(PendingSession {
-                untranscribed_seconds: untranscribed_seconds(&path, &record),
-                id,
-                transcript_path: record.transcript_path,
-                started_at: record.started_at,
-            }),
-            Err(e) => {
-                warn!("session {} can only be discarded: {e}", path.display());
-                discard_only.push((id, e.to_string(), audio_bytes(&path)));
-            }
-        }
-    }
-    recoverable.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
-    discard_only.sort_by(|a, b| a.0.cmp(&b.0));
-    recoverable
-        .into_iter()
-        .map(Pending::Recoverable)
-        .chain(
-            discard_only
-                .into_iter()
-                .map(|(id, reason, audio_bytes)| Pending::DiscardOnly {
-                    id,
-                    reason,
-                    audio_bytes,
-                }),
-        )
-        .collect()
-}
-
-/// Bytes of the WAVs in a session directory.
-fn audio_bytes(session_dir: &Path) -> u64 {
-    [Stream::Me, Stream::Them]
-        .into_iter()
-        .filter_map(|stream| fs::metadata(session_dir.join(wav_file(stream))).ok())
-        .map(|meta| meta.len())
-        .sum()
-}
-
-/// The most spooled samples past `transcribedSamples` of any present
-/// stream, in seconds: the meeting time still to transcribe. An unreadable
-/// WAV counts as none (warned): the session is still listed, so it can be
-/// discarded rather than linger.
-fn untranscribed_seconds(session_dir: &Path, record: &SessionRecord) -> f64 {
-    let mut samples = 0;
-    for stream in [Stream::Me, Stream::Them] {
-        let stream_record = record.streams.get(stream);
-        if !stream_record.present {
-            continue;
-        }
-        match spooled_samples(&session_dir.join(wav_file(stream))) {
-            Ok(len) => {
-                samples = samples.max(len.saturating_sub(stream_record.transcribed_samples));
-            }
-            Err(e) => warn!("session {}: {e}", session_dir.display()),
-        }
-    }
-    samples as f64 / SAMPLE_RATE as f64
+    spool::list_pending(sessions_dir, |message| warn!("{message}"))
 }

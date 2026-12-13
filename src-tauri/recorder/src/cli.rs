@@ -7,8 +7,9 @@
 //! - `--test-sources <me.wav>[,<them.wav>]`: paced WAV sources instead of
 //!   real capture;
 //! - `--test-engine scripted[:<file>]`: a scripted engine (the file's lines,
-//!   else `chunk 1`, `chunk 2`, …); no model is needed unless a test catalog
-//!   is given;
+//!   else `chunk 1`, `chunk 2`, …), or `--test-engine failing`: an engine
+//!   whose every call fails; no model is needed unless a test catalog is
+//!   given;
 //! - `--test-vad energy`: a loudness VAD instead of Silero (test tones);
 //! - `--test-model-catalog <file.json>` and `--test-model-base-url <url>`:
 //!   download from a fake model server;
@@ -42,12 +43,20 @@ pub enum Command {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ProtocolArgs {
     sources: Option<(PathBuf, Option<PathBuf>)>,
-    /// `Some(file)` for `scripted[:<file>]`.
-    scripted: Option<Option<PathBuf>>,
+    engine: Option<TestEngine>,
     energy_vad: bool,
     model_catalog: Option<PathBuf>,
     model_base_url: Option<String>,
     stdout_noise: bool,
+}
+
+/// `--test-engine`'s value.
+#[derive(Debug, PartialEq, Eq)]
+enum TestEngine {
+    /// `scripted[:<file>]`.
+    Scripted(Option<PathBuf>),
+    /// `failing`.
+    Failing,
 }
 
 impl ProtocolArgs {
@@ -65,12 +74,13 @@ impl ProtocolArgs {
             Some((me, them)) => Box::new(WavSources { me, them }),
             None => Box::new(SystemSources),
         };
-        let engine = match &self.scripted {
+        let engine = match &self.engine {
             None => EngineMode::Native,
-            Some(None) => EngineMode::Scripted(None),
-            Some(Some(file)) => {
+            Some(TestEngine::Scripted(None)) => EngineMode::Scripted(None),
+            Some(TestEngine::Scripted(Some(file))) => {
                 EngineMode::Scripted(Some(read(file)?.lines().map(str::to_owned).collect()))
             }
+            Some(TestEngine::Failing) => EngineMode::Failing,
         };
         let catalog = match &self.model_catalog {
             Some(file) => Some(
@@ -124,9 +134,10 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String
             }
             "--test-engine" => {
                 let value = value()?;
-                parsed.scripted = Some(match value.split_once(':') {
-                    None if value == "scripted" => None,
-                    Some(("scripted", file)) => Some(PathBuf::from(file)),
+                parsed.engine = Some(match value.split_once(':') {
+                    None if value == "scripted" => TestEngine::Scripted(None),
+                    None if value == "failing" => TestEngine::Failing,
+                    Some(("scripted", file)) => TestEngine::Scripted(Some(PathBuf::from(file))),
                     _ => return Err(format!("unknown test engine {value}")),
                 });
             }
@@ -216,7 +227,7 @@ mod tests {
             parsed,
             Ok(Command::Protocol(ProtocolArgs {
                 sources: Some(("/a.wav".into(), Some("/b.wav".into()))),
-                scripted: Some(Some("/s.txt".into())),
+                engine: Some(TestEngine::Scripted(Some("/s.txt".into()))),
                 energy_vad: true,
                 model_catalog: Some("/c.json".into()),
                 model_base_url: Some("http://x".to_owned()),
@@ -226,7 +237,14 @@ mod tests {
         assert_eq!(
             parse(args(&["--test-engine", "scripted"])),
             Ok(Command::Protocol(ProtocolArgs {
-                scripted: Some(None),
+                engine: Some(TestEngine::Scripted(None)),
+                ..ProtocolArgs::default()
+            }))
+        );
+        assert_eq!(
+            parse(args(&["--test-engine", "failing"])),
+            Ok(Command::Protocol(ProtocolArgs {
+                engine: Some(TestEngine::Failing),
                 ..ProtocolArgs::default()
             }))
         );
@@ -242,6 +260,7 @@ mod tests {
             &["--test-sources"],
             &["--test-sources", "a,b,c"],
             &["--test-engine", "real"],
+            &["--test-engine", "failing:/x"],
             &["--test-vad", "silero"],
         ] {
             assert!(parse(args(bad)).is_err(), "{bad:?}");

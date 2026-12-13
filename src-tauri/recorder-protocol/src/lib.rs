@@ -7,9 +7,34 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "spool")]
+pub mod spool;
+
 /// Protocol version announced in [`Event::Hello`]; Notey kills a sidecar
 /// that reports a different one.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Error codes after which the sidecar exits (with 1); the others leave it
+/// running. After `started`, one of these ends the session without
+/// `finished`.
+pub const FATAL: [&str; 11] = [
+    "SPAWN_FAILED",
+    "INVALID_TRANSCRIPT_PATH",
+    "INVALID_START",
+    "UNKNOWN_MODEL",
+    "CAPTURE_UNAVAILABLE",
+    "MIC_DENIED",
+    "START_FAILED",
+    "RECOVER_FAILED",
+    "SESSION_BUSY",
+    "DISCARD_FAILED",
+    "SESSION_FAILED",
+];
+
+/// Whether an `error` event with `code` ends the sidecar process.
+pub fn is_fatal(code: &str) -> bool {
+    FATAL.contains(&code)
+}
 
 /// Notey → sidecar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +109,8 @@ pub enum Event {
         /// Wall-clock time of the chunk's first sample, RFC 3339 with offset.
         t0: String,
         text: String,
+        /// Language the engine detected for the line (e.g. `"de"`); the
+        /// empty string means the engine did not report one.
         lang: String,
     },
     Notice {

@@ -128,6 +128,8 @@ impl Recorder {
     fn spawn(args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_notey-recorder"))
             .args(args)
+            // The default level (info), whatever the test runner's is.
+            .env_remove("RUST_LOG")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -359,10 +361,29 @@ fn a_session_runs_through_the_protocol_to_finished() {
     );
     assert!(f.contents().contains("status: done\n"));
     assert!(!f.sessions_dir().join("s1").exists(), "session dir removed");
-    assert!(
-        !rec.stderr().contains("first"),
-        "no transcript text in the log"
-    );
+    let log = rec.stderr();
+    assert!(!log.contains("first"), "no transcript text in the log");
+    // The line latency metric: one info entry per written line, no text.
+    let latencies: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("line written:"))
+        .collect();
+    assert_eq!(latencies.len(), 3, "{log}");
+    for (entry, (stream, t0)) in latencies.iter().zip([
+        ("me", "2026-12-12T14:30:00"),
+        ("them", "2026-12-12T14:30:02"),
+        ("me", "2026-12-12T14:30:04"),
+    ]) {
+        assert!(entry.contains("INFO"), "{entry}");
+        assert!(
+            entry.contains(&format!("stream {stream}, t0 {t0}")),
+            "{entry}"
+        );
+        assert!(
+            entry.contains("ms after the chunk's audio ended"),
+            "{entry}"
+        );
+    }
 }
 
 /// A model server that answers 503 until `ok` is set, then the content.
@@ -823,9 +844,218 @@ fn a_session_in_use_by_another_process_is_busy() {
         session_id: "s1".to_owned(),
         sessions_dir: f.sessions_dir().display().to_string(),
     });
-    assert_eq!(error_code(&discard.next()), Some("DISCARD_FAILED"));
+    assert_eq!(error_code(&discard.next()), Some("SESSION_BUSY"));
     assert_eq!(discard.wait_exit(), 1);
 
     first.kill();
     assert!(f.sessions_dir().join("s1/session.json").exists());
+}
+
+/// A model server that sends the headers, then `content` one byte every
+/// 20 ms: a download that takes a while but completes.
+fn slow_but_complete_server(content: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("addr"));
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { return };
+            let content = content.clone();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(conn.try_clone().expect("clone"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    content.len()
+                );
+                if conn.write_all(head.as_bytes()).is_err() {
+                    return;
+                }
+                for byte in content {
+                    if conn.write_all(&[byte]).and_then(|()| conn.flush()).is_err() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+        }
+    });
+    url
+}
+
+#[test]
+fn stop_during_a_download_lets_it_finish_and_transcribes_the_backlog() {
+    let f = Fixture::new();
+    // 150 bytes at 20 ms each: about 3 s. The sources run for 12 s; Them
+    // speaks only at 10 s, far after the stop, so the backlog is Me's chunk
+    // alone however slow the machine.
+    let content: Vec<u8> = (0..150u8).collect();
+    let catalog = write_catalog(&f, "test-model", &content);
+    let url = slow_but_complete_server(content.clone());
+    write_wav(&f.path("me.wav"), 12.0, &[(0.5, 2.0)]);
+    write_wav(&f.path("them.wav"), 12.0, &[(10.0, 11.0)]);
+    let sources = format!(
+        "{},{}",
+        f.path("me.wav").display(),
+        f.path("them.wav").display()
+    );
+    let engine = f.script(&["first", "second"]);
+    let mut args = session_args(&sources, &engine);
+    args.extend([
+        "--test-model-catalog",
+        &catalog,
+        "--test-model-base-url",
+        &url,
+    ]);
+    let mut rec = Recorder::spawn(&args);
+    assert!(is_hello(&rec.next()));
+    rec.send(&f.start("s1", &f.transcript(), "test-model"));
+    let mut events = rec.until(|e| matches!(e, Event::Download { received, .. } if *received > 0));
+    // Me's first chunk (0.5–2 s) is queued by then.
+    thread::sleep(Duration::from_millis(2200));
+
+    rec.send(&protocol::Command::Stop);
+    events.extend(rec.until(is_finished));
+
+    assert_eq!(rec.wait_exit(), 0);
+    assert_eq!(
+        events.last(),
+        Some(&Event::Finished {
+            status: FinishStatus::Done
+        })
+    );
+    assert!(events.contains(&Event::Download {
+        received: content.len() as u64,
+        total: content.len() as u64
+    }));
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Notice { .. })),
+        "{events:?}"
+    );
+    // Stopped at ~2.2 s: Me's first chunk is the backlog.
+    assert_eq!(texts(&events), vec![(Stream::Me, "first".to_owned())]);
+    assert!(f.contents().contains("status: done\n"));
+    assert_eq!(fs::read(f.path("models/m.gguf")).expect("model"), content);
+    assert!(!f.sessions_dir().join("s1").exists());
+}
+
+/// The session `id` is left behind and offered for recovery.
+fn assert_kept_and_recoverable(f: &Fixture, id: &str) {
+    assert!(
+        f.sessions_dir().join(id).join("session.json").exists(),
+        "kept"
+    );
+    let pending = notey_recorder::session::list_pending(&f.sessions_dir());
+    assert!(
+        matches!(
+            pending.as_slice(),
+            [notey_recorder::session::Pending::Recoverable(p)] if p.id == id
+        ),
+        "{pending:?}"
+    );
+}
+
+#[test]
+fn stop_after_a_failed_download_fails_the_session_and_keeps_it() {
+    let f = Fixture::new();
+    let catalog = write_catalog(&f, "test-model", b"weights");
+    // Never serves the model (503).
+    let server = ModelServer::start(b"weights".to_vec());
+    let sources = f.three_chunk_sources();
+    let mut args = session_args(&sources, "scripted");
+    args.extend([
+        "--test-model-catalog",
+        &catalog,
+        "--test-model-base-url",
+        &server.url,
+    ]);
+    let mut rec = Recorder::spawn(&args);
+    assert!(is_hello(&rec.next()));
+    rec.send(&f.start("s1", &f.transcript(), "test-model"));
+    let failed = rec.until(|e| matches!(e, Event::Notice { .. }));
+    assert!(matches!(
+        failed.last(),
+        Some(Event::Notice {
+            code: NoticeCode::DownloadFailed,
+            ..
+        })
+    ));
+
+    rec.send(&protocol::Command::Stop);
+    let events = rec.until(|e| error_code(e).is_some());
+
+    assert_eq!(
+        error_code(events.last().expect("error")),
+        Some("SESSION_FAILED")
+    );
+    assert_eq!(rec.wait_exit(), 1);
+    assert!(texts(&events).is_empty(), "{events:?}");
+    assert!(!events.iter().any(is_finished), "{events:?}");
+    assert!(f.contents().contains("status: transcribing\n"));
+    assert_kept_and_recoverable(&f, "s1");
+}
+
+#[test]
+fn a_failing_engine_keeps_capturing_and_stop_fails_the_session_and_keeps_it() {
+    let f = Fixture::new();
+    // 15 s, so the sources outlast the test: their end would end the
+    // session without `stop`.
+    write_wav(&f.path("me.wav"), 15.0, &[(0.5, 2.0)]);
+    write_wav(&f.path("them.wav"), 15.0, &[(2.5, 3.5)]);
+    let sources = format!(
+        "{},{}",
+        f.path("me.wav").display(),
+        f.path("them.wav").display()
+    );
+    let mut rec = Recorder::spawn(&session_args(&sources, "failing"));
+    assert!(is_hello(&rec.next()));
+    rec.send(&f.start("s1", &f.transcript(), "cohere-transcribe-2.0"));
+    let mut events = rec.until(|e| matches!(e, Event::Notice { .. }));
+    assert!(
+        matches!(
+            events.last(),
+            Some(Event::Notice {
+                code: NoticeCode::EngineFailed,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    // Capture goes on: the session still answers and the backlog grows.
+    thread::sleep(Duration::from_millis(2000));
+    rec.send(&protocol::Command::Status);
+    let status = rec.until(|e| phase_of(e).is_some());
+    let phase = status.last().expect("phase");
+    assert_eq!(phase_of(phase), Some(Phase::Transcribing));
+    assert!(backlog_of(phase) >= 1.5, "{phase:?}");
+    events.extend(status);
+
+    rec.send(&protocol::Command::Stop);
+    events.extend(rec.until(|e| error_code(e).is_some()));
+
+    assert_eq!(
+        error_code(events.last().expect("error")),
+        Some("SESSION_FAILED")
+    );
+    assert_eq!(rec.wait_exit(), 1);
+    assert!(texts(&events).is_empty(), "{events:?}");
+    assert!(!events.iter().any(is_finished), "{events:?}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Event::Notice {
+                    code: NoticeCode::EngineFailed,
+                    ..
+                }
+            ))
+            .count(),
+        1,
+        "{events:?}"
+    );
+    assert!(f.contents().contains("status: transcribing\n"));
+    assert_kept_and_recoverable(&f, "s1");
 }

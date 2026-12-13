@@ -270,7 +270,7 @@ graph LR
 
 | Seam | Module | Interface (what a caller must know) | Existing / New | In / Out of change | Test seam |
 |------|--------|-------------------------------------|----------------|--------------------|-----------|
-| S1 | Sidecar protocol (Transcription supervisor ↔ Session controller) | JSON lines; commands `hello`, `start`, `stop`, `discard`, `recover`, `status`; events per Interface Specifications; invariant: one session per sidecar process; error mode: process exit ⇒ session interrupted | New | In | Yes |
+| S1 | Sidecar protocol (Transcription supervisor ↔ Session controller) | JSON lines; sidecar sends `hello` first; commands `start`, `stop`, `discard`, `recover`, `status`, `retry`; events per Interface Specifications; invariant: one session per sidecar process; error mode: process exit without `finished` ⇒ session interrupted (except a reported `SESSION_FAILED`, see Error Handling) | New | In | Yes |
 | S2 | Audio source | `frames()` stream of `(stream: Me\|Them, t0_samples, Vec<f32>)` at 16 kHz mono, plus `level` and `device_changed` notifications; errors: `PermissionDenied` (mic), `Unavailable` | New | In | Yes (fake: WAV-file source) |
 | S3 | Speech engine | `transcribe(chunk: &[f32]) -> Result<{text, language}>`; one call at a time; `load(model_path)` may take up to 180 s on first Metal use | New | In | Yes (fake: scripted engine) |
 | S4 | Transcription backend API (`backend.ts` wrapper + Tauri commands) | `transcription.available`, `start`, `stop`, `status`, `models`, `recover`, `discard`, event subscription; gated to macOS ARM in Tauri | New | In | No (thin) |
@@ -309,7 +309,7 @@ Seam S2 is the one that varies (real mic/tap vs. WAV fake vs. a possible Swift h
 ```
 src-tauri/src/
 ├── lib.rs                         # MODIFY: mod transcription; manage state; commands; RunEvent::ExitRequested; window-destroyed unaffected
-└── transcription.rs               # NEW (cfg macOS+aarch64; stub returning "unavailable" elsewhere)
+└── transcription.rs               # NEW (compiles everywhere; gated at runtime: available only on macOS+aarch64 with the sidecar, or debug + NOTEY_RECORDER_PATH)
 ```
 
 **Component**: Notey frontend
@@ -373,19 +373,20 @@ Vault:
 
 **Tauri commands (frontend → Notey backend)**
 ```yaml
-transcription_available: () -> bool                     # false unless macOS + aarch64 and sidecar present
-transcription_models: () -> [{id, name, bytes, downloaded: bool}]
+transcription_available: () -> bool                     # false unless macOS + aarch64 and sidecar present (debug builds: NOTEY_RECORDER_PATH)
+# every other command fails with UNAVAILABLE when the feature is off; errors are {code, detail?, transcriptPath?}
+transcription_models: () -> [{id, name, bytes, downloaded: bool}]   # errors: MODELS_FAILED (30 s deadline)
 transcription_start:
   request: {transcriptPath: abs string, source?: string (relative from transcript), model: "cohere-transcribe-2.0"|"cohere-transcribe-2.0-nano", echoCancellation: bool}
   response: {sessionId}
-  errors: ALREADY_RUNNING {transcriptPath}, UNAVAILABLE, PROTOCOL_MISMATCH, SPAWN_FAILED
-transcription_stop: () -> ()                            # resolves when the sidecar acknowledged stop; finishing continues async
+  errors: ALREADY_RUNNING {transcriptPath}, UNAVAILABLE, PROTOCOL_MISMATCH, SPAWN_FAILED, START_FAILED (no `started` within 120 s), INTERRUPTED (sidecar died before `started`), any fatal sidecar code (e.g. MIC_DENIED, INVALID_TRANSCRIPT_PATH)
+transcription_stop: () -> ()                            # resolves once `stop` is written (no ack in the protocol); completion is signalled by `finished` or `error`; no session → no-op
 transcription_status: () -> null | {sessionId, transcriptPath, startedAt, phase: "starting"|"downloading"|"transcribing"|"finishing", backlogSeconds, streams: {me: bool, them: bool}}
-transcription_pending_sessions: () -> [{sessionId, transcriptPath, startedAt, untranscribedSeconds}]
-transcription_recover: (sessionId) -> ()
-transcription_discard: (sessionId) -> ()
+transcription_pending_sessions: () -> [{sessionId, transcriptPath: string|null, startedAt: string|null, untranscribedSeconds, discardOnly: bool, audioBytes?}]   # recoverable first, then discard-only (unreadable session.json) by id; running session excluded; one shared implementation with the sidecar (notey-recorder-protocol, feature `spool`)
+transcription_recover: (sessionId) -> ()                 # errors: RECOVER_FAILED (incl. discard-only), SESSION_BUSY, ALREADY_RUNNING
+transcription_discard: (sessionId) -> ()                 # errors: DISCARD_FAILED, SESSION_BUSY
 transcription_confirm_quit: (choice: "stop_and_finish"|"cancel") -> ()
-transcription_retry_download: () -> ()
+transcription_retry_download: () -> ()                  # resolves once `retry` is written (no ack); errors: NO_SESSION; a sidecar NOTHING_TO_RETRY is only logged — the bar's Retry button is shown only after DOWNLOAD_FAILED
 ```
 
 **Events (Notey backend → all windows, `app.emit`)**
@@ -396,6 +397,7 @@ transcription://notice    {code: "MIC_DENIED"|"SYSTEM_AUDIO_SILENT"|"DOWNLOAD_FA
 transcription://download  {modelId, received, total}
 transcription://quit-requested {}                          # frontend shows the Stop & finish / Cancel dialog
 transcription://finished  {sessionId, transcriptPath, status: "done"|"recovered"}
+transcription://error     {code, detail?, sessionId, transcriptPath}   # fatal sidecar error after `started` (e.g. SESSION_FAILED); state cleared, no INTERRUPTED
 ```
 
 **Sidecar protocol (Notey backend ↔ notey-recorder, JSON lines)**
@@ -412,7 +414,7 @@ commands:
 events:
   started, phase {phase, backlogSeconds}, level {me, them}, download {received,total}, line {stream, t0, text, lang}, notice {code, detail}, finished {status}, error {code, detail}
   # phase is re-sent at most every 5 s when backlogSeconds moved by ≥ 1 s; `status` answers with the current phase event
-  # backlogSeconds = max over streams of (chunked − transcribed) audio, same measure as untranscribedSeconds of pending sessions
+  # backlogSeconds = max over streams of (chunked − transcribed) audio, the same audio-not-yet-in-the-transcript measure as untranscribedSeconds of pending sessions (live it counts only chunked audio, so it can be lower by up to one chunk, ≤ 20 s)
 lifecycle: one session per process; the sidecar exits after `finished` (0) or `discard` (0); a session dir is held by an exclusive flock (`.lock`) while a process works on it; deletion order is WAVs, tmp, `session.json`, then `.lock`, so no second process can open a session that is being removed
 fatal errors (error event, then exit 1): INVALID_TRANSCRIPT_PATH (not absolute / parent not `transcripts/`), INVALID_START, UNKNOWN_MODEL, CAPTURE_UNAVAILABLE, MIC_DENIED, START_FAILED, RECOVER_FAILED, SESSION_BUSY (another process holds the session), SPAWN_FAILED, DISCARD_FAILED, SESSION_FAILED (engine never became available: stdin EOF during a download, or stop after DOWNLOAD_FAILED; session kept for recovery)
 non-fatal errors (process keeps running): INVALID_COMMAND, ALREADY_RUNNING, NO_SESSION, NOTHING_TO_RETRY, and session-level VAD_FAILED, SOURCE_FAILED, SPOOL_FAILED, WRITE_FAILED, CAPTURE_FAILED, CLEANUP_FAILED
@@ -593,6 +595,7 @@ sequenceDiagram
 - **Model missing**: phase `downloading`; capture and spooling continue; the backlog is transcribed after verification. Download failure (network, sha mismatch): the sidecar retries 3× with backoff, then emits `notice DOWNLOAD_FAILED` and waits; the transcription bar offers *Retry* (→ `transcription_retry_download` → sidecar `retry`) and *Stop*. Captured audio is kept either way. *Stop* while the download is still running keeps downloading and finishes after the backlog is transcribed; *Stop* after DOWNLOAD_FAILED ends with `error SESSION_FAILED` and the session stays recoverable. A download makes at most two full passes (a hash mismatch from byte 0 is final); retries reset only when the partial file reaches a new maximum length.
 - **Engine failure** (load error, run error): one reload attempt; then `notice ENGINE_FAILED`; capture continues so the session is recoverable later.
 - **Sidecar dies** (exit without `finished`): supervisor emits `notice INTERRUPTED` with action *Finish transcription* (→ `transcription_recover`), clears the running state.
+- **Session could not finish** (`error SESSION_FAILED`, exit 1 — stop after DOWNLOAD_FAILED, after ENGINE_FAILED, or a capture/write failure at finish): not shown as a crash; the bar says "Transcription ended before it could finish — audio kept" with *Finish transcription* (→ `transcription_recover`) and *Discard*; state cleared. The session stays in the pending list.
 - **Device change**: mic: AVAudioEngineConfigurationChange → rebuild engine with voice processing; system: default-output change → rebuild tap + aggregate. Gap produces no line.
 - **Transcript deleted/renamed**: writer recreates it at the original path with the original frontmatter before appending.
 - **App quit while transcribing**: `RunEvent::ExitRequested` → `prevent_exit`, emit `quit-requested` to the focused window; *Stop & finish* → stop, wait for `finished` (timeout 120 s, then quit anyway leaving the session recoverable), then exit; *Cancel* → nothing.
@@ -606,7 +609,7 @@ ALGORITHM: Auto-stop and sleep detection (Session controller, ticks every 5 s)
 1. silence: if neither stream's VAD reported speech for 15 min → stop(reason=AUTO_STOPPED)
 2. sleep: d = (mach_continuous_time − mach_absolute_time) delta since last tick;
    the two clocks diverge only while the Mac sleeps; if d > 2 s →
-   treat audio up to the last tick as complete, stop(reason=SLEEP_STOPPED)
+   keep audio delivered before the jump was observed (capture threads also check before every frame batch), drop audio after it, stop(reason=SLEEP_STOPPED)
 3. stop(reason): same path as a user stop; emit notice reason
 ```
 
@@ -699,7 +702,7 @@ stateDiagram-v2
 - Error Handling: sidecar errors become `notice`/`error` events; during a session the transcription bar shows them with actions, outside a session sonner toasts are used.
 - Performance: one engine, sequential queue; level events throttled to 10 Hz; file appends per line.
 - i18n/L10n: UI is English like the rest of Notey; transcript labels "Me"/"Them".
-- Logging/Auditing: the Notey backend appends the sidecar's stderr to `transcription.log` in Tauri's app log directory (`app.path().app_log_dir()`, e.g. ~/Library/Logs/io.github.mikeboe.notey/), truncated when it exceeds 5 MB; it includes per-line latency (`t_written − pause_detected`) for the PRD quality metric. No transcript text in logs.
+- Logging/Auditing: the Notey backend appends the sidecar's stderr to `transcription.log` in Tauri's app log directory (`app.path().app_log_dir()`, e.g. ~/Library/Logs/io.github.mikeboe.notey/), truncated when it exceeds 5 MB; it includes per-line latency (`t_written − end of the chunk's audio`, i.e. including the VAD hangover; recovery lines are tagged `recovery` and excluded from the metric) for the PRD quality metric. No transcript text in logs.
 
 ### Multi-Component Patterns (if applicable)
 - **Communication Patterns**: async events + request/response commands over JSON lines.
@@ -741,7 +744,7 @@ stateDiagram-v2
   - User confirmed: Yes (2026-12-12)
 
 - [x] ADR-7 New dependencies
-  - Sidecar: `transcribe-cpp` 0.6 (feature `metal`; CPU on other platforms for tests), `objc2`, `objc2-core-audio`, `objc2-core-audio-types`, `objc2-avf-audio`, `objc2-foundation`, `block2`, `hound` (WAV), `rubato` (resample 48 kHz → 16 kHz), `reqwest` (blocking, rustls) + `sha2` (download), `serde`/`serde_json`, `uuid`, `chrono`, `anyhow`, `log`/`env_logger`. Silero VAD GGUF (≈1.2 MB, MIT) vendored as a resource.
+  - Sidecar: `transcribe-cpp` 0.6 (feature `metal`; CPU on other platforms for tests), `objc2`, `objc2-core-audio`, `objc2-core-audio-types`, `objc2-avf-audio`, `objc2-foundation`, `block2`, `hound` (WAV), `rubato` (resample 48 kHz → 16 kHz), `reqwest` (blocking, rustls) + `sha2` (download), `serde`/`serde_json`, `uuid`, `chrono`, `anyhow`, `log`/`env_logger`, `libc` (fd duplication, `_exit`, flock, sleep clocks — already named by the plan). As built: `thiserror` instead of `anyhow`, no `uuid`/`env_logger` (ids from Notey, tiny stderr logger); reqwest's `rustls` feature brings the aws-lc-rs provider. Silero VAD GGUF (≈1.2 MB, MIT) vendored as a resource.
   - Notey: only the internal `notey-recorder-protocol` crate (spawns with `std::process`); frontend: none.
   - Rationale: objc2 crates cover every needed Apple API (verified on docs.rs); `cidre` is the alternative (used by Hyprnote) but is a large single-author crate
   - Trade-offs: objc2 tap APIs are less battle-tested than Swift; fallback is a Swift capture helper behind seam S2

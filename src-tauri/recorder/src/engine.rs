@@ -10,6 +10,9 @@
 //! (no call, so no failure counted towards `ENGINE_FAILED`). [`gate`] makes
 //! such an engine: the sidecar hands the [`GatedEngine`] to the session and
 //! [`EngineGate::open`]s it with the real engine once the model is there.
+//! The native engine is pending in turn while its model loads (see
+//! [`DeferredEngine`](crate::native_engine::DeferredEngine)), and
+//! [`Availability::Failed`] when loading failed.
 
 use std::collections::VecDeque;
 use std::mem;
@@ -33,7 +36,7 @@ pub enum EngineError {
 }
 
 /// Whether an engine can take a chunk now; see the [module docs](self).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Availability {
     /// Calls go through (and may still fail).
     Ready,
@@ -44,6 +47,10 @@ pub enum Availability {
     /// audio for recovery, as after `ENGINE_FAILED`, but without that notice
     /// (whoever gave up has reported why).
     Unavailable,
+    /// Will never become usable because the engine itself failed (e.g. its
+    /// model did not load): like [`Self::Unavailable`], but the session
+    /// reports `ENGINE_FAILED` with this detail.
+    Failed(String),
 }
 
 /// Transcribes chunks one at a time.

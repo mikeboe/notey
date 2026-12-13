@@ -1,0 +1,629 @@
+//! Supervisor tests (seam S1) without a Tauri runtime: a recording event
+//! sink, the real `notey-recorder` binary with its test seams, and tiny
+//! shell scripts for the failure cases. Every wait has a timeout.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use notey_recorder_protocol::{FinishStatus, NoticeCode, Phase};
+use tempfile::TempDir;
+
+use super::log::SidecarLog;
+use super::pending::list_pending;
+use super::supervisor::{
+    EventSink, SidecarConfig, StartRequest, Supervisor, SupervisorEvent, TranscriptionError,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Collects every broadcast event.
+#[derive(Clone, Default)]
+struct Recording(Arc<(Mutex<Vec<SupervisorEvent>>, Condvar)>);
+
+impl EventSink for Recording {
+    fn emit(&self, event: &SupervisorEvent) {
+        let (events, changed) = &*self.0;
+        events.lock().expect("events").push(event.clone());
+        changed.notify_all();
+    }
+}
+
+impl Recording {
+    fn events(&self) -> Vec<SupervisorEvent> {
+        self.0.0.lock().expect("events").clone()
+    }
+
+    /// The first event (from the start) matching `want`; panics after
+    /// `TIMEOUT`.
+    fn wait_for(&self, want: impl Fn(&SupervisorEvent) -> bool) -> SupervisorEvent {
+        let (events, changed) = &*self.0;
+        let deadline = Instant::now() + TIMEOUT;
+        let mut guard = events.lock().expect("events");
+        loop {
+            if let Some(found) = guard.iter().find(|e| want(e)) {
+                return found.clone();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out; events: {:?}", *guard);
+            guard = changed.wait_timeout(guard, left).expect("events").0;
+        }
+    }
+}
+
+fn is_state_none(e: &SupervisorEvent) -> bool {
+    matches!(e, SupervisorEvent::State(None))
+}
+
+fn notice(e: &SupervisorEvent) -> Option<NoticeCode> {
+    match e {
+        SupervisorEvent::Notice(n) => Some(n.code),
+        _ => None,
+    }
+}
+
+struct Fixture {
+    dir: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::create_dir_all(dir.path().join("vault/transcripts")).expect("vault");
+        Self { dir }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+
+    fn transcript(&self) -> PathBuf {
+        self.path("vault/transcripts/t.md")
+    }
+
+    fn log(&self) -> String {
+        fs::read_to_string(self.path("logs/transcription.log")).unwrap_or_default()
+    }
+
+    fn config(&self, program: PathBuf, protocol_args: &[String]) -> SidecarConfig {
+        SidecarConfig {
+            program,
+            protocol_args: protocol_args.iter().map(Into::into).collect(),
+            sessions_dir: self.path("app/sessions"),
+            models_dir: self.path("app/models"),
+            vad_path: self.path("unused-vad.gguf"),
+            log_path: self.path("logs/transcription.log"),
+            log_max_bytes: 5 * 1024 * 1024,
+            exclude_pids: vec![std::process::id()],
+            hello_timeout: Duration::from_secs(10),
+            start_timeout: Duration::from_secs(30),
+            models_timeout: Duration::from_secs(30),
+        }
+    }
+
+    fn request(&self) -> StartRequest {
+        StartRequest {
+            transcript_path: self.transcript().display().to_string(),
+            source: Some("../meetings/weekly.md".to_owned()),
+            model: "cohere-transcribe-2.0".to_owned(),
+            echo_cancellation: true,
+        }
+    }
+
+    /// An executable `/bin/sh` script.
+    #[cfg(unix)]
+    fn script(&self, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.path(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}")).expect("script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    /// A 16 kHz mono WAV of `seconds`, a tone during `spans`, else silence.
+    fn wav(&self, name: &str, seconds: f64, spans: &[(f64, f64)]) -> PathBuf {
+        let path = self.path(name);
+        write_wav(&path, seconds, spans);
+        path
+    }
+
+    /// The real sidecar with paced WAV sources (Me only), energy VAD and the
+    /// scripted engine (no model needed).
+    fn recorder_config(&self) -> SidecarConfig {
+        let me = self.wav("me.wav", 30.0, &[(0.3, 1.2)]);
+        let args = [
+            "--test-vad".to_owned(),
+            "energy".to_owned(),
+            "--test-sources".to_owned(),
+            me.display().to_string(),
+            "--test-engine".to_owned(),
+            "scripted".to_owned(),
+        ];
+        self.config(recorder_bin(), &args)
+    }
+}
+
+fn write_wav(path: &Path, seconds: f64, spans: &[(f64, f64)]) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).expect("create wav");
+    for i in 0..(seconds * 16_000.0) as usize {
+        let t = i as f64 / 16_000.0;
+        let speech = spans.iter().any(|&(a, b)| (a..b).contains(&t));
+        let s = if speech {
+            (3000.0 * (t * 440.0 * std::f64::consts::TAU).sin()) as i16
+        } else {
+            0
+        };
+        w.write_sample(s).expect("write wav");
+    }
+    w.finalize().expect("finalize wav");
+}
+
+/// `notey-recorder` from the workspace target dir. `cargo test --workspace`
+/// builds it; with `-p notey` build it first (`cargo build -p
+/// notey-recorder`).
+fn recorder_bin() -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target"));
+    let bin = target
+        .join("debug")
+        .join(format!("notey-recorder{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        bin.is_file(),
+        "{} missing: run `cargo build -p notey-recorder` first",
+        bin.display()
+    );
+    bin
+}
+
+fn code(result: Result<impl std::fmt::Debug, TranscriptionError>) -> String {
+    match result {
+        Err(e) => e.code,
+        Ok(v) => panic!("expected an error, got {v:?}"),
+    }
+}
+
+/// Phase `transcribing` reached (the engine is ready without a model).
+fn is_transcribing(e: &SupervisorEvent) -> bool {
+    matches!(e, SupervisorEvent::State(Some(s)) if s.phase == Phase::Transcribing)
+}
+
+#[test]
+fn a_session_runs_through_the_real_sidecar_and_broadcasts_its_state() {
+    let f = Fixture::new();
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.recorder_config(), sink.clone());
+
+    let started = sup.start(f.request()).expect("start");
+    let status = sup.status().expect("running");
+    assert_eq!(status.session_id, started.session_id);
+    assert_eq!(status.transcript_path, f.transcript().display().to_string());
+    assert!(status.streams.me);
+    assert!(!status.streams.them, "only Me has a test source");
+    sink.wait_for(is_transcribing);
+
+    // One session per app.
+    let second = sup.start(f.request()).expect_err("second start");
+    assert_eq!(second.code, "ALREADY_RUNNING");
+    assert_eq!(
+        second.transcript_path.as_deref(),
+        Some(status.transcript_path.as_str())
+    );
+
+    // The state lives in the backend: a reloaded webview asks for it.
+    let again = sup.status().expect("still running");
+    assert_eq!(again.session_id, started.session_id);
+    assert_eq!(again.phase, Phase::Transcribing);
+
+    std::thread::sleep(Duration::from_millis(1500));
+    sup.stop().expect("stop");
+    let finished = sink.wait_for(|e| matches!(e, SupervisorEvent::Finished(_)));
+    let SupervisorEvent::Finished(finished) = finished else {
+        unreachable!()
+    };
+    assert_eq!(finished.session_id, started.session_id);
+    assert_eq!(finished.status, FinishStatus::Done);
+    sink.wait_for(is_state_none);
+    assert!(sup.status().is_none());
+    assert!(sink.events().iter().all(|e| notice(e).is_none()));
+
+    let transcript = fs::read_to_string(f.transcript()).expect("transcript");
+    assert!(transcript.contains("status: done"), "{transcript}");
+    assert!(transcript.contains("Me:** chunk 1"), "{transcript}");
+    // stderr went to the log, tagged with the session, without transcript text.
+    let log = f.log();
+    assert!(log.contains(&format!("[{}]", started.session_id)), "{log}");
+    assert!(!log.contains("chunk 1"), "{log}");
+    // A new session can start once the old one ended.
+    fs::remove_file(f.transcript()).expect("fresh transcript");
+    sup.start(f.request()).expect("start again");
+    sup.stop().expect("stop again");
+}
+
+/// Starts a session on the real sidecar, lets it spool, kills it with
+/// SIGKILL and waits for `INTERRUPTED`; returns the session id.
+#[cfg(unix)]
+fn crash(f: &Fixture, sup: &Supervisor<Recording>, sink: &Recording) -> String {
+    let started = sup.start(f.request()).expect("start");
+    sink.wait_for(is_transcribing);
+    std::thread::sleep(Duration::from_millis(1500));
+    let pid = sup.child_pid().expect("pid");
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    sink.wait_for(|e| {
+        matches!(e, SupervisorEvent::Notice(n)
+            if n.code == NoticeCode::Interrupted)
+    });
+    wait_until(|| sup.status().is_none());
+    started.session_id
+}
+
+#[test]
+#[cfg(unix)]
+fn a_killed_sidecar_is_interrupted_and_the_session_can_be_recovered_or_discarded() {
+    let f = Fixture::new();
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.recorder_config(), sink.clone());
+
+    let id = crash(&f, &sup, &sink);
+    sink.wait_for(is_state_none);
+    let pending = sup.pending_sessions();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].session_id, id);
+    assert_eq!(
+        pending[0].transcript_path.as_deref(),
+        Some(f.transcript().display().to_string().as_str())
+    );
+    assert!(!pending[0].discard_only);
+    assert!(pending[0].untranscribed_seconds >= 0.0);
+
+    // Finish transcription: a running session again, until `finished`.
+    sup.recover(&id).expect("recover");
+    let finished = sink.wait_for(
+        |e| matches!(e, SupervisorEvent::Finished(fin) if fin.status == FinishStatus::Recovered),
+    );
+    let SupervisorEvent::Finished(finished) = finished else {
+        unreachable!()
+    };
+    assert_eq!(finished.session_id, id);
+    wait_until(|| sup.status().is_none());
+    assert!(sup.pending_sessions().is_empty());
+
+    // Discard a second crashed session: audio gone, transcript kept.
+    fs::remove_file(f.transcript()).expect("fresh transcript");
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.recorder_config(), sink.clone());
+    let id = crash(&f, &sup, &sink);
+    sup.discard(&id).expect("discard");
+    assert!(sup.pending_sessions().is_empty());
+    assert!(f.transcript().exists());
+    // Discarding again fails with the sidecar's code.
+    assert_eq!(code(sup.discard(&id)), "DISCARD_FAILED");
+}
+
+fn wait_until(cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !cond() {
+        assert!(Instant::now() < deadline, "condition not reached");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const HELLO: &str = r#"echo '{"event":"hello","protocol":1,"version":"0.0.0"}'"#;
+
+#[test]
+#[cfg(unix)]
+fn a_sidecar_that_exits_mid_session_is_interrupted_and_its_stderr_is_logged() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho 'fake sidecar stderr marker' >&2\n\
+         echo '{{\"event\":\"started\"}}'\n\
+         echo '{{\"event\":\"phase\",\"phase\":\"transcribing\",\"backlogSeconds\":2.5}}'\n\
+         echo '{{\"event\":\"line\",\"stream\":\"me\",\"t0\":\"x\",\"text\":\"secret words\",\"lang\":\"en\"}}'\n\
+         sleep 1\nexit 3\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    let started = sup.start(f.request()).expect("start");
+    let state = sink.wait_for(
+        |e| matches!(e, SupervisorEvent::State(Some(s)) if s.phase == Phase::Transcribing),
+    );
+    let SupervisorEvent::State(Some(state)) = state else {
+        unreachable!()
+    };
+    assert_eq!(state.backlog_seconds, 2.5);
+    assert_eq!(sup.status().expect("running").backlog_seconds, 2.5);
+
+    sink.wait_for(|e| notice(e) == Some(NoticeCode::Interrupted));
+    sink.wait_for(is_state_none);
+    assert!(sup.status().is_none());
+
+    let log = f.log();
+    assert!(
+        log.contains(&format!(
+            "[{}] fake sidecar stderr marker",
+            started.session_id
+        )),
+        "{log}"
+    );
+    assert!(!log.contains("secret words"), "{log}");
+    // The fake writes no session.json: the streams stay unknown, noted.
+    assert!(
+        log.contains(&format!(
+            "[{}] [notey] cannot read the session's streams",
+            started.session_id
+        )),
+        "{log}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn session_failed_after_started_is_an_error_event_not_an_interruption() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"started\"}}'\nread cmd\n\
+         echo '{{\"event\":\"error\",\"code\":\"SESSION_FAILED\",\"detail\":\"no engine\"}}'\n\
+         exit 1\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    let started = sup.start(f.request()).expect("start");
+    sup.stop().expect("stop");
+    let error = sink.wait_for(|e| matches!(e, SupervisorEvent::Error(_)));
+    let SupervisorEvent::Error(error) = error else {
+        unreachable!()
+    };
+    assert_eq!(error.code, "SESSION_FAILED");
+    assert_eq!(error.detail.as_deref(), Some("no engine"));
+    assert_eq!(error.session_id, started.session_id);
+    assert_eq!(error.transcript_path, f.transcript().display().to_string());
+    sink.wait_for(is_state_none);
+    assert!(sup.status().is_none());
+    // Give a wrongly emitted INTERRUPTED the time to show up.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sink.events().iter().all(|e| notice(e).is_none()));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_wrong_protocol_version_kills_the_sidecar() {
+    let f = Fixture::new();
+    let program = f.script(
+        "fake.sh",
+        "echo '{\"event\":\"hello\",\"protocol\":99,\"version\":\"9.9.9\"}'\nsleep 30\n",
+    );
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    let begun = Instant::now();
+    assert_eq!(code(sup.start(f.request())), "PROTOCOL_MISMATCH");
+    assert!(begun.elapsed() < Duration::from_secs(10));
+    assert!(sup.status().is_none());
+    // The slot is free again (and the mismatching sidecar is refused again).
+    assert_eq!(code(sup.start(f.request())), "PROTOCOL_MISMATCH");
+}
+
+#[test]
+fn a_missing_sidecar_is_a_spawn_failure() {
+    let f = Fixture::new();
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(f.path("does-not-exist"), &[]), sink.clone());
+    assert_eq!(code(sup.start(f.request())), "SPAWN_FAILED");
+    assert!(sup.status().is_none());
+    assert!(sink.events().last().is_none_or(is_state_none));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_fatal_error_before_started_is_returned_and_not_interrupted() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"error\",\"code\":\"MIC_DENIED\"}}'\nexit 1\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    assert_eq!(code(sup.start(f.request())), "MIC_DENIED");
+    assert!(sup.status().is_none());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sink.events().iter().all(|e| notice(e).is_none()));
+    assert!(sink.events().last().is_none_or(is_state_none));
+}
+
+#[test]
+#[cfg(unix)]
+fn a_busy_session_cannot_be_discarded() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"error\",\"code\":\"SESSION_BUSY\"}}'\nexit 1\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sup = Supervisor::new(f.config(program, &[]), Recording::default());
+    assert_eq!(code(sup.discard("s1")), "SESSION_BUSY");
+}
+
+#[test]
+fn stop_without_a_session_is_a_no_op_and_retry_needs_one() {
+    let f = Fixture::new();
+    let sup = Supervisor::new(f.config(f.path("nope"), &[]), Recording::default());
+    sup.stop().expect("stop");
+    assert_eq!(code(sup.retry_download()), "NO_SESSION");
+}
+
+#[test]
+fn models_come_from_the_sidecar_cli() {
+    let f = Fixture::new();
+    let sup = Supervisor::new(f.config(recorder_bin(), &[]), Recording::default());
+    let models = sup.models().expect("models");
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["cohere-transcribe-2.0", "cohere-transcribe-2.0-nano"]);
+    assert!(models.iter().all(|m| !m.downloaded && m.bytes > 0));
+}
+
+#[test]
+fn the_log_is_truncated_past_its_limit() {
+    let f = Fixture::new();
+    let path = f.path("logs/transcription.log");
+    let log = SidecarLog::new(path.clone(), 100);
+    for i in 0..10 {
+        log.append("s1", format!("line {i} 0123456789").as_bytes());
+    }
+    let contents = fs::read_to_string(&path).expect("log");
+    let len = contents.len() as u64;
+    assert!(len <= 100 + 32, "{len}: {contents}");
+    assert!(!contents.contains("line 0 "), "{contents}");
+    assert!(contents.contains("[s1] line 9 0123456789\n"), "{contents}");
+}
+
+#[test]
+#[cfg(unix)]
+fn sidecar_stderr_is_truncated_in_the_log_past_the_limit() {
+    let f = Fixture::new();
+    // 400 lines of stderr (≈ 20 KB) against a 4 KB limit.
+    let body = format!(
+        "{HELLO}\nread cmd\ni=0\nwhile [ $i -lt 400 ]; do \
+         echo \"stderr line $i ..............................\" >&2; i=$((i+1)); done\n\
+         echo '{{\"event\":\"error\",\"code\":\"MIC_DENIED\"}}'\nexit 1\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let mut config = f.config(program, &[]);
+    config.log_max_bytes = 4096;
+    let sup = Supervisor::new(config, Recording::default());
+    assert_eq!(code(sup.start(f.request())), "MIC_DENIED");
+    wait_until(|| f.log().contains("stderr line 399"));
+    let len = f.log().len() as u64;
+    assert!(len <= 4096 + 128, "{len}");
+}
+
+#[test]
+fn pending_sessions_are_read_from_the_sessions_dir() {
+    let f = Fixture::new();
+    let sessions = f.path("app/sessions");
+    let dir = sessions.join("s1");
+    fs::create_dir_all(&dir).expect("session dir");
+    fs::write(
+        dir.join("session.json"),
+        format!(
+            r#"{{"id":"s1","transcriptPath":"{}","startedAt":"2026-12-12T14:30:00+01:00",
+            "model":"cohere-transcribe-2.0","echoCancellation":true,
+            "streams":{{"me":{{"transcribedSamples":16000,"present":true}},
+                        "them":{{"transcribedSamples":0,"present":true}}}},
+            "state":"running"}}"#,
+            f.transcript().display()
+        ),
+    )
+    .expect("session.json");
+    write_wav(&dir.join("me.wav"), 4.0, &[]);
+    write_wav(&dir.join("them.wav"), 2.5, &[]);
+    // Broken ones are offered for discarding only, after the recoverable.
+    fs::create_dir_all(sessions.join("broken")).expect("broken dir");
+    fs::write(sessions.join("broken/session.json"), "{").expect("broken json");
+    fs::write(sessions.join("broken/me.wav"), vec![0u8; 1000]).expect("broken wav");
+
+    let pending = list_pending(&sessions, None);
+    assert_eq!(pending.len(), 2, "{pending:?}");
+    let s = &pending[0];
+    assert_eq!(s.session_id, "s1");
+    assert_eq!(
+        s.transcript_path.as_deref(),
+        Some(f.transcript().display().to_string().as_str())
+    );
+    assert_eq!(s.started_at.as_deref(), Some("2026-12-12T14:30:00+01:00"));
+    assert!(!s.discard_only);
+    assert_eq!(s.audio_bytes, None);
+    // Me: 4 s − 1 s; Them: 2.5 s − 0 s; the stream furthest behind counts.
+    assert!((s.untranscribed_seconds - 3.0).abs() < 1e-9, "{s:?}");
+    let broken = &pending[1];
+    assert_eq!(broken.session_id, "broken");
+    assert!(broken.discard_only);
+    assert_eq!(broken.transcript_path, None);
+    assert_eq!(broken.audio_bytes, Some(1000));
+
+    // The payload the frontend gets.
+    let json = serde_json::to_value(&pending).expect("json");
+    assert_eq!(
+        json[1],
+        serde_json::json!({
+            "sessionId": "broken",
+            "transcriptPath": null,
+            "startedAt": null,
+            "untranscribedSeconds": 0.0,
+            "discardOnly": true,
+            "audioBytes": 1000,
+        })
+    );
+    assert_eq!(json[0]["discardOnly"], false);
+    assert!(json[0].get("audioBytes").is_none());
+
+    // The running session is not pending.
+    let without_running = list_pending(&sessions, Some("s1"));
+    assert_eq!(without_running.len(), 1);
+    assert_eq!(without_running[0].session_id, "broken");
+    assert!(list_pending(&f.path("missing"), None).is_empty());
+}
+
+/// A crash before the first checkpoint: audio, no `session.json`.
+#[test]
+fn a_session_without_its_record_is_discard_only_through_notey() {
+    let f = Fixture::new();
+    let dir = f.path("app/sessions/early");
+    fs::create_dir_all(&dir).expect("session dir");
+    write_wav(&dir.join("me.wav"), 1.0, &[]);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(recorder_bin(), &[]), sink.clone());
+
+    let pending = sup.pending_sessions();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert!(pending[0].discard_only);
+    assert_eq!(pending[0].session_id, "early");
+    assert!(pending[0].audio_bytes.is_some_and(|b| b > 0));
+
+    let error = sup.recover("early").expect_err("recover");
+    assert_eq!(error.code, "RECOVER_FAILED");
+    assert!(
+        error
+            .detail
+            .as_deref()
+            .is_some_and(|d| d.contains("can only be discarded")),
+        "{error:?}"
+    );
+    assert!(sup.status().is_none());
+    assert!(sink.events().iter().all(|e| !is_state_some(e)));
+
+    sup.discard("early").expect("discard");
+    assert!(sup.pending_sessions().is_empty());
+    assert!(!dir.exists());
+}
+
+fn is_state_some(e: &SupervisorEvent) -> bool {
+    matches!(e, SupervisorEvent::State(Some(_)))
+}
+
+#[test]
+#[cfg(unix)]
+fn a_hanging_models_listing_times_out() {
+    let f = Fixture::new();
+    let program = f.script("fake.sh", "sleep 30\n");
+    let mut config = f.config(program, &[]);
+    config.models_timeout = Duration::from_millis(300);
+    let sup = Supervisor::new(config, Recording::default());
+    let begun = Instant::now();
+    assert_eq!(code(sup.models()), "MODELS_FAILED");
+    assert!(begun.elapsed() < Duration::from_secs(10));
+}

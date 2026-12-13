@@ -4,14 +4,16 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::DateTime;
 use notey_recorder::autostop::{AutoStop, FakeClock, SILENCE_TIMEOUT};
-use notey_recorder::engine::{ScriptedEngine, SpeechEngine, gate};
+use notey_recorder::engine::{EngineError, ScriptedEngine, SpeechEngine, gate};
+use notey_recorder::native_engine::DeferredEngine;
 use notey_recorder::protocol::{Event, FinishStatus, NoticeCode, Stream};
 use notey_recorder::session::{Session, SessionConfig, SessionError};
 use notey_recorder::source::{AudioSource, Frames, SourceError};
@@ -392,4 +394,125 @@ fn a_backlog_waiting_for_the_engine_after_the_sources_ended_is_not_auto_stopped(
     assert_eq!(wait_session(session).expect("finishes"), FinishStatus::Done);
     assert_eq!(body(&f.contents()), "**[14:30:00] Me:** Spät\n");
     assert!(!events.try_iter().any(|e| is_auto_notice(&e)));
+}
+
+/// A native-style engine whose model load hangs until the returned sender
+/// sends (then it is `ScriptedEngine([text])`) or is dropped (then the load
+/// fails); counts the loads.
+fn hung_load(
+    text: &'static str,
+    timeout: Duration,
+) -> (Sender<()>, Arc<AtomicUsize>, DeferredEngine<ScriptedEngine>) {
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let loads = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&loads);
+    let engine = DeferredEngine::spawn_with_timeout(
+        move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            released
+                .lock()
+                .map_err(|_| EngineError::Failed("poisoned".to_owned()))?
+                .recv()
+                .map_err(|_| EngineError::Failed("load abandoned".to_owned()))?;
+            Ok(ScriptedEngine::new([text]))
+        },
+        timeout,
+    );
+    (release, loads, engine)
+}
+
+fn polling_source() -> (Remote, Sender<Vec<f32>>) {
+    let (audio, rx) = mpsc::channel();
+    let source = Remote {
+        stream: Stream::Me,
+        audio: rx,
+        position: 0,
+        polling: true,
+    };
+    (source, audio)
+}
+
+/// Waits (up to 10 s) until a chunk waits for the engine.
+fn wait_for_backlog(session: &Session) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.backlog_seconds() <= 0.0 {
+        assert!(Instant::now() < deadline, "no chunk queued");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_loading_engine_does_not_block_the_auto_stop_tick_and_the_stop_waits_for_the_load() {
+    let f = Fixture::new();
+    // Far longer than the test: only the release ends the load.
+    let (release, loads, engine) = hung_load("Spät geladen", Duration::from_secs(600));
+    let (source, audio) = polling_source();
+    let (session, events, audio) = f.start_engine(source, Box::new(engine), TICK, audio);
+    audio.send(utterance()).expect("send speech");
+    wait_for_backlog(&session);
+
+    // The controller is not stuck in the load: its tick auto-stops.
+    f.clock.advance(SILENCE_TIMEOUT + Duration::from_secs(1));
+    let (_, before) = wait_for(&events, |e| is_notice(e, NoticeCode::AutoStopped));
+    assert!(!before.iter().any(is_line), "{before:?}");
+
+    // Stopped while loading: the session waits for the load, like for a
+    // download, and finishes after the backlog.
+    let waiting = quiet(&events);
+    assert!(
+        !waiting.iter().any(|e| matches!(e, Event::Finished { .. })),
+        "{waiting:?}"
+    );
+    release.send(()).expect("the load waits");
+    assert_eq!(wait_session(session).expect("finishes"), FinishStatus::Done);
+    assert_eq!(body(&f.contents()), "**[14:30:00] Me:** Spät geladen\n");
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_hung_load_fails_the_engine_after_its_timeout_and_a_stop_ends_promptly() {
+    let f = Fixture::new();
+    let timeout = Duration::from_millis(500);
+    let (release, loads, engine) = hung_load("nie", timeout);
+    let (source, audio) = polling_source();
+    let (session, events, audio) = f.start_engine(source, Box::new(engine), TICK, audio);
+    audio.send(utterance()).expect("send speech");
+    wait_for_backlog(&session);
+
+    // The timeout passes: ENGINE_FAILED, capture goes on.
+    let (notice, _) = wait_for(&events, |e| is_notice(e, NoticeCode::EngineFailed));
+    assert!(
+        matches!(&notice, Event::Notice { detail: Some(d), .. } if d.contains("timed out")),
+        "{notice:?}"
+    );
+    audio.send(utterance()).expect("capture goes on");
+
+    let stopped = Instant::now();
+    session.stop_handle().stop();
+    let ended = wait_session(session);
+    assert!(
+        stopped.elapsed() < Duration::from_secs(2),
+        "stop took {:?}",
+        stopped.elapsed()
+    );
+    assert!(
+        matches!(ended, Err(SessionError::EngineFailed)),
+        "{ended:?}"
+    );
+    let rest: Vec<_> = events.try_iter().collect();
+    assert!(
+        !rest.iter().any(|e| is_notice(e, NoticeCode::EngineFailed)),
+        "one notice only: {rest:?}"
+    );
+    assert!(
+        f.session_dir().join("session.json").exists(),
+        "kept for recovery"
+    );
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        1,
+        "no second load next to the hung one"
+    );
+    drop(release);
 }

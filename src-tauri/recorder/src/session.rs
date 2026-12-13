@@ -17,9 +17,12 @@
 //!   decides when the writer may write a line, so the engine never works on a
 //!   chunk the writer would hold back, and the order of engine calls is
 //!   deterministic. While the engine is [`Availability::Pending`] (the model
-//!   is still downloading) chunks only queue up, nothing counts as an engine
-//!   failure; the controller asks again every 100 ms and transcribes the
-//!   backlog in order once the engine is ready.
+//!   is still downloading, or still loading) chunks only queue up, nothing
+//!   counts as an engine failure, and the controller never blocks on it (so
+//!   `stop` and the auto-stop ticks go on); it asks again every 100 ms and
+//!   transcribes the backlog in order once the engine is ready. An engine
+//!   that turns [`Availability::Failed`] (its model did not load) is
+//!   reported with `ENGINE_FAILED` like one whose calls failed.
 //!
 //! # What the writer and the checkpoint are told
 //!
@@ -65,9 +68,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{DateTime, FixedOffset, SecondsFormat, TimeDelta};
+use chrono::{DateTime, FixedOffset, SecondsFormat, TimeDelta, Utc};
 use log::{debug, error, info, warn};
 use notey_recorder_protocol::{Event, FinishStatus, NoticeCode, Phase, Stream};
 
@@ -759,6 +762,8 @@ struct Queued {
 struct Submitted {
     seq: u64,
     t0: u64,
+    /// Stream position just past the chunk's last sample (line latency).
+    end: u64,
     text: String,
     lang: Option<String>,
 }
@@ -1061,7 +1066,9 @@ impl Controller {
 
     /// Whether the engine takes chunks now. One that will never be
     /// available ends transcription like a failed engine: the session is
-    /// kept for recovery (whoever gave up on it reported why).
+    /// kept for recovery. An unavailable engine was reported by whoever gave
+    /// up on it; a failed one (e.g. its model did not load) is reported here
+    /// with `ENGINE_FAILED`.
     fn engine_ready(&mut self) -> bool {
         match self.engine.availability() {
             Availability::Ready => true,
@@ -1073,6 +1080,20 @@ impl Controller {
                         self.id
                     );
                     self.engine_failed = true;
+                }
+                false
+            }
+            Availability::Failed(detail) => {
+                if !self.engine_failed {
+                    error!(
+                        "[{}] the speech engine failed; capture continues: {detail}",
+                        self.id
+                    );
+                    self.engine_failed = true;
+                    self.emit(Event::Notice {
+                        code: NoticeCode::EngineFailed,
+                        detail: Some(detail),
+                    });
                 }
                 false
             }
@@ -1090,8 +1111,9 @@ impl Controller {
         match self.engine.availability() {
             Availability::Pending => true,
             Availability::Ready => false,
-            Availability::Unavailable => {
-                // Marks the engine failed; nothing waits for it any more.
+            Availability::Unavailable | Availability::Failed(_) => {
+                // Marks the engine failed (and reports it if it failed
+                // itself); nothing waits for it any more.
                 self.engine_ready();
                 false
             }
@@ -1107,7 +1129,10 @@ impl Controller {
             self.engine.transcribe(&chunk.samples)
         });
         match result {
-            Ok(transcription) => self.submit(i, chunk.t0, transcription),
+            Ok(transcription) => {
+                let end = chunk.t0 + chunk.samples.len() as u64;
+                self.submit(i, chunk.t0, end, transcription);
+            }
             Err(e) => {
                 error!("[{}] engine failed again; capture continues: {e}", self.id);
                 // Back in front: the chunk is not lost, the session stays
@@ -1122,12 +1147,13 @@ impl Controller {
         }
     }
 
-    fn submit(&mut self, i: usize, t0: u64, transcription: Transcription) {
+    fn submit(&mut self, i: usize, t0: u64, end: u64, transcription: Transcription) {
         self.seq += 1;
         let stream = self.streams[i].stream;
         self.streams[i].submitted.push_back(Submitted {
             seq: self.seq,
             t0,
+            end,
             text: transcription.text.clone(),
             lang: transcription.language,
         });
@@ -1182,10 +1208,12 @@ impl Controller {
         self.checkpoint();
         for (stream, line) in left {
             if let Some(text) = normalize_text(&line.text) {
+                let t0 = at_sample(self.started_at, line.t0)
+                    .to_rfc3339_opts(SecondsFormat::AutoSi, false);
+                log_line_latency(&self.id, stream, &t0, at_sample(self.started_at, line.end));
                 self.emit(Event::Line {
                     stream,
-                    t0: at_sample(self.started_at, line.t0)
-                        .to_rfc3339_opts(SecondsFormat::AutoSi, false),
+                    t0,
                     text,
                     lang: line.lang.unwrap_or_default(),
                 });
@@ -1308,6 +1336,18 @@ impl Controller {
 /// only up to where its WAV ends.
 fn spool_failed_detail(e: &SpoolError) -> String {
     format!("{e}; transcription continues, but crash recovery of this stream would be incomplete")
+}
+
+/// Logs the PRD's line write latency: how long after the end of a chunk's
+/// audio (wall clock) its line was written. Logs the stream and `t0`, never
+/// the text. In a recovery the audio is old, so the delay is large.
+fn log_line_latency(id: &str, stream: Stream, t0: &str, audio_end: DateTime<FixedOffset>) {
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let latency = now.signed_duration_since(audio_end).num_milliseconds();
+    info!(
+        "[{id}] line written: stream {}, t0 {t0}, {latency} ms after the chunk's audio ended",
+        stream_name(stream)
+    );
 }
 
 /// Wall-clock time of stream sample `samples`: `started + samples / 16 kHz`.
