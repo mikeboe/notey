@@ -138,7 +138,7 @@ macOS-only meeting transcription: mic ("Me") and system audio ("Them") captured 
 | Simplify ROB-001 retry layers, ROB-002 double pending | Fixed | 419ce34 |
 | Simplify ROB-003..007 | Fixed | 6119e83, b5f48e3 |
 | Testing F1–F6, sleep-based tests, wire contract | Fixed (tests added; memo bug found and fixed) | fc607f8, 12ef1a9, 419ce34 |
-| Spec: ⌘K source | Decided (sourceless, PRD journey); user may override | a7ca753 |
+| Spec: ⌘K source | Confirmed by user 2026-12-13: sourceless (PRD journey) | a7ca753 |
 | Spec: ADR-7 deps, failed-start next step | Fixed | 419ce34, fc607f8 |
 | SEC-001 fresh TLS crates | Fixed: downgraded | a7ca753 |
 | SEC-002 transcribe-cpp 0.6 age | Accepted: SDD names 0.6 (repo standard wins) | — |
