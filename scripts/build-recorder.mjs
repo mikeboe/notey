@@ -96,8 +96,8 @@ function main() {
 
   let built;
   if (plan.build) {
-    // Same floor as bundle.macOS.minimumSystemVersion (the process tap needs
-    // 14.4); Tauri sets it only for the app's own build.
+    // The feature's floor (CON-1); the app itself has none (the process tap
+    // needs 14.4). Tauri sets it only for the app's own build.
     const env = { ...process.env, MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET ?? "14.4" };
     cargo(plan.build.args, { stdio: "inherit", env });
     // Honours CARGO_TARGET_DIR and any workspace target-dir setting.

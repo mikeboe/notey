@@ -1261,3 +1261,105 @@ fn a_closed_gate_keeps_the_session_for_recovery_without_engine_failed() {
     assert!(f.session_dir().join("session.json").exists());
     assert!(f.contents().contains("status: transcribing\n"));
 }
+
+/// Answers every chunk with its length, so two runs over the same audio
+/// write the same lines; the first call takes `first_delay`.
+struct LengthEngine {
+    first_delay: Duration,
+    calls: usize,
+}
+
+impl LengthEngine {
+    fn new(first_delay: Duration) -> Self {
+        Self {
+            first_delay,
+            calls: 0,
+        }
+    }
+}
+
+impl SpeechEngine for LengthEngine {
+    fn transcribe(&mut self, samples: &[f32]) -> Result<Transcription, EngineError> {
+        if self.calls == 0 {
+            thread::sleep(self.first_delay);
+        }
+        self.calls += 1;
+        Ok(Transcription {
+            text: format!("{} samples", samples.len()),
+            language: None,
+        })
+    }
+}
+
+/// A session over five minutes of speech on both streams whose engine
+/// failed at once: recovery has the whole spool to go through.
+fn long_spool() -> Fixture {
+    const SECONDS: f64 = 300.0;
+    let mut f = Fixture::new();
+    let me = f.source(Stream::Me, SECONDS, &[(0.5, SECONDS - 0.5)]);
+    // Offset, so no two lines share a start time.
+    let them = f.source(Stream::Them, SECONDS, &[(6.5, SECONDS - 0.5)]);
+    let (outcome, _) = f.run(vec![Box::new(me), Box::new(them)], Box::new(BrokenEngine));
+    assert!(matches!(outcome, Err(SessionError::EngineFailed)));
+    f
+}
+
+/// Recovery reads the spool far faster than real time; without
+/// backpressure a slow engine let the whole spool pile up in memory (~230 MB
+/// per stream and hour). Capture now waits while a stream has more than
+/// 60 s queued.
+#[test]
+fn recovery_queues_at_most_about_a_minute_per_stream_and_writes_the_same_lines() {
+    let reference = long_spool();
+    let (outcome, _) = recover_with(&reference, LengthEngine::new(Duration::ZERO));
+    assert_eq!(outcome.expect("recovers"), FinishStatus::Recovered);
+
+    let f = long_spool();
+    // The slow first call gives an unthrottled capture the time to read
+    // the whole spool.
+    let engine = LengthEngine::new(Duration::from_millis(1500));
+    let (session, events) = f.recover(Box::new(engine)).expect("recover");
+    let mut peak = 0.0_f64;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        peak = peak.max(session.backlog_seconds());
+        match events.recv_timeout(Duration::from_millis(5)) {
+            Ok(Event::Finished { .. }) => break,
+            Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(e) => panic!("events ended without finished: {e}"),
+        }
+        assert!(Instant::now() < deadline, "recovery did not finish");
+    }
+    assert_eq!(
+        wait_session(session).expect("recovers"),
+        FinishStatus::Recovered
+    );
+
+    // 60 s queued, plus the chunk (at most 20 s) sent while under it, plus
+    // the chunk inside the engine.
+    assert!(peak <= 100.0, "peak backlog {peak:.1} s");
+    assert!(peak > 0.0, "the backlog was observed");
+    assert!(body(&f.contents()).matches("**[").count() > 40);
+    assert_eq!(f.contents(), reference.contents());
+}
+
+fn recover_with(
+    f: &Fixture,
+    engine: impl SpeechEngine + 'static,
+) -> (Result<FinishStatus, SessionError>, Vec<Event>) {
+    let (session, events) = f.recover(Box::new(engine)).expect("recover");
+    let outcome = wait_session(session);
+    (outcome, events.try_iter().collect())
+}
+
+/// An engine that fails stops draining the queue: capture must not wait
+/// for it forever.
+#[test]
+fn a_failing_engine_does_not_leave_a_long_recovery_waiting() {
+    let f = long_spool();
+
+    let (outcome, _) = recover_with(&f, BrokenEngine);
+
+    assert!(matches!(outcome, Err(SessionError::EngineFailed)));
+    assert!(f.session_dir().join("session.json").exists());
+}

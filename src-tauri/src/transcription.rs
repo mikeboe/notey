@@ -6,8 +6,9 @@
 //! backend, so a reloaded webview gets it back from `transcription_status`
 //! (F8).
 //!
-//! Compiles on every platform; the feature is available only on macOS arm64
-//! with the bundled sidecar next to the executable, or in debug builds when
+//! Compiles on every platform; the feature is available only on macOS 14.4
+//! or later on arm64 with the bundled sidecar next to the executable (the
+//! app itself runs on older macOS, without it), or in debug builds when
 //! `NOTEY_RECORDER_PATH` points to a sidecar binary (development and tests
 //! with its `--test-*` flags, e.g. through a wrapper script).
 
@@ -40,6 +41,12 @@ const VAD_RESOURCE: &str = "resources/silero-vad-v6.2-F32.gguf";
 /// anyway; the session then stays recoverable at the next launch (SDD
 /// Error Handling › App quit).
 const QUIT_FINISH_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The first macOS the sidecar runs on (CON-1; it is built for it, see
+/// `scripts/build-recorder.mjs`). The app has no such minimum: before it,
+/// transcription is unavailable.
+#[cfg(any(target_os = "macos", test))]
+const MIN_MACOS: (u32, u32) = (14, 4);
 
 /// Sent to the window that shows the quit dialog.
 const QUIT_REQUESTED: &str = "transcription://quit-requested";
@@ -121,11 +128,13 @@ pub fn request_quit(app: &AppHandle) -> bool {
 /// during a session it asks first, in that window. True: prevent the close.
 pub fn request_close(window: &Window) -> bool {
     let app = window.app_handle();
-    let last = app
-        .webview_windows()
-        .keys()
-        .all(|label| label == window.label());
+    let last = is_last(window.label(), app.webview_windows().keys());
     last && handle_quit_request(app, &[window.label()])
+}
+
+/// Whether `label` is the only window left (closing it quits the app).
+fn is_last<L: AsRef<str>>(label: &str, windows: impl IntoIterator<Item = L>) -> bool {
+    windows.into_iter().all(|other| other.as_ref() == label)
 }
 
 /// A window is gone: a question it was showing is void.
@@ -175,14 +184,23 @@ pub fn quit_from_menu(app: &AppHandle) {
 
 /// The visible windows, the focused one first: the one that asks.
 fn answering_windows(app: &AppHandle) -> Vec<String> {
-    let mut windows: Vec<(bool, String)> = app
-        .webview_windows()
+    order_answering(app.webview_windows().into_iter().map(|(label, w)| {
+        let visible = w.is_visible().unwrap_or(false);
+        let focused = w.is_focused().unwrap_or(false);
+        (label, visible, focused)
+    }))
+}
+
+/// `(label, visible, focused)` windows → the labels of the visible ones,
+/// the focused first, then by label; hidden windows never answer.
+fn order_answering(windows: impl IntoIterator<Item = (String, bool, bool)>) -> Vec<String> {
+    let mut answering: Vec<(bool, String)> = windows
         .into_iter()
-        .filter(|(_, w)| w.is_visible().unwrap_or(false))
-        .map(|(label, w)| (!w.is_focused().unwrap_or(false), label))
+        .filter(|&(_, visible, _)| visible)
+        .map(|(label, _, focused)| (!focused, label))
         .collect();
-    windows.sort();
-    windows.into_iter().map(|(_, label)| label).collect()
+    answering.sort();
+    answering.into_iter().map(|(_, label)| label).collect()
 }
 
 /// Stops the session, waits for its end (at most [`QUIT_FINISH_TIMEOUT`])
@@ -248,6 +266,19 @@ fn sidecar_path() -> Option<PathBuf> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return None;
     }
+    #[cfg(target_os = "macos")]
+    {
+        let version = macos_version();
+        if !version.as_deref().is_some_and(macos_supported) {
+            eprintln!(
+                "notey: transcription needs macOS {}.{} or later (this is {})",
+                MIN_MACOS.0,
+                MIN_MACOS.1,
+                version.as_deref().map_or("unknown", str::trim)
+            );
+            return None;
+        }
+    }
     // Tauri places `externalBin` next to the app executable
     // (SDD Multi-Component Patterns › Service Discovery).
     let path = std::env::current_exe()
@@ -255,6 +286,34 @@ fn sidecar_path() -> Option<PathBuf> {
         .parent()?
         .join(format!("notey-recorder{}", std::env::consts::EXE_SUFFIX));
     path.is_file().then_some(path)
+}
+
+/// The running macOS's product version (e.g. `14.4.1`), from `sw_vers`.
+#[cfg(target_os = "macos")]
+fn macos_version() -> Option<String> {
+    let output = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        // With SYSTEM_VERSION_COMPAT=1 it would report 10.16.
+        .env_remove("SYSTEM_VERSION_COMPAT")
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Whether macOS `version` (`major[.minor[.patch]]`) is at least
+/// [`MIN_MACOS`]; an unparsable version is not.
+#[cfg(any(target_os = "macos", test))]
+fn macos_supported(version: &str) -> bool {
+    let mut parts = version.trim().split('.');
+    let major = parts.next().and_then(|p| p.parse::<u32>().ok());
+    let minor = parts.next().map_or(Some(0), |p| p.parse::<u32>().ok());
+    match (major, minor) {
+        (Some(major), Some(minor)) => (major, minor) >= MIN_MACOS,
+        _ => false,
+    }
 }
 
 fn config(app: &AppHandle, program: PathBuf) -> Option<SidecarConfig> {

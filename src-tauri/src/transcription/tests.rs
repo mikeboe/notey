@@ -843,3 +843,79 @@ fn no_new_session_while_quitting() {
     state.quit().finished();
     assert_eq!(code_of(&state).as_deref(), Some("UNAVAILABLE"));
 }
+
+/// `stop` while the sidecar is still starting (slot reserved, its stdin
+/// not attached yet) is held and sent right after the start command.
+#[test]
+#[cfg(unix)]
+fn stop_before_the_sidecar_is_attached_is_sent_once_it_is() {
+    let f = Fixture::new();
+    let commands = f.path("commands.txt");
+    let body = format!(
+        "sleep 1\n{HELLO}\n\
+         read cmd\necho \"$cmd\" >> '{log}'\necho '{{\"event\":\"started\"}}'\n\
+         read cmd\necho \"$cmd\" >> '{log}'\n\
+         echo '{{\"event\":\"finished\",\"status\":\"done\"}}'\nexit 0\n",
+        log = commands.display()
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    let starting = std::thread::spawn({
+        let sup = sup.clone();
+        let request = f.request();
+        move || sup.start(request)
+    });
+    // The slot is reserved (state broadcast) while the sidecar sleeps
+    // before `hello`.
+    sink.wait_for(is_state_some);
+    sup.stop().expect("stop");
+    starting.join().expect("start thread").expect("start");
+
+    sink.wait_for(|e| matches!(e, SupervisorEvent::Finished(_)));
+    sink.wait_for(is_state_none);
+    let sent = fs::read_to_string(&commands).expect("commands");
+    let sent: Vec<&str> = sent.lines().collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].contains("\"start\""), "{sent:?}");
+    assert!(sent[1].contains("\"stop\""), "{sent:?}");
+}
+
+#[test]
+fn the_focused_visible_window_answers_first_and_hidden_ones_never() {
+    let windows = [
+        ("b".to_owned(), true, false),
+        ("hidden".to_owned(), false, true),
+        ("c".to_owned(), true, true),
+        ("a".to_owned(), true, false),
+    ];
+    assert_eq!(super::order_answering(windows), ["c", "a", "b"]);
+    assert!(super::order_answering([("x".to_owned(), false, false)]).is_empty());
+}
+
+#[test]
+fn only_the_last_window_closing_counts_as_quitting() {
+    assert!(super::is_last("main", ["main"]));
+    assert!(!super::is_last("main", ["main", "note-2"]));
+    assert!(!super::is_last("note-2", ["main", "note-2"]));
+}
+
+#[test]
+fn transcription_needs_macos_14_4() {
+    for (version, supported) in [
+        ("14.3", false),
+        ("14.3.1", false),
+        ("13.6", false),
+        ("14.4", true),
+        ("14.4.1", true),
+        ("15.0", true),
+        ("15", true),
+        ("26.1\n", true),
+        ("", false),
+        ("fourteen", false),
+        ("14.x", false),
+    ] {
+        assert_eq!(super::macos_supported(version), supported, "{version:?}");
+    }
+}

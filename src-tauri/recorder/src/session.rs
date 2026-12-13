@@ -5,8 +5,11 @@
 //!
 //! - One **capture thread per source** pulls frames, appends them to the
 //!   stream's spool WAV, feeds the stream's [`Chunker`] and sends the chunks
-//!   and the chunker's watermark to the controller. Capture never waits for
-//!   transcription, so a slow engine never stalls audio. If the stream's
+//!   and the chunker's watermark to the controller. Live capture never
+//!   waits for transcription, so a slow engine never stalls audio; recovery
+//!   capture (no live audio) waits while its stream has more than
+//!   [`RECOVERY_QUEUE_SAMPLES`] queued, so a spool is never read into
+//!   memory faster than it is transcribed. If the stream's
 //!   VAD fails, it reports `VAD_FAILED` once and the chunker falls back to
 //!   hard cuts every 20 s (nothing is lost, silence is transcribed too).
 //! - One **controller thread** owns the speech engine, the transcript writer
@@ -113,6 +116,14 @@ const FINISH_ATTEMPTS: u32 = 3;
 /// How often the controller asks a [`Availability::Pending`] engine again
 /// while chunks wait for it.
 const ENGINE_POLL: Duration = Duration::from_millis(100);
+
+/// Recovery backpressure: a recovery capture thread waits before sending a
+/// chunk while its stream has more than this queued (sent, not yet handed
+/// to the engine). 60 s; at most one more chunk (20 s) gets past it.
+const RECOVERY_QUEUE_SAMPLES: u64 = 60 * SAMPLE_RATE as u64;
+
+/// How often a waiting recovery capture thread looks at its queue again.
+const QUEUE_POLL: Duration = Duration::from_millis(10);
 
 /// The `SYSTEM_AUDIO_SILENT` notice's detail (SDD wording).
 const SYSTEM_AUDIO_SILENT_DETAIL: &str = "No system audio received — if others are speaking, allow Notey under Screen & System Audio Recording";
@@ -317,9 +328,10 @@ impl Session {
         let id = record.id.clone();
 
         // shortcut: unbounded channels and in-memory chunk queue (~230 MB per
-        // hour of backlog per stream); upgrade trigger: long model downloads
-        // or engines slower than real time -> re-read queued chunks from the
-        // spool instead of holding them.
+        // hour of backlog per stream) in a live session; recovery is bounded
+        // by `QueueGauge`. Upgrade trigger: long model downloads or engines
+        // slower than real time -> re-read queued chunks from the spool
+        // instead of holding them.
         let (msgs, inbox) = mpsc::channel();
         let (events, events_rx) = mpsc::channel();
         let stop = StopHandle::default();
@@ -327,10 +339,15 @@ impl Session {
         let mut streams = Vec::with_capacity(plans.len());
         for plan in plans {
             let stream = plan.source.stream();
-            streams.push(StreamState::new(stream, plan.origin));
+            let gauge = Arc::new(QueueGauge::default());
+            streams.push(StreamState::new(stream, plan.origin, Arc::clone(&gauge)));
             let capture = Capture {
                 id: id.clone(),
                 stream,
+                gauge,
+                // Recovery replays the spool unpaced; live audio never waits.
+                bounded: !live,
+                stop: stop.clone(),
                 chunker: Chunker::new(plan.scorer),
                 spool: plan.spool,
                 msgs: msgs.clone(),
@@ -360,7 +377,12 @@ impl Session {
             match handle {
                 Ok(handle) => captures.push(handle),
                 Err(e) => {
+                    // No controller will drain the queues: release the
+                    // capture threads already running.
                     stop.stop();
+                    for state in &streams {
+                        state.gauge.open();
+                    }
                     return Err(SessionError::Spawn(e));
                 }
             }
@@ -601,6 +623,13 @@ struct Capture<S> {
     chunker: Chunker<S>,
     spool: Option<SpoolWriter>,
     msgs: Sender<Msg>,
+    /// This stream's queued samples, shared with the controller.
+    gauge: Arc<QueueGauge>,
+    /// Waits before sending a chunk while the queue is over
+    /// [`RECOVERY_QUEUE_SAMPLES`] (recovery only).
+    bounded: bool,
+    /// The session's stop: a stopped session's capture no longer waits.
+    stop: StopHandle,
     /// Stream position of the chunker's first sample: the chunker counts
     /// from 0, chunks and watermarks are reported in stream positions.
     origin: u64,
@@ -813,6 +842,11 @@ impl<S: SpeechScorer> Capture<S> {
     fn send_chunks(&mut self, chunks: Vec<crate::chunker::Chunk>) {
         self.report_degraded();
         for chunk in chunks {
+            if self.bounded {
+                self.gauge
+                    .wait_until_below(RECOVERY_QUEUE_SAMPLES, &self.stop);
+            }
+            self.gauge.add(chunk.samples.len());
             self.send(Msg::Chunk {
                 stream: self.stream,
                 t0: self.origin + chunk.t0_samples,
@@ -861,6 +895,44 @@ struct Queued {
     samples: Vec<f32>,
 }
 
+/// One stream's samples sent by its capture thread and not yet handed to
+/// the engine (in the channel or the controller's queue): the capture
+/// thread adds, the controller subtracts. Recovery capture waits on it
+/// ([`RECOVERY_QUEUE_SAMPLES`]) until the controller opens it for good:
+/// once it will not drain the queue any more (engine failed, or the
+/// controller is gone).
+#[derive(Default)]
+struct QueueGauge {
+    samples: AtomicU64,
+    open: AtomicBool,
+}
+
+impl QueueGauge {
+    fn add(&self, samples: usize) {
+        self.samples.fetch_add(samples as u64, Ordering::AcqRel);
+    }
+
+    fn sub(&self, samples: usize) {
+        self.samples.fetch_sub(samples as u64, Ordering::AcqRel);
+    }
+
+    /// Lets every waiting and future [`Self::wait_until_below`] through.
+    fn open(&self) {
+        self.open.store(true, Ordering::Release);
+    }
+
+    /// Waits while more than `limit` samples are queued, unless the gauge
+    /// is open or the session is stopped.
+    fn wait_until_below(&self, limit: u64, stop: &StopHandle) {
+        while self.samples.load(Ordering::Acquire) > limit
+            && !self.open.load(Ordering::Acquire)
+            && !stop.is_stopped()
+        {
+            thread::sleep(QUEUE_POLL);
+        }
+    }
+}
+
 /// A line handed to the writer and not yet known to be written.
 struct Submitted {
     seq: u64,
@@ -875,6 +947,8 @@ struct StreamState {
     stream: Stream,
     /// Chunks waiting for the engine, in start order.
     queue: VecDeque<Queued>,
+    /// Counts `queue` and the chunks on their way to it.
+    gauge: Arc<QueueGauge>,
     /// The chunker's watermark (or, once ended, the stream's length).
     chunked_to: u64,
     ended: bool,
@@ -887,10 +961,11 @@ struct StreamState {
 
 impl StreamState {
     /// A stream whose audio before `origin` is already transcribed.
-    fn new(stream: Stream, origin: u64) -> Self {
+    fn new(stream: Stream, origin: u64, gauge: Arc<QueueGauge>) -> Self {
         Self {
             stream,
             queue: VecDeque::new(),
+            gauge,
             chunked_to: origin,
             ended: false,
             lost: false,
@@ -1186,7 +1261,7 @@ impl Controller {
                         "[{}] the speech engine is unavailable; capture continues",
                         self.id
                     );
-                    self.engine_failed = true;
+                    self.mark_engine_failed();
                 }
                 false
             }
@@ -1196,7 +1271,7 @@ impl Controller {
                         "[{}] the speech engine failed; capture continues: {detail}",
                         self.id
                     );
-                    self.engine_failed = true;
+                    self.mark_engine_failed();
                     self.emit(Event::Notice {
                         code: NoticeCode::EngineFailed,
                         detail: Some(detail),
@@ -1204,6 +1279,15 @@ impl Controller {
                 }
                 false
             }
+        }
+    }
+
+    /// Nothing will drain the queues any more: capture no longer waits for
+    /// them.
+    fn mark_engine_failed(&mut self) {
+        self.engine_failed = true;
+        for state in &self.streams {
+            state.gauge.open();
         }
     }
 
@@ -1231,6 +1315,7 @@ impl Controller {
         let Some(chunk) = self.streams[i].queue.pop_front() else {
             return;
         };
+        self.streams[i].gauge.sub(chunk.samples.len());
         let result = self.engine.transcribe(&chunk.samples).or_else(|e| {
             warn!("[{}] engine failed, retrying the chunk once: {e}", self.id);
             self.engine.transcribe(&chunk.samples)
@@ -1244,8 +1329,9 @@ impl Controller {
                 error!("[{}] engine failed again; capture continues: {e}", self.id);
                 // Back in front: the chunk is not lost, the session stays
                 // recoverable from it.
+                self.streams[i].gauge.add(chunk.samples.len());
                 self.streams[i].queue.push_front(chunk);
-                self.engine_failed = true;
+                self.mark_engine_failed();
                 self.emit(Event::Notice {
                     code: NoticeCode::EngineFailed,
                     detail: Some(e.to_string()),
@@ -1445,6 +1531,16 @@ impl Controller {
     }
 }
 
+impl Drop for Controller {
+    /// Finished, failed or unwinding: a capture thread waiting for its
+    /// queue to drain must not wait forever.
+    fn drop(&mut self) {
+        for state in &self.streams {
+            state.gauge.open();
+        }
+    }
+}
+
 /// Transcription goes on, but after a crash this stream could be recovered
 /// only up to where its WAV ends.
 fn spool_failed_detail(e: &SpoolError) -> String {
@@ -1484,5 +1580,51 @@ fn stream_name(stream: Stream) -> &'static str {
     match stream {
         Stream::Me => "me",
         Stream::Them => "them",
+    }
+}
+
+#[cfg(test)]
+mod gauge_tests {
+    use super::*;
+
+    /// Runs `wait_until_below(0, stop)` on a thread; true if it returned
+    /// within 2 s.
+    fn returns(gauge: &Arc<QueueGauge>, stop: &StopHandle, release: impl FnOnce()) -> bool {
+        let (done, done_rx) = mpsc::channel();
+        let waiter = thread::spawn({
+            let (gauge, stop) = (Arc::clone(gauge), stop.clone());
+            move || {
+                gauge.wait_until_below(0, &stop);
+                let _ = done.send(());
+            }
+        });
+        let early = done_rx.recv_timeout(Duration::from_millis(50)).is_ok();
+        assert!(!early, "waits while over the limit");
+        release();
+        let left = done_rx.recv_timeout(Duration::from_secs(2)).is_ok();
+        if left {
+            let _ = waiter.join();
+        }
+        left
+    }
+
+    #[test]
+    fn the_wait_ends_when_the_session_stops() {
+        let gauge = Arc::new(QueueGauge::default());
+        gauge.add(1);
+        let stop = StopHandle::default();
+        assert!(returns(&gauge, &stop, || stop.stop()));
+    }
+
+    #[test]
+    fn the_wait_ends_when_the_gauge_opens_or_drains() {
+        let gauge = Arc::new(QueueGauge::default());
+        gauge.add(1);
+        let stop = StopHandle::default();
+        assert!(returns(&gauge, &stop, || gauge.open()));
+
+        let gauge = Arc::new(QueueGauge::default());
+        gauge.add(1);
+        assert!(returns(&gauge, &stop, || gauge.sub(1)));
     }
 }

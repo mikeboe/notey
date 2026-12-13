@@ -39,7 +39,7 @@ version: "1.0"
 
 ## Constraints
 
-- CON-1 **Platform:** macOS 14.4+ on Apple Silicon (Core Audio process taps need 14.2+; Metal backend). Linux, Windows and Intel macOS builds of Notey must keep building and running with the feature absent. The current development machine is Linux: everything except audio capture must compile and be testable there.
+- CON-1 **Platform:** macOS 14.4+ on Apple Silicon (Core Audio process taps need 14.2+; Metal backend). Linux, Windows and Intel macOS builds of Notey must keep building and running with the feature absent, and so must Notey on Apple Silicon Macs before 14.4 (the app has no minimum macOS; the backend reports the feature unavailable there). The current development machine is Linux: everything except audio capture must compile and be testable there.
 - CON-2 **Stack:** Tauri 2, Rust edition 2024 (Notey's crate), React 19 + TypeScript + zustand store, vitest for frontend logic, inline `#[cfg(test)]` Rust tests. Release profile uses `panic = "abort"`. No telemetry, no cloud services.
 - CON-3 **Privacy:** audio never leaves the Mac and never lands in a vault; audio is deleted once transcribed (or discarded). Only network access: model download from Hugging Face over HTTPS, verified by sha256.
 - CON-4 **Permissions:** macOS TCC attributes the sidecar's microphone and system-audio access to the launching app (the "responsible process"); the usage strings must be in Notey's Info.plist. Permission persistence depends on a stable code-signing identity (ADR-6).
@@ -289,7 +289,7 @@ Seam S2 is the one that varies (real mic/tap vs. WAV fake vs. a possible Swift h
 │   ├── Cargo.toml                 # MODIFY: add [workspace] members = [".", "recorder", "recorder-protocol"]; depend on notey-recorder-protocol
 │   ├── Info.plist                 # NEW: NSMicrophoneUsageDescription, NSAudioCaptureUsageDescription
 │   ├── Entitlements.plist         # NEW: hardened-runtime entitlement com.apple.security.device.audio-input
-│   ├── tauri.macos.conf.json      # NEW: bundle.externalBin, minimumSystemVersion 14.4, signingIdentity (ADR-6)
+│   ├── tauri.macos.conf.json      # NEW: bundle.externalBin, signingIdentity (ADR-6); no minimumSystemVersion
 │   ├── binaries/                  # NEW (gitignored): notey-recorder-aarch64-apple-darwin
 │   ├── resources/                 # NEW: silero-vad-v6.2-F32.gguf (≈1.2 MB, MIT, copied from Handy src-tauri/resources/models/); listed in tauri.macos.conf.json bundle.resources; the backend resolves it via app.path().resource_dir() and passes it as vadPath
 │   ├── recorder-protocol/         # NEW crate: protocol command/event types only (serde); used by both Notey's backend and the sidecar
@@ -634,8 +634,8 @@ ALGORITHM: Recovery
 ## Deployment View
 
 ### Single Application Deployment
-- **Environment**: user's Mac (macOS 14.4+, Apple Silicon), local builds only.
-- **Configuration**: `tauri.macos.conf.json` adds `bundle.externalBin: ["binaries/notey-recorder"]`, `bundle.macOS.minimumSystemVersion: "14.4"`, `bundle.macOS.signingIdentity` (ADR-6), resources (Silero VAD gguf). `src-tauri/Info.plist` adds the two usage strings. Settings live in localStorage (model, echo cancellation).
+- **Environment**: user's Mac (Apple Silicon; transcription needs macOS 14.4+, the app runs on older macOS without it), local builds only.
+- **Configuration**: `tauri.macos.conf.json` adds `bundle.externalBin: ["binaries/notey-recorder"]`, `bundle.macOS.signingIdentity` (ADR-6), resources (Silero VAD gguf). `src-tauri/Info.plist` adds the two usage strings. Settings live in localStorage (model, echo cancellation). No `minimumSystemVersion`: only the sidecar targets macOS 14.4 (`MACOSX_DEPLOYMENT_TARGET` in `scripts/build-recorder.mjs`); before 14.4 (`sw_vers -productVersion`) `transcription_available` is false.
 - **Dependencies**: Xcode Command Line Tools + CMake (transcribe-cpp builds ggml with Metal); Hugging Face reachable on first use.
 - **Performance**: model resident only during a session (~2.4 GB mapped for Cohere 2, ~0.5 GB for Nano); first Metal use compiles shaders (~15 s) — overlapped with capture start.
 

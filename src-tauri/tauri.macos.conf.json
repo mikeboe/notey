@@ -10,7 +10,6 @@
       "resources/silero-vad-v6.2-F32.gguf": "resources/silero-vad-v6.2-F32.gguf"
     },
     "macOS": {
-      "minimumSystemVersion": "14.4",
       "signingIdentity": "Notey Local",
       "entitlements": "Entitlements.plist"
     }
