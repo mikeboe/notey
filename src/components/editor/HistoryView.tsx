@@ -9,6 +9,8 @@ import type { Commit } from "@/lib/gitparse";
 import { repoOf, useApp, vaultAt } from "@/lib/store";
 import { DiffViewer } from "./DiffViewer";
 import { confirmAction } from "@/components/PromptDialog";
+import { isReadOnly } from "@/lib/transcription";
+import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
 
 function relTime(iso: string) {
   const s = (Date.now() - +new Date(iso)) / 1000;
@@ -30,6 +32,8 @@ export function HistoryView({ path, repo = "" }: { path: string | null; repo?: s
   const isRepo = !!vault?.isRepo;
   const relPath = path === null ? null : repoOf(path).rel;
   const content = useApp((s) => (path ? (s.docs[path]?.content ?? "") : ""));
+  // The running transcript cannot be restored: the sidecar writes it.
+  const readOnly = useApp((s) => isReadOnly(s.transcription, path));
   const [commits, setCommits] = useState<Commit[]>([]);
   const [sel, setSel] = useState<Commit | null>(null);
   const [compare, setCompare] = useState<"parent" | "current">("parent");
@@ -93,6 +97,9 @@ export function HistoryView({ path, repo = "" }: { path: string | null; repo?: s
     if (!ok) return;
     const text = await gitApi.show(root, sel.hash, await gitApi.pathAt(root, sel.hash, relPath!));
     const st = useApp.getState();
+    // A session may have started while the dialog was open: the sidecar writes the file (ADR-4).
+    // Silent, as no toast may appear while a session runs (D18); the button is disabled by now.
+    if (isReadOnly(st.transcription, path)) return;
     st.setDocContent(path, text);
     await st.saveDoc(path);
     await st.openFile(path, "edit");
@@ -153,9 +160,17 @@ export function HistoryView({ path, repo = "" }: { path: string | null; repo?: s
               </TabsList>
             </Tabs>
             {path && (
-              <Button size="xs" variant="outline" onClick={() => void restore()}>
-                <RotateCcw /> Restore this version
-              </Button>
+              <span title={readOnly ? TRANSCRIPTION_TEXT.readOnlyWhileRunning : undefined}>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={readOnly}
+                  aria-description={readOnly ? TRANSCRIPTION_TEXT.readOnlyWhileRunning : undefined}
+                  onClick={() => void restore()}
+                >
+                  <RotateCcw /> Restore this version
+                </Button>
+              </span>
             )}
           </div>
         )}

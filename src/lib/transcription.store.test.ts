@@ -870,6 +870,74 @@ describe("an ended state whose note is not open in this window", () => {
   });
 });
 
+// ---------------------------------------------------------------- the running transcript is never saved over
+
+describe("saving never writes over the transcript the sidecar appends to", () => {
+  const T_PATH = "transcripts/2026-12-12 1430 Weekly.md";
+  const T_ABS = `${ROOT}/${T_PATH}`;
+  const ON_DISK = "---\nstatus: transcribing\n---\n\n**[14:30:12] Me:** hello\n";
+
+  beforeEach(async () => {
+    await put(T_PATH, ON_DISK);
+    await useApp.getState().openToSide(T_PATH);
+  });
+
+  afterEach(() => {
+    useApp.setState({ settings: { ...useApp.getState().settings, autoSave: false } });
+  });
+
+  it("saveDoc and saveAll skip a dirty buffer of the running transcript", async () => {
+    emit({ kind: "state", status: sessionStatus() });
+    const docs = useApp.getState().docs;
+    useApp.setState({ docs: { ...docs, [T_PATH]: { content: "stale edit", saved: ON_DISK } } });
+    await useApp.getState().saveDoc(T_PATH);
+    await useApp.getState().saveAll();
+    expect(await fs.read(ROOT, T_PATH)).toBe(ON_DISK);
+  });
+
+  it("a pending autosave does not write once the session runs", async () => {
+    vi.useFakeTimers();
+    useApp.setState({ settings: { ...useApp.getState().settings, autoSave: true } });
+    useApp.getState().setDocContent(T_PATH, "edited before the session");
+    emit({ kind: "state", status: sessionStatus() });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await fs.read(ROOT, T_PATH)).toBe(ON_DISK);
+  });
+
+  it("a session bound to a transcript with unsaved edits drops them, so the buffer follows the file", () => {
+    useApp.getState().setDocContent(T_PATH, "edited in this window");
+    emit({ kind: "state", status: sessionStatus() });
+    const d = useApp.getState().docs[T_PATH];
+    expect(d.content).toBe(d.saved);
+  });
+
+  it("Finish transcription saves the transcript's unsaved edits before the session runs", async () => {
+    emit({ kind: "state", status: sessionStatus() });
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1" });
+    emit({ kind: "state", status: null });
+    useApp.getState().setDocContent(T_PATH, ON_DISK + "my note\n");
+    let atRecover: string | null = null;
+    vi.spyOn(transcription, "recover").mockImplementation(async () => {
+      atRecover = await fs.read(ROOT, T_PATH);
+      emit({ kind: "state", status: sessionStatus({ phase: "starting" }) });
+    });
+    expect(await useApp.getState().finishTranscription("s1")).toBeNull();
+    expect(atRecover).toBe(ON_DISK + "my note\n");
+    const d = useApp.getState().docs[T_PATH];
+    expect(d.content).toBe(d.saved); // clean: reloads follow the sidecar's appends
+  });
+
+  it("finishing from the toast saves the transcript too", async () => {
+    useApp.getState().setDocContent(T_PATH, ON_DISK + "from the toast\n");
+    let atRecover: string | null = null;
+    vi.spyOn(transcription, "recover").mockImplementation(async () => {
+      atRecover = await fs.read(ROOT, T_PATH);
+    });
+    await useApp.getState().finishTranscription("s1", { reveal: T_ABS });
+    expect(atRecover).toBe(ON_DISK + "from the toast\n");
+  });
+});
+
 // ---------------------------------------------------------------- review regressions
 
 describe("review regressions", () => {

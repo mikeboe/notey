@@ -29,14 +29,14 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use hound::{SampleFormat, WavSpec, WavWriter};
 use notey_recorder_protocol::Stream;
 use notey_recorder_protocol::spool as shared;
 // The record and its reading are shared with Notey's supervisor.
 pub use notey_recorder_protocol::spool::{
-    SESSION_FILE, SessionRecord, SessionState, StreamRecord, StreamRecords, wav_file,
+    ReadError, SESSION_FILE, SessionRecord, SessionState, StreamRecord, StreamRecords, wav_file,
 };
 
 use crate::vad::SAMPLE_RATE;
@@ -79,18 +79,9 @@ pub enum SpoolError {
         #[source]
         source: hound::Error,
     },
-    #[error("failed to read the spool {}: {source}", path.display())]
-    ReadWav {
-        path: PathBuf,
-        #[source]
-        source: hound::Error,
-    },
-    #[error("the session record {} is corrupt: {source}", path.display())]
-    Corrupt {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
+    /// Reading `session.json` or a spool WAV failed (shared with Notey).
+    #[error(transparent)]
+    Read(#[from] ReadError),
     /// Another process holds the session directory's lock.
     #[error("the session {} is in use by another process", .0.display())]
     Busy(PathBuf),
@@ -204,7 +195,9 @@ impl SessionDir {
 /// means the directory is no session any more.
 pub(crate) fn reread_locked(dir: &Path) -> Result<SessionRecord, SpoolError> {
     match read_record(dir) {
-        Err(SpoolError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+        Err(SpoolError::Read(ReadError::Io { source, .. }))
+            if source.kind() == io::ErrorKind::NotFound =>
+        {
             Err(SpoolError::NotASession(dir.to_owned()))
         }
         other => other,
@@ -244,10 +237,10 @@ pub fn lock(dir: &Path) -> Result<File, SpoolError> {
 /// A session id must be one plain path component (a UUID in practice), so
 /// `<sessions_dir>/<id>` is a direct child of the sessions directory.
 pub fn validate_id(id: &str) -> Result<(), SpoolError> {
-    let mut parts = Path::new(id).components();
-    match (parts.next(), parts.next()) {
-        (Some(Component::Normal(_)), None) => Ok(()),
-        _ => Err(SpoolError::InvalidId(id.to_owned())),
+    if shared::is_valid_session_id(id) {
+        Ok(())
+    } else {
+        Err(SpoolError::InvalidId(id.to_owned()))
     }
 }
 
@@ -278,16 +271,6 @@ pub fn read_record(session_dir: &Path) -> Result<SessionRecord, SpoolError> {
 /// first flush, or never had audio.
 pub fn spooled_samples(path: &Path) -> Result<u64, SpoolError> {
     Ok(shared::spooled_samples(path)?)
-}
-
-impl From<shared::ReadError> for SpoolError {
-    fn from(e: shared::ReadError) -> Self {
-        match e {
-            shared::ReadError::Io { path, source } => Self::Io { path, source },
-            shared::ReadError::Corrupt { path, source } => Self::Corrupt { path, source },
-            shared::ReadError::ReadWav { path, source } => Self::ReadWav { path, source },
-        }
-    }
 }
 
 /// Appends one stream's audio to its WAV, keeping the header current.

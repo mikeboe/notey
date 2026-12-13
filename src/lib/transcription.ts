@@ -600,6 +600,19 @@ export function barFor(s: TranscriptionState, path: string): TranscriptionBarVie
 }
 
 /**
+ * What the bar's polite status region holds, one entry per item so a screen reader announces
+ * only what changed: the phase and the notices while running, the message and an action's error
+ * after the end. Only one bar speaks: the source note's bar is silent while the transcript is
+ * shown (`transcriptShown`: the active tab of a group), else both would announce the same.
+ */
+export function barAnnouncement(view: TranscriptionBarView | null, transcriptShown: boolean): string[] {
+  if (!view) return [];
+  if (view.kind === "ended") return view.error ? [view.message, view.error] : [view.message];
+  if (view.role === "source" && transcriptShown) return [];
+  return [view.phaseLabel, ...view.notices.map((n) => n.message)];
+}
+
+/**
  * Identity of a bar view for re-rendering: everything it shows except the level values, which
  * change up to ~7 times a second and are read by the meters themselves.
  */

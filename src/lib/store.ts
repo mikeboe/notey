@@ -502,6 +502,31 @@ export const useApp = create<AppState>((set, get) => {
     void offerKept(sessionId, before.outcome === "failed" ? "failed" : before.outcome === "interrupted" ? "interrupted" : null);
   }
 
+  /**
+   * A session now writes `path`: unsaved edits of its buffer are dropped (they could never be saved
+   * without overwriting the sidecar's lines; Finish transcription saves them first) and the buffer
+   * is reloaded, so it follows the file.
+   */
+  function followRunningTranscript(path: string) {
+    clearTimeout(saveTimers.get(path));
+    saveTimers.delete(path);
+    const d = get().docs[path];
+    if (!d || d.content === d.saved) return;
+    commit(get().layout, { ...get().docs, [path]: { content: d.saved, saved: d.saved } });
+    void get()
+      .reloadOpenFile([path])
+      .catch(() => undefined);
+  }
+
+  /** Window path of the transcript `sessionId` writes to, as far as this window knows it. */
+  function keptTranscript(sessionId: string, reveal: string | null | undefined): string | null {
+    if (reveal) return windowPathOf(get().vaults, reveal);
+    const t = get().transcription;
+    if (t.ended?.sessionId === sessionId) return t.ended.transcript ?? (t.ended.outcome === "not-started" ? null : t.ended.path);
+    const p = t.pending.find((x) => x.sessionId === sessionId);
+    return p?.transcriptPath ? windowPathOf(get().vaults, p.transcriptPath) : null;
+  }
+
   /** Finish or discard of `sessionId` returned: its launch offer is answered, the next may show. */
   function answered(sessionId: string) {
     dropPending(sessionId);
@@ -772,6 +797,8 @@ export const useApp = create<AppState>((set, get) => {
     async saveDoc(path) {
       clearTimeout(saveTimers.get(path));
       saveTimers.delete(path);
+      // The sidecar appends to the running transcript: a buffer must never be written over it (ADR-4).
+      if (isReadOnly(get().transcription, path)) return;
       const d = get().docs[path];
       if (!d || d.content === d.saved) return;
       const { content, saved } = d;
@@ -1163,6 +1190,7 @@ export const useApp = create<AppState>((set, get) => {
       const prev = get().transcription;
       const next = reduceTranscription(prev, e, locate);
       set({ transcription: next });
+      if (next.transcriptPath && next.transcriptPath !== prev.transcriptPath) followRunningTranscript(next.transcriptPath);
       // An end for a note this window does not show (transcript tab closed): see `endedElsewhere`.
       if (next.ended && next.ended !== prev.ended) {
         const src = prev.source && prev.source.transcript === next.ended.path ? prev.source.note : null;
@@ -1317,8 +1345,12 @@ export const useApp = create<AppState>((set, get) => {
       const before = get().transcription.ended;
       // A failed start of this window must not hide this session's interruption (see `starting`).
       setT({ starting: null, answering: sessionId });
+      const transcript = keptTranscript(sessionId, opts.reveal);
       updateKept(sessionId, { busy: true });
       try {
+        // Unsaved edits of the transcript go to disk first: once it runs, the buffer is read-only.
+        const doc = transcript ? get().docs[transcript] : undefined;
+        if (transcript && doc && doc.content !== doc.saved) await get().saveDoc(transcript);
         await transcription.recover(sessionId);
       } catch (e) {
         const err = parseTranscriptionError(e);

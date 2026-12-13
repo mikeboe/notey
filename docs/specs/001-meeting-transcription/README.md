@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-12 |
-| **Current Phase** | In implementation (phases 1–3 done; phase 4–5 Mac-only parts pending) |
+| **Current Phase** | Implemented on Linux as far as possible (phases 1–3 done, quality loop done); Mac-only parts of phases 4–5 pending (T4.1 signed build, T4.2, T4.3 tap, T4.4, T5.1 Mac checks, T5.2) |
 | **Last Updated** | 2026-12-13 |
 
 ## Documents
@@ -92,6 +92,9 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | T5.1: the predefined macOS Quit item (muda `terminate:`; tao implements only applicationWillTerminate) does not raise ExitRequested → replaced by a custom "Quit Notey" item (⌘Q) routed through the quit gate; ExitRequested handling kept for other exit paths. No answering window → Stop & finish without asking (loses nothing); a second ⌘Q during the ≤120 s wait is ignored (force quit remains); with no focused window the first visible window is asked | Source reading of muda 0.20 / tao 0.37; plan's documented fallback taken before the Mac check. Class A |
 | 2026-12-13 | T5.1 accepted edges: a start racing Stop & finish can leave a session that Notey exits on (recoverable, nothing lost); QUITTING refuses start/recover during the ≤120 s wait; a prompt displaced by another resolves as cancelled | Review nits; Class A |
 | 2026-12-13 | Phase-3 drift fixes done: kept audio of a transcript not open is offered via the launch-window toast (also across vaults); a reasoned finish moves to the source note's bar; `transcription://discarded` syncs windows; WRITE_FAILED/CAPTURE_FAILED are bar notices; only fatal errors fail a start. Open nits: offerKept may drop an offer if state:null arrives after the listing; untested `!prev.starting` guard; merge keeps offers the backend no longer lists | Drift resolution; Class A |
+| 2026-12-13 | Quality loop round 1: saving never writes the running transcript; Finish saves unsaved transcript edits first; when a session starts writing a transcript, another window's unsaved edits to it are dropped and the buffer reloaded (they would conflict with the sidecar's appends); notices/ended message announced via one role=status per bar (source bar silent while the transcript is visible; a background-only transcript tab is not announced); Intel/universal macOS builds get a stub sidecar (CON-1) | Verified High findings; Class A |
+| 2026-12-13 | Accepted (nit): another window's already-queued autosave (≤800 ms) of the transcript can fire before that window sees the session start; window is tiny, logged instead of a backend write guard. Open (Mac): codesign of the Intel shell stub inside Contents/MacOS and the TAURI_ENV_TARGET_TRIPLE value for universal builds are unverified | Re-review nits; Class A |
+| 2026-12-13 | Quality loop done: 10 reviewers, 3 High verified and fixed (transcript overwrite via save, a11y announcements, Intel build CON-1) in 2 rounds; simplify pass (shared session-id check, ReadError transparent, test-only pid, single libc). Open Medium/Low findings listed in the completion report; restore of the running transcript is disabled (no toast, D18) | Class A |
 
 ## Context
 

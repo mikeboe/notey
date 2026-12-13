@@ -53,6 +53,7 @@ export function TranscriptionRecovery() {
     const toastId = toast(title, {
       description,
       duration: Infinity,
+      closeButton: true,
       ...(discardOnly
         ? { action: { label: TEXT.discard, onClick: () => void discard() } }
         : {

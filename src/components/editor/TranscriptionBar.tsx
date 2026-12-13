@@ -3,7 +3,7 @@ import { Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { confirmDiscard } from "@/components/confirmDiscard";
 import { useApp } from "@/lib/store";
-import { barFor, barViewKey, formatElapsed, type BarNoticeView, type TranscriptionBarView } from "@/lib/transcription";
+import { barAnnouncement, barFor, barViewKey, formatElapsed, type BarNoticeView, type TranscriptionBarView } from "@/lib/transcription";
 import { TRANSCRIPTION_TEXT as TEXT } from "@/lib/transcriptionStrings";
 
 /** Elapsed time since `startedAt` (RFC 3339), ticking every second. */
@@ -44,9 +44,7 @@ function NoticeRow({ notice }: { notice: BarNoticeView }) {
   const st = useApp.getState;
   return (
     <div className="flex min-h-7 items-center gap-2 border-t border-border/60 px-3 py-0.5">
-      <span className="min-w-0 flex-1 truncate" title={notice.message}>
-        {notice.message}
-      </span>
+      <span className="min-w-0 flex-1 break-words">{notice.message}</span>
       {notice.retry && (
         <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => void st().retryTranscriptionDownload()}>
           {TEXT.retryDownload}
@@ -79,15 +77,31 @@ function useBarView(path: string): TranscriptionBarView | null {
  */
 export function TranscriptionBar({ path }: { path: string }) {
   const view = useBarView(path);
-  if (!view) return null;
+  // The running transcript is the active tab of a group: its bar speaks, the source note's does not.
+  const transcriptShown = useApp((s) => {
+    const tp = s.transcription.transcriptPath;
+    return !!tp && s.layout.groups.some((g) => g.tabs.some((t) => t.id === g.active && t.path === tp));
+  });
   const st = useApp.getState;
+  const announcement = barAnnouncement(view, transcriptShown);
+  // The polite region is mounted with every note pane, empty while there is no bar: screen
+  // readers often skip text that is already there when a live region mounts.
+  const status = (
+    <div role="status" aria-live="polite" className="sr-only">
+      {announcement.map((text, i) => (
+        <p key={i}>{text}</p>
+      ))}
+    </div>
+  );
+  if (!view) return status;
   return (
     <div className="shrink-0 border-b bg-muted/40 text-xs text-muted-foreground">
+      {status}
       {view.kind === "running" ? (
         <>
           <div className="flex h-8 items-center gap-2 px-3">
             <span className="size-1.5 shrink-0 rounded-full bg-muted-foreground/60" aria-hidden />
-            <span aria-live="polite">{view.phaseLabel}</span>
+            <span>{view.phaseLabel}</span>
             {view.progress && <span className="tabular-nums">{view.progress}</span>}
             <Elapsed startedAt={view.startedAt} />
             <span className="flex items-center gap-2" role="group" aria-label={TEXT.levels}>
@@ -112,7 +126,7 @@ export function TranscriptionBar({ path }: { path: string }) {
         </>
       ) : (
         <div className="flex min-h-8 items-center gap-2 px-3 py-0.5">
-          <span className="min-w-0 flex-1 truncate" title={view.error ? `${view.message} — ${view.error}` : view.message}>
+          <span className="min-w-0 flex-1 break-words">
             {view.message}
             {view.error && <span className="ml-2">{view.error}</span>}
           </span>

@@ -24,6 +24,7 @@ import {
   endedMessage,
   parsePendingSessions,
   endedElsewhere,
+  barAnnouncement,
   NOTICE_CODES,
   type PendingSession,
   type TranscriptionEnded,
@@ -554,6 +555,33 @@ describe("pending offers follow the running session", () => {
   it("describes an offer that ended in this run by how it ended", () => {
     expect(recoveryText({ ...p("s1"), ended: "interrupted" })).toEqual({ title: TRANSCRIPTION_TEXT.ended.interrupted, description: "t · 3 s not transcribed yet" });
     expect(recoveryText({ ...p("s1"), ended: "failed" }).title).toBe(TRANSCRIPTION_TEXT.ended.failed);
+  });
+});
+
+describe("barAnnouncement (the bar's polite status region)", () => {
+  const T = "transcripts/t.md";
+  const SRC = "meetings/weekly.md";
+  const s = run(
+    { ...EMPTY_TRANSCRIPTION, source: { transcript: T, note: SRC } },
+    { event: "transcription://state", payload: status({ phase: "transcribing", streams: { me: true, them: true } }) },
+    { event: "transcription://notice", payload: { code: "WRITE_FAILED", sessionId: "s1" } },
+    { event: "transcription://notice", payload: { code: "MIC_DENIED" } },
+  );
+
+  it("announces the phase and every notice in the transcript's bar", () => {
+    expect(barAnnouncement(barFor(s, T), true)).toEqual(["Transcribing", TRANSCRIPTION_TEXT.notice.WRITE_FAILED, TRANSCRIPTION_TEXT.notice.MIC_DENIED]);
+    expect(barAnnouncement(barFor(s, T), false)).toEqual(["Transcribing", TRANSCRIPTION_TEXT.notice.WRITE_FAILED, TRANSCRIPTION_TEXT.notice.MIC_DENIED]);
+  });
+
+  it("the source note's bar announces only while the transcript is not shown (no double announcement)", () => {
+    expect(barAnnouncement(barFor(s, SRC), true)).toEqual([]);
+    expect(barAnnouncement(barFor(s, SRC), false)).toEqual(["Transcribing", TRANSCRIPTION_TEXT.notice.WRITE_FAILED, TRANSCRIPTION_TEXT.notice.MIC_DENIED]);
+  });
+
+  it("announces the ended message and why an action failed", () => {
+    const ended: TranscriptionState = { ...EMPTY_TRANSCRIPTION, ended: { path: T, outcome: "interrupted", sessionId: "s1", error: "Could not discard the audio (X)" } };
+    expect(barAnnouncement(barFor(ended, T), true)).toEqual([TRANSCRIPTION_TEXT.ended.interrupted, "Could not discard the audio (X)"]);
+    expect(barAnnouncement(null, false)).toEqual([]);
   });
 });
 

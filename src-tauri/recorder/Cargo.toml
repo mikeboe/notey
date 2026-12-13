@@ -28,12 +28,10 @@ serde_json = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
 sha2 = "0.10.9"
 
-# Sleep detection (autostop.rs): CLOCK_BOOTTIME vs CLOCK_MONOTONIC. macOS
-# declares the mach clocks itself (libc lacks mach_continuous_time).
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
-
-# Protocol fd setup and `_exit` in main.rs (sidecar protocol mode).
+# Protocol fd setup and `_exit` in main.rs (sidecar protocol mode), the
+# spool's flock (spool/mod.rs), and on Linux sleep detection (autostop.rs):
+# CLOCK_BOOTTIME vs CLOCK_MONOTONIC. macOS declares the mach clocks itself
+# (libc lacks mach_continuous_time).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

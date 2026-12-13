@@ -26,14 +26,14 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command as Process, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use notey_recorder_protocol::spool::read_record;
+use notey_recorder_protocol::spool::{self, read_record};
 use notey_recorder_protocol::{
     Command, Event, FinishStatus, NoticeCode, PROTOCOL_VERSION, Phase, decode_line, encode_line,
     is_fatal,
@@ -309,6 +309,8 @@ struct Running {
     model_id: String,
     /// Set once the session command is sent; `None` while spawning.
     stdin: Option<ChildStdin>,
+    /// Only for [`Supervisor::child_pid`].
+    #[cfg(test)]
     pid: Option<u32>,
     /// `stop` came before the sidecar could take it: sent right after the
     /// session command.
@@ -332,6 +334,7 @@ struct Sidecar {
     child: Arc<Mutex<Child>>,
     stdin: ChildStdin,
     rx: Receiver<Msg>,
+    #[cfg(test)]
     pid: u32,
 }
 
@@ -677,6 +680,7 @@ impl<S: EventSink> Supervisor<S> {
                 status: status.clone(),
                 model_id,
                 stdin: None,
+                #[cfg(test)]
                 pid: None,
                 stop_pending: false,
             });
@@ -700,6 +704,7 @@ impl<S: EventSink> Supervisor<S> {
             child,
             mut stdin,
             rx,
+            #[cfg(test)]
             pid,
         } = sidecar;
         let fail = |e: TranscriptionError| {
@@ -709,7 +714,11 @@ impl<S: EventSink> Supervisor<S> {
         handshake(&rx, config.hello_timeout).map_err(fail)?;
         send(&mut stdin, &command)
             .map_err(|e| fail(TranscriptionError::new("SPAWN_FAILED", e.to_string())))?;
-        inner.attach(generation, stdin, pid);
+        inner.attach(generation, stdin);
+        #[cfg(test)]
+        if let Some(running) = Inner::<S>::current(&mut lock(&inner.slot), generation) {
+            running.pid = Some(pid);
+        }
 
         let deadline = Instant::now() + config.start_timeout;
         loop {
@@ -790,12 +799,11 @@ impl<S: EventSink> Inner<S> {
         }
     }
 
-    fn attach(&self, generation: u64, stdin: ChildStdin, pid: u32) {
+    fn attach(&self, generation: u64, stdin: ChildStdin) {
         let mut slot = lock(&self.slot);
         let Some(running) = Self::current(&mut slot, generation) else {
             return;
         };
-        running.pid = Some(pid);
         let stdin = running.stdin.insert(stdin);
         if running.stop_pending {
             running.stop_pending = false;
@@ -952,6 +960,7 @@ fn spawn(config: &SidecarConfig, log: &Arc<SidecarLog>, tag: &str) -> Result<Sid
         .stderr(Stdio::piped())
         .spawn()
         .map_err(spawn_failed)?;
+    #[cfg(test)]
     let pid = child.id();
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -982,6 +991,7 @@ fn spawn(config: &SidecarConfig, log: &Arc<SidecarLog>, tag: &str) -> Result<Sid
         child,
         stdin,
         rx,
+        #[cfg(test)]
         pid,
     })
 }
@@ -1147,11 +1157,7 @@ fn send(stdin: &mut ChildStdin, command: &Command) -> io::Result<()> {
 
 /// `sessions_dir/<id>` when `id` is a plain name (no separators, not `..`).
 fn session_dir(sessions_dir: &Path, id: &str) -> Option<PathBuf> {
-    let mut parts = Path::new(id).components();
-    match (parts.next(), parts.next()) {
-        (Some(Component::Normal(_)), None) => Some(sessions_dir.join(id)),
-        _ => None,
-    }
+    spool::is_valid_session_id(id).then(|| sessions_dir.join(id))
 }
 
 fn invalid_id(id: &str) -> String {

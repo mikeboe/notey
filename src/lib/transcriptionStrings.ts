@@ -54,6 +54,8 @@ export const TRANSCRIPTION_TEXT = {
     notStarted: "Transcription could not start",
     runningElsewhere: "A transcription is running in another window",
   },
+  /** Restoring a history version of the running transcript (Git history view). */
+  readOnlyWhileRunning: "The transcript is read-only while transcription runs",
   finish: "Finish transcription",
   discard: "Discard",
   finishFailed: "Could not finish the transcription",

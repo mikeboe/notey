@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "npm run build:recorder && tauri dev",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/build-recorder.test.mjs",
     "notey": "node dist-cli/notey.mjs"
   },
   "dependencies": {

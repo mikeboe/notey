@@ -13,7 +13,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,17 @@ impl std::error::Error for ReadError {
             Self::ReadWav { source, .. } => Some(source),
         }
     }
+}
+
+/// Whether `id` is a valid session id: one plain path component (a UUID in
+/// practice; no separators, not `.` or `..`), so `<sessions_dir>/<id>` is a
+/// direct child of the sessions directory.
+pub fn is_valid_session_id(id: &str) -> bool {
+    let mut parts = Path::new(id).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    )
 }
 
 /// The WAV file name of a stream's spool.

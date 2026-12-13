@@ -25,7 +25,8 @@ On macOS (Apple Silicon), run `npm run build:recorder` once before the first
 `tauri dev` and before any cargo build or test there: Tauri needs the
 transcription sidecar (`src-tauri/binaries/notey-recorder-aarch64-apple-darwin`)
 to exist, and the first sidecar build takes longer than `tauri dev` waits for
-the dev server. `npm run tauri:dev` does this for you. Signed builds need the
+the dev server. `npm run tauri:dev` does this for you. On Intel Macs it
+writes a stub instead and transcription stays hidden. Signed builds need the
 "Notey Local" certificate once: `bash scripts/setup-signing-certificate.sh`.
 
 ## Features
