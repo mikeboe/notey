@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-13 |
-| **Current Phase** | Implementation (Phase 2) |
+| **Current Phase** | Implementation (Phase 3) |
 | **Last Updated** | 2026-12-13 |
 | **Mode** | run through |
 
@@ -71,6 +71,9 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Accepted interim gaps: bare `[[` shows nothing until T3.1; `](` note rows lack titles until T2.1 | Closed within this branch before merge |
 | 2026-12-13 | Phase 1 completed | T1.1, T1.2 approved; T1.3 validation done; manual app checks deferred to T4.3 |
 | 2026-12-13 | T2.1 APPROVED (review round 2): cursor after following `)`, encoded file matching, escaped `\](` ignored | 117 tests |
+| 2026-12-13 | T2/T3 pick inserts a closing `)` when none follows | Phase 2 drift check: editor has no closeBrackets, so links stayed unclosed; consistent with `[[` producing a complete link (Class A; implemented with T3.2) |
+| 2026-12-13 | Accepted limits: nested balanced brackets in link text fall back to T3; cursor inside an existing target replaces only the part before the cursor | Same limits as INLINE_LINK and the previous `](` completion |
+| 2026-12-13 | Phase 2 drift check: PASS (2 WARN, 4 INFO spec text, fixed) | Phase 2 completed |
 
 ## Context
 

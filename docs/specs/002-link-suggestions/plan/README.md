@@ -93,7 +93,7 @@ Each phase is defined in a separate file. Every task is a vertical tracer bullet
 > **Tracking Principle**: Track logical units that produce verifiable outcomes. The TDD cycle is the method, not separate tracked items.
 
 - [x] [Phase 1: Ranked `[[` completion](phase-1.md)
-- [ ] [Phase 2: Link-text targets `[text](`](phase-2.md)
+- [x] [Phase 2: Link-text targets `[text](`](phase-2.md)
 - [ ] [Phase 3: Related notes and reference sections](phase-3.md)
 - [ ] [Phase 4: Sources picker and final validation](phase-4.md)
 

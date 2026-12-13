@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Link-text targets `[text](`"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 2
 ---
@@ -50,6 +50,6 @@ Delivers suggestions from the words of the link the writer is typing: `[the kick
 
   **Success**: The link text drives the suggestions and only the target is filled `[ref: requirements/Feature 3]` `[ref: solution/Acceptance Criteria › Editor]`
 
-- [ ] **T2.2 Phase Validation** `[activity: validate]` `[blocked_by: T2.1]`
+- [x] **T2.2 Phase Validation** `[activity: validate]` `[blocked_by: T2.1]`
 
   - Run all tests and `npm run build`. Re-check that `[[` (Phase 1) behaviour is unchanged. Verify against F3 AC2–AC7.

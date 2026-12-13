@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Related notes and reference sections"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 3
 ---
