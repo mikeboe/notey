@@ -2,11 +2,11 @@
  * Markdown editing helpers for CodeMirror: formatting shortcuts, table navigation,
  * link completion and URL paste. Kept free of React and app state.
  */
-import { EditorSelection, type Extension } from "@codemirror/state";
+import { EditorSelection, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
 import { EditorView, type KeyBinding } from "@codemirror/view";
 import { autocompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
-import { encodeLink } from "@/lib/okf";
-import { relativePath } from "@/lib/links";
+import { encodeLink, isMarkdown } from "@/lib/okf";
+import { relativePath, type NoteSuggestion } from "@/lib/links";
 import { cellAt, cellStart, emptyRow, formatTable, isTableRow, NEW_TABLE, splitRow } from "@/lib/table";
 
 // ---------------------------------------------------------------- formatting
@@ -149,21 +149,62 @@ export function insertTable(view: EditorView) {
 
 // ---------------------------------------------------------------- link completion
 
+/** What link completion may offer for the open note (built per completion request). */
 export interface LinkTargets {
-  /** Path of the note being edited. */
+  /** Workspace path of the note being edited. */
   from: string;
-  notes: { path: string; title: string }[];
-  /** All vault files (notes and attachments). */
+  /** Workspace path prefix of the note's vault (`""` in a single-vault window); shown paths drop it. */
+  prefix: string;
+  /** Notes of the note's vault ranked for `terms`, as workspace paths; never `from`. */
+  suggest(terms: string[]): NoteSuggestion[];
+  /** All files (notes and attachments) of the note's vault, as workspace paths. */
   files: string[];
 }
 
+/** A recognised link trigger and the document range a pick replaces. */
+export interface LinkTrigger {
+  /** `[[query`: becomes a standard Markdown link. */
+  kind: "wiki";
+  /** Start of `[[`. */
+  from: number;
+  /** End of the typed query (a following `]]` is swallowed as well). */
+  to: number;
+}
+
+const DETAIL_MAX = 40;
+
+/** Keeps the end of a long path, where the file name is. */
+function shortenLeft(path: string): string {
+  return path.length <= DETAIL_MAX ? path : `…${path.slice(path.length - DETAIL_MAX + 1)}`;
+}
+
+/** The single change a pick dispatches: `[Title](relative/path.md)` over the trigger, cursor after it. */
+export function linkInsertion(trigger: LinkTrigger, note: Pick<NoteSuggestion, "path" | "title">, from: string, state: EditorState): TransactionSpec {
+  const end = state.sliceDoc(trigger.to, trigger.to + 2) === "]]" ? trigger.to + 2 : trigger.to;
+  const insert = `[${note.title}](${encodeLink(relativePath(from, note.path))})`;
+  return { changes: { from: trigger.from, to: end, insert }, selection: { anchor: trigger.from + insert.length } };
+}
+
+/** Context lines of the options on screen, for the second row line (`addToOptions`). */
+const contexts = new WeakMap<Completion, string>();
+
+function renderContext(completion: Completion): Node | null {
+  const text = contexts.get(completion);
+  if (!text) return null;
+  const line = document.createElement("div");
+  line.className = "cm-completionContext";
+  line.textContent = text;
+  return line;
+}
+
 /**
- * Completes note links in two places:
- * - `[[query` becomes a standard Markdown link `[Title](relative/path.md)` (OKF uses no wikilinks);
- * - inside `](…` the relative path of any vault file is offered.
+ * The completion source behind `linkCompletion`, exported for tests:
+ * - `[[query` lists the ranked notes of the current vault and inserts `[Title](relative/path.md)`
+ *   (OKF uses no wikilinks);
+ * - inside `](…` the relative path of any file of the current vault is offered.
  */
-export function linkCompletion(targets: () => Promise<LinkTargets | null>): Extension {
-  async function source(ctx: CompletionContext): Promise<CompletionResult | null> {
+export function linkCompletionSource(targets: () => Promise<LinkTargets | null>) {
+  return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     const wiki = ctx.matchBefore(/\[\[[^\]\n]*$/);
     const path = wiki ? null : ctx.matchBefore(/\]\([^)\s]*$/);
     if (!wiki && !path) return null;
@@ -171,26 +212,24 @@ export function linkCompletion(targets: () => Promise<LinkTargets | null>): Exte
     if (!t || ctx.aborted) return null;
     if (wiki) {
       const start = wiki.from;
+      const notes = t.suggest([wiki.text.slice(2)]);
+      if (!notes.length) return null;
+      // With filter off CodeMirror keeps the options in array order (boost is ignored), so the ranking holds.
       return {
         from: start + 2,
-        filter: true,
-        options: t.notes
-          .filter((n) => n.path !== t.from)
-          .map(
-            (n): Completion => ({
-              label: n.title,
-              detail: n.path,
-              type: "text",
-              apply: (view, _c, _from, to) => {
-                const end = view.state.sliceDoc(to, to + 2) === "]]" ? to + 2 : to;
-                const insert = `[${n.title}](${encodeLink(relativePath(t.from, n.path))})`;
-                view.dispatch({ changes: { from: start, to: end, insert }, selection: { anchor: start + insert.length } });
-              },
-            }),
-          ),
+        filter: false,
+        options: notes.map((n): Completion => {
+          const option: Completion = {
+            label: n.title,
+            detail: shortenLeft(n.path.startsWith(t.prefix) ? n.path.slice(t.prefix.length) : n.path),
+            type: "text",
+            apply: (view, _c, _from, to) => view.dispatch(linkInsertion({ kind: "wiki", from: start, to }, n, t.from, view.state)),
+          };
+          if (n.context) contexts.set(option, n.context);
+          return option;
+        }),
       };
     }
-    const titles = new Map(t.notes.map((n) => [n.path, n.title]));
     return {
       from: path!.from + 2,
       filter: true,
@@ -198,9 +237,19 @@ export function linkCompletion(targets: () => Promise<LinkTargets | null>): Exte
         .filter((p) => p !== t.from)
         .map((p) => {
           const rel = relativePath(t.from, p);
-          return { label: rel, detail: titles.get(p), type: titles.has(p) ? "text" : "variable", apply: encodeLink(rel) };
+          return { label: rel, type: isMarkdown(p) ? "text" : "variable", apply: encodeLink(rel) };
         }),
     };
-  }
-  return autocompletion({ override: [source], icons: false, activateOnTyping: true });
+  };
+}
+
+/** Link completion for `[[` and `](` (see `linkCompletionSource`). */
+export function linkCompletion(targets: () => Promise<LinkTargets | null>): Extension {
+  return autocompletion({
+    override: [linkCompletionSource(targets)],
+    icons: false,
+    activateOnTyping: true,
+    activateOnTypingDelay: 50,
+    addToOptions: [{ render: renderContext, position: 90 }],
+  });
 }

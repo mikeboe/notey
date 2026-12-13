@@ -109,6 +109,11 @@ export function allDirs(tree: TreeNode[], prefix = ""): string[] {
   return out;
 }
 
+/** Every file path of the tree (notes and attachments). */
+export function allFiles(tree: TreeNode[]): string[] {
+  return tree.flatMap((n) => (n.is_dir ? allFiles(n.children) : [n.path]));
+}
+
 export function allMarkdown(tree: TreeNode[]): string[] {
   return tree.flatMap((n) => (n.is_dir ? allMarkdown(n.children) : isMarkdown(n.path) ? [n.path] : []));
 }

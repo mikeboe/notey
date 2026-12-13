@@ -61,6 +61,14 @@ const theme = EditorView.theme({
     color: "var(--color-accent-foreground)",
   },
   ".cm-completionDetail": { marginLeft: "12px", fontStyle: "normal", fontSize: "11px", opacity: "0.6" },
+  ".cm-completionContext": {
+    fontSize: "11px",
+    opacity: "0.6",
+    maxWidth: "36em",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  },
   ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "600" },
 });
 

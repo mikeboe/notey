@@ -448,7 +448,7 @@ describe("suggestNotes", () => {
     console.info(`suggestNotes 2,000 notes: cold ${cold.toFixed(1)} ms, rebuild ${rebuild.toFixed(1)} ms, median ${median.toFixed(2)} ms, p95 ${p95.toFixed(2)} ms`);
     expect(median).toBeLessThanOrEqual(20);
     expect(p95).toBeLessThanOrEqual(50);
-    // SDD target is 150 ms; YAML parsing alone takes ~75–110 ms here, so the gate leaves headroom for loaded CI.
+    // SDD cold-build target is 300 ms; the 500 ms cold bound also covers JIT and YAML warm-up on a fresh process.
     expect(rebuild).toBeLessThanOrEqual(300);
     expect(cold).toBeLessThanOrEqual(500);
   });

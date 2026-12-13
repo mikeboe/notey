@@ -65,6 +65,8 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Cold index build target relaxed from 150 ms to 300 ms; per-note record cache keyed by text | Measured ~150 ms (YAML parse dominates, shared parser out of scope); the cache re-parses only changed notes, so the cold build happens once per session (Class A) |
 | 2026-12-13 | Parsed-record cache lives in S1 (by path + text); S4 only scopes and overlays buffers; unparseable note is skipped | T1.1 review: avoids two caches doing the same job (Class A, SDD updated) |
 | 2026-12-13 | T1.1 APPROVED (review round 2) | 91 tests, warm suggest ~9 ms median on 2,000 notes |
+| 2026-12-13 | S4 unmemoised per request (snapshot of `docs`), extra `prefix` field; S1 gets optional `scope` so caches of different vaults don't evict each other; ordering relies on `filter: false` array order, not boost | T1.2 review findings (Class A, SDD updated) |
+| 2026-12-13 | T1.2 APPROVED; follow-ups (per-vault cache scope, boost removed) applied | 102 tests; manual app checks deferred to T4.3 (no browser in this run) |
 
 ## Context
 

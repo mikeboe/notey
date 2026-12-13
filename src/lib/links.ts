@@ -247,6 +247,8 @@ export interface SuggestQuery {
   /** Alternatives: all words of a term must match, scores of matching terms add up. */
   terms: string[];
   limit?: number;
+  /** Cache scope of `files` (the vault's workspace prefix); records of other scopes are kept. */
+  scope?: string;
 }
 
 const EDGE_PUNCT = /^\p{P}+|\p{P}+$/gu;
@@ -276,10 +278,21 @@ interface NoteRecord {
   fields: [string, number][];
 }
 
-/** Records by path, reused while the note text is unchanged (the vault cache reuses its strings). */
-const records = new Map<string, { text: string; record: NoteRecord }>();
+type RecordCache = Map<string, { text: string; record: NoteRecord }>;
 
-function noteRecord(path: string, text: string): NoteRecord {
+/**
+ * Records per scope (one per vault), then by path, reused while the note text is unchanged
+ * (the vault cache reuses its strings). Scopes keep vaults with equal relative paths apart.
+ */
+const scopes = new Map<string, RecordCache>();
+
+function recordCache(scope: string): RecordCache {
+  let cache = scopes.get(scope);
+  if (!cache) scopes.set(scope, (cache = new Map()));
+  return cache;
+}
+
+function noteRecord(records: RecordCache, path: string, text: string): NoteRecord {
   const cached = records.get(path);
   if (cached && cached.text === text) return cached.record;
   const { data, body } = splitFrontmatter(text);
@@ -306,8 +319,8 @@ function noteRecord(path: string, text: string): NoteRecord {
   return record;
 }
 
-/** Drops cached records of notes no longer in `files` once the cache has grown well past it. */
-function pruneRecords(files: Map<string, string>) {
+/** Drops a scope's records of notes no longer in `files` once that scope has grown well past it. */
+function pruneRecords(records: RecordCache, files: Map<string, string>) {
   if (records.size <= files.size * 2 + 100) return;
   for (const path of records.keys()) if (!files.has(path)) records.delete(path);
 }
@@ -376,11 +389,12 @@ export function suggestNotes(files: Map<string, string>, q: SuggestQuery): NoteS
   if (!terms.length) return [];
   const phrases = terms.map((ws) => ws.join(" "));
   const allWords = [...new Set(terms.flat())];
+  const records = recordCache(q.scope ?? "");
   const out: { s: NoteSuggestion; matched: number }[] = [];
   for (const [path, text] of files) {
     if (path === q.from || !isMarkdown(path)) continue;
     try {
-      const r = noteRecord(path, text);
+      const r = noteRecord(records, path, text);
       let score = 0;
       let matched = 0;
       for (const ws of terms) {
@@ -402,10 +416,10 @@ export function suggestNotes(files: Map<string, string>, q: SuggestQuery): NoteS
       if (phrases.some((p) => r.titleKey.startsWith(p))) score += TITLE_PREFIX_BONUS;
       out.push({ s: { path, title: r.title, context: contextLine(r, allWords), score }, matched });
     } catch {
-      // A note that cannot be read is skipped rather than breaking the list.
+      // A note whose record cannot be built is skipped rather than breaking the list.
     }
   }
-  pruneRecords(files);
+  pruneRecords(records, files);
   out.sort(
     (a, b) =>
       b.matched - a.matched ||

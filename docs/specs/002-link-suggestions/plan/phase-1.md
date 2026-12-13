@@ -53,7 +53,7 @@ Delivers keyword-ranked `[[` completion in the running app: typing `[[acme prici
 
   **Success**: Ranking tests and the top-3 test set pass `[ref: requirements/Feature 1]` `[ref: solution/Quality Requirements; lines: 532-542]`
 
-- [ ] **T1.2 `[[` uses the ranking, scoped to the current vault** `[activity: frontend-ui]` `[blocked_by: T1.1]`
+- [x] **T1.2 `[[` uses the ranking, scoped to the current vault** `[activity: frontend-ui]` `[blocked_by: T1.1]`
 
   **Slice**: In the app, `[[acme pricing` shows the ranked notes of the current vault with title, path and context line; Enter inserts `[Title](relative.md)` exactly as today `[ref: requirements/Feature 3; lines: 128-137]`
 
