@@ -168,6 +168,49 @@ pub enum NoticeCode {
     Interrupted,
 }
 
+/// Output of `notey-recorder download` and `notey-recorder delete`: one
+/// JSON object per line on stdout (no `hello`; these subcommands are not
+/// protocol mode). `download` sends `progress` (also while it waits for
+/// another process's download of the same model) and ends with `done`,
+/// `cancelled` or `failed`; `delete` sends `done` or `failed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "event",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ModelEvent {
+    Progress {
+        received: u64,
+        total: u64,
+    },
+    /// `download`: the model is present and verified. `delete`: its files
+    /// are gone.
+    Done,
+    /// `download` only: stdin closed; the `.part` is kept for a resume.
+    Cancelled,
+    Failed {
+        code: ModelFailure,
+        /// Technical detail for the log, not for the user.
+        detail: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelFailure {
+    #[serde(rename = "UNKNOWN_MODEL")]
+    UnknownModel,
+    /// Network, HTTP or verification failure after the retries.
+    #[serde(rename = "DOWNLOAD_FAILED")]
+    DownloadFailed,
+    /// `delete`: another process is downloading the model.
+    #[serde(rename = "MODEL_BUSY")]
+    Busy,
+    /// A local file system error in the models directory.
+    #[serde(rename = "IO_FAILED")]
+    Io,
+}
+
 /// Serializes one message as a single `\n`-terminated JSON line.
 ///
 /// # Errors

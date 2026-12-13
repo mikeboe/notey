@@ -70,6 +70,9 @@ pub fn run() {
             transcription::transcription_recover,
             transcription::transcription_discard,
             transcription::transcription_retry_download,
+            transcription::transcription_model_download,
+            transcription::transcription_model_cancel,
+            transcription::transcription_model_delete,
             transcription::transcription_confirm_quit,
         ])
         .build(tauri::generate_context!())

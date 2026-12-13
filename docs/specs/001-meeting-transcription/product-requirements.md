@@ -140,6 +140,10 @@ None. Notey is a personal tool in this phase; the downstream agent is a consumer
   - [ ] Given the model is not downloaded, When the user starts transcription, Then capture starts immediately, the download shows progress, and the backlog is transcribed once the download finishes
   - [ ] Given Settings → Transcription, When the user opens it, Then the model choice (Cohere Transcribe 2 default, Cohere Transcribe 2 Nano) and the download state of each are shown
   - [ ] Given the download fails (network), When it fails, Then the user sees the error with a retry action and the captured audio is kept until transcription succeeds or the user cancels
+  - [ ] Given Settings → Transcription, When a model is not downloaded, Then it can be downloaded there with progress (MB received of total and %) and cancelled; a later download resumes the cancelled one; the download goes on when Settings is closed, and every window shows the same state
+  - [ ] Given a downloaded model, When no transcription uses it, Then Settings can delete it to free disk space (Delete is disabled for the running session's model)
+  - [ ] Given a Settings download fails, When it fails, Then its row shows the error in plain words with Retry
+  - [ ] Given a model is being downloaded (from Settings or by a session), When a transcription or another download needs the same model, Then it waits for that download instead of downloading it a second time
 
 #### Feature 7: Permissions
 - **User Story:** As the consultant, I want clear guidance when macOS permissions are missing, so that I am never left with a silently empty transcript.

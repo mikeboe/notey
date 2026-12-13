@@ -272,7 +272,14 @@ export const transcription = {
   /** Resolves once `stop` is sent; the end arrives as `finished` or `error`. */
   stop: () => call<void>("transcription_stop"),
   status: async (): Promise<TranscriptionStatus | null> => parseTranscriptionStatus(await call<unknown>("transcription_status")) ?? null,
+  /** The models with their backend state: downloaded, a running Settings download, the last failure. */
   models: async () => parseModels(await call<unknown>("transcription_models")),
+  /** Starts a Settings download in the backend (joined if it runs); progress arrives as `transcription://model`. */
+  downloadModel: (modelId: string) => call<void>("transcription_model_download", { modelId }),
+  /** Cancels a Settings download; the partial file stays, so the next download resumes. */
+  cancelModelDownload: (modelId: string) => call<void>("transcription_model_cancel", { modelId }),
+  /** Deletes a downloaded model; refused (MODEL_IN_USE, MODEL_BUSY) while a session or download uses it. */
+  deleteModel: (modelId: string) => call<void>("transcription_model_delete", { modelId }),
   /** Interrupted sessions left in the sessions folder (not the running one), recoverable first. */
   pendingSessions: async (): Promise<PendingSession[]> => parsePendingSessions(await call<unknown>("transcription_pending_sessions")),
   /** Finishes an interrupted session as the running session; resolves once it started. */

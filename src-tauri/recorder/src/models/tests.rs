@@ -764,3 +764,170 @@ fn drop_then_range_not_satisfiable_cycle_terminates() {
     );
     assert_eq!(server.seen().len(), 4);
 }
+
+// ---------------------------------------------------------------------------
+// One writer per model across processes (the `.lock` file)
+
+/// Holds the model's lock as another process would (flock on its own open
+/// file description).
+fn hold_lock(dir: &Path) -> File {
+    fs::create_dir_all(dir).expect("dir");
+    let file = File::create(dir.join(format!("{FILE}.lock"))).expect("lock file");
+    file.lock().expect("lock");
+    file
+}
+
+#[test]
+fn ensure_waits_for_another_writer_and_reports_its_progress() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = content();
+    let server = TestServer::start(data.clone(), vec![Reply::Serve]);
+    let store = store(dir.path(), &server, &data);
+    let held = hold_lock(dir.path());
+    // The other writer's download so far.
+    fs::write(dir.path().join(format!("{FILE}.part")), &data[..1000]).expect("part");
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let waiter = {
+        let store = store.clone();
+        let calls = Arc::clone(&calls);
+        thread::spawn(move || {
+            store.ensure(
+                ID,
+                |received, total| calls.lock().expect("calls").push((received, total)),
+                &never(),
+            )
+        })
+    };
+    thread::sleep(Duration::from_millis(400));
+    assert!(server.seen().is_empty(), "no second writer on the .part");
+    assert!(
+        calls
+            .lock()
+            .expect("calls")
+            .contains(&(1000, data.len() as u64)),
+        "the waiter shows the other writer's progress"
+    );
+    // The other writer finishes: the verified file appears, the lock goes.
+    fs::write(dir.path().join(FILE), &data).expect("final");
+    fs::remove_file(dir.path().join(format!("{FILE}.part"))).expect("rm part");
+    drop(held);
+
+    let path = waiter.join().expect("join").expect("present");
+    assert_eq!(path, dir.path().join(FILE));
+    assert!(server.seen().is_empty(), "nothing downloaded twice");
+}
+
+#[test]
+fn ensure_resumes_the_part_when_the_other_writer_was_cancelled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = content();
+    let server = TestServer::start(data.clone(), vec![Reply::Serve]);
+    let store = store(dir.path(), &server, &data);
+    let held = hold_lock(dir.path());
+    fs::write(dir.path().join(format!("{FILE}.part")), &data[..1000]).expect("part");
+
+    let waiter = {
+        let store = store.clone();
+        thread::spawn(move || store.ensure(ID, |_, _| {}, &never()))
+    };
+    thread::sleep(Duration::from_millis(200));
+    drop(held);
+
+    let path = waiter.join().expect("join").expect("downloaded");
+    assert_eq!(fs::read(path).expect("read"), data);
+    assert_eq!(server.seen()[0].range.as_deref(), Some("bytes=1000-"));
+}
+
+#[test]
+fn cancel_while_waiting_for_the_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = content();
+    let server = TestServer::start(data.clone(), vec![Reply::Serve]);
+    let store = store(dir.path(), &server, &data);
+    let _held = hold_lock(dir.path());
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let waiter = {
+        let cancel = Arc::clone(&cancel);
+        thread::spawn(move || store.ensure(ID, |_, _| {}, &cancel))
+    };
+    thread::sleep(Duration::from_millis(200));
+    cancel.store(true, Ordering::Relaxed);
+
+    let err = waiter.join().expect("join").expect_err("cancelled");
+    assert!(matches!(err, ModelError::Cancelled { .. }), "{err:?}");
+    assert!(server.seen().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Delete
+
+#[test]
+fn delete_removes_the_file_and_the_part() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = content();
+    let server = TestServer::start(data.clone(), vec![Reply::Serve]);
+    let store = store(dir.path(), &server, &data);
+    fs::write(dir.path().join(FILE), &data).expect("final");
+    fs::write(dir.path().join(format!("{FILE}.part")), b"x").expect("part");
+
+    store.delete(ID).expect("deleted");
+
+    assert!(!dir.path().join(FILE).exists());
+    assert!(!dir.path().join(format!("{FILE}.part")).exists());
+    assert!(!store.list()[0].downloaded);
+}
+
+#[test]
+fn delete_of_a_missing_model_or_dir_is_fine() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = content();
+    let server = TestServer::start(data.clone(), vec![Reply::Serve]);
+    store(&dir.path().join("missing"), &server, &data)
+        .delete(ID)
+        .expect("nothing to delete");
+    assert!(!dir.path().join("missing").exists(), "not created");
+    store(dir.path(), &server, &data)
+        .delete(ID)
+        .expect("nothing to delete");
+}
+
+#[test]
+fn delete_refuses_while_a_download_holds_the_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = content();
+    let server = TestServer::start(data.clone(), vec![Reply::Serve]);
+    let store = store(dir.path(), &server, &data);
+    let _held = hold_lock(dir.path());
+    fs::write(dir.path().join(format!("{FILE}.part")), b"x").expect("part");
+
+    let err = store.delete(ID).expect_err("busy");
+
+    assert!(
+        matches!(err, ModelError::Busy { ref id } if id == ID),
+        "{err:?}"
+    );
+    assert!(dir.path().join(format!("{FILE}.part")).exists());
+}
+
+#[test]
+fn delete_rejects_unknown_ids() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err = ModelStore::new(dir.path())
+        .delete("nope")
+        .expect_err("unknown");
+    assert!(matches!(err, ModelError::UnknownModel(_)), "{err:?}");
+}
+
+#[test]
+fn the_lock_file_does_not_count_as_a_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = content();
+    let server = TestServer::start(data.clone(), vec![Reply::Serve]);
+    let store = store(dir.path(), &server, &data);
+    store.ensure(ID, |_, _| {}, &never()).expect("download");
+    assert!(dir.path().join(format!("{FILE}.lock")).exists());
+    assert_eq!(store.list().len(), 1);
+    assert!(store.list()[0].downloaded);
+}

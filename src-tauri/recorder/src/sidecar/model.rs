@@ -87,7 +87,7 @@ impl ModelSource {
     }
 
     /// The store for `models_dir`.
-    pub(super) fn store(&self, models_dir: &Path) -> ModelStore {
+    pub fn store(&self, models_dir: &Path) -> ModelStore {
         let store = match &self.catalog {
             Some(catalog) => ModelStore::with_catalog(models_dir, catalog.clone()),
             None => ModelStore::new(models_dir),

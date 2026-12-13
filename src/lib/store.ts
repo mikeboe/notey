@@ -24,7 +24,10 @@ import {
   transcriptName,
   transcriptionOptions,
   windowPathOf,
+  withModelState,
   TRANSCRIPTION_DEFAULTS,
+  type ModelInfo,
+  type ModelState,
   type TranscriptionSettings,
   type TranscriptionEvent,
   type TranscriptionState,
@@ -262,6 +265,14 @@ interface AppState {
   loadPendingTranscriptions(): Promise<void>;
   /** The launch offer for `sessionId` was closed: not offered again until the next launch. */
   dismissPendingTranscription(sessionId: string): void;
+  /** Lists the models with their backend state into `transcription.models` (null when the listing fails). */
+  loadTranscriptionModels(): Promise<void>;
+  /** Settings → Transcription: starts (or joins) a model download in the backend. Resolves with the error, if any. */
+  downloadTranscriptionModel(modelId: string): Promise<TranscriptionError | null>;
+  /** Cancels a model download; its partial file is kept for a resume. Resolves with the error, if any. */
+  cancelTranscriptionModelDownload(modelId: string): Promise<TranscriptionError | null>;
+  /** Deletes a downloaded model. Resolves with the error, if any (e.g. MODEL_IN_USE). */
+  deleteTranscriptionModel(modelId: string): Promise<TranscriptionError | null>;
 }
 
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -279,6 +290,14 @@ let sourceLookedUp: string | null = null;
  */
 let sessionEvents = 0;
 const SNAPSHOT_EVENTS: ReadonlySet<TranscriptionEvent["kind"]> = new Set(["state", "finished", "error", "discarded"]);
+/**
+ * `transcription://model` events received while `transcription_models` listings are in flight, one
+ * buffer per listing: each event carries a model's full state and is newer than (or as new as) a
+ * listing still in flight, so it is applied on top of that listing when it arrives.
+ */
+const modelEventsDuringListing = new Set<ModelState[]>();
+/** Counts listings; only the latest one's reply is applied (an older one may resolve last). */
+let modelListingSeq = 0;
 /** Attempts to get a pending list no event made stale before it arrived (then: none this launch). */
 const PENDING_ATTEMPTS = 3;
 
@@ -1212,9 +1231,50 @@ export const useApp = create<AppState>((set, get) => {
       get().transcriptionEvent({ kind: "state", status });
     },
 
+    async loadTranscriptionModels() {
+      const seq = ++modelListingSeq;
+      const buffered: ModelState[] = [];
+      modelEventsDuringListing.add(buffered);
+      let listed: ModelInfo[] | null;
+      try {
+        listed = await transcription.models();
+      } catch (e) {
+        console.warn("notey: cannot list transcription models:", parseTranscriptionError(e));
+        listed = null;
+      } finally {
+        modelEventsDuringListing.delete(buffered);
+      }
+      // A newer listing was requested meanwhile: its reply (with its own events) wins.
+      if (seq !== modelListingSeq) return;
+      const models = listed && buffered.reduce<ModelInfo[]>(withModelState, listed);
+      set({ transcription: { ...get().transcription, models } });
+    },
+
+    async downloadTranscriptionModel(modelId) {
+      return transcription.downloadModel(modelId).then(
+        () => null,
+        (e: unknown) => parseTranscriptionError(e),
+      );
+    },
+
+    async cancelTranscriptionModelDownload(modelId) {
+      return transcription.cancelModelDownload(modelId).then(
+        () => null,
+        (e: unknown) => parseTranscriptionError(e),
+      );
+    },
+
+    async deleteTranscriptionModel(modelId) {
+      return transcription.deleteModel(modelId).then(
+        () => null,
+        (e: unknown) => parseTranscriptionError(e),
+      );
+    },
+
     transcriptionEvent(e) {
       // Levels arrive at up to 10 Hz: rendered throttled, and never into a later session.
       if (e.kind === "level") return levelUpdates.push(e);
+      if (e.kind === "model") for (const buffered of modelEventsDuringListing) buffered.push(e.state);
       if (SNAPSHOT_EVENTS.has(e.kind)) sessionEvents++;
       if (e.kind === "state" && e.status?.sessionId !== get().transcription.session?.sessionId) levelUpdates.cancel();
       const locate = (absolute: string) => windowPathOf(get().vaults, absolute);

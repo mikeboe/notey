@@ -42,6 +42,9 @@ tempfile = "3"
 # Writes the spool WAVs of pending-session fixtures in
 # src/transcription/tests.rs.
 hound = "3.5"
+# The test model catalog's hash in src/transcription/tests.rs; the
+# recorder's sha2, already in the lockfile.
+sha2 = "0.10.9"
 
 
 # Profiles apply to the whole workspace (Cargo ignores them in members).

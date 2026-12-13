@@ -135,6 +135,7 @@ const status = (over: Partial<TranscriptionStatus> = {}): TranscriptionStatus =>
   phase: "starting",
   backlogSeconds: 0,
   streams: { me: true, them: false },
+  model: "cohere-transcribe-2.0",
   ...over,
 });
 const locate = (abs: string) => windowPathOf([{ root: "/v", prefix: "" }], abs);

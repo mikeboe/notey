@@ -9,12 +9,13 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { currentVault, useApp, type Settings, type SettingsTab, type Vault } from "@/lib/store";
-import { fs, gitApi, openWindow, transcription } from "@/lib/backend";
+import { fs, gitApi, openWindow } from "@/lib/backend";
 import { pickAndOpenFolder } from "@/lib/openFolder";
 import { Textarea } from "@/components/ui/textarea";
-import { isTranscriptionModel, modelChoices, transcriptionOptions, type ModelChoice, type ModelInfo } from "@/lib/transcription";
+import { isTranscriptionModel, modelChoices, transcriptionOptions, type ModelChoice } from "@/lib/transcription";
 import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
 import { COMMANDS } from "./CommandPalette";
+import { TranscriptionModels } from "./TranscriptionModels";
 
 /** Settings → Transcription wording (checked by the wording test with the rest of the feature). */
 const TT = TRANSCRIPTION_TEXT.settings;
@@ -437,30 +438,17 @@ function modelState(c: ModelChoice): string {
 }
 
 /**
- * Model and echo cancellation for the next transcription (the running one keeps its own).
- * Values shown are the effective ones (`transcriptionOptions`), so an invalid stored value shows its default.
+ * Model and echo cancellation for the next transcription (the running one keeps its own), and the
+ * models' downloads. Values shown are the effective ones (`transcriptionOptions`), so an invalid
+ * stored value shows its default.
  */
 function TranscriptionSection() {
   const settings = useApp((s) => s.settings);
   const update = useApp((s) => s.updateSettings);
   const { model, echoCancellation } = transcriptionOptions(settings);
-  // Re-list when a session changes phase: a model download may have finished meanwhile.
-  const phase = useApp((s) => s.transcription.session?.phase ?? null);
   // undefined while loading, null when the listing failed (MODELS_FAILED): the choice still works.
-  const [listing, setListing] = useState<ModelInfo[] | null | undefined>(undefined);
-  useEffect(() => {
-    let live = true;
-    transcription.models().then(
-      (m) => live && setListing(m),
-      (e: unknown) => {
-        console.warn("notey: cannot list transcription models:", e);
-        if (live) setListing(null);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [phase]);
+  // Listed (and kept live) by `TranscriptionModels` below.
+  const listing = useApp((s) => s.transcription.models);
   const choices = modelChoices(listing ?? null);
   const selected = choices.find((c) => c.id === model);
   return (
@@ -490,6 +478,9 @@ function TranscriptionSection() {
           </Select>
         </div>
         <p className="text-xs text-muted-foreground">{TT.modelHint}</p>
+      </Section>
+      <Section title={TT.modelsTitle} description={TT.modelsDescription}>
+        <TranscriptionModels />
       </Section>
       <Section title={TT.audioTitle}>
         <SwitchRow

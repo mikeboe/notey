@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 
 use super::quit::QuitChoice;
 use super::supervisor::{
-    DiscardedPayload, DownloadPayload, ErrorNotice, ErrorPayload, FinishedPayload, LevelPayload,
-    NoticeKind, NoticePayload, StartRequest, StartResponse, Status, Streams, SupervisorEvent,
+    DiscardedPayload, DownloadPayload, DownloadProgress, ErrorNotice, ErrorPayload,
+    FinishedPayload, LevelPayload, ModelFailurePayload, ModelInfo, ModelState, NoticeKind,
+    NoticePayload, StartRequest, StartResponse, Status, Streams, SupervisorEvent,
     TranscriptionError,
 };
 use super::{QUIT_REQUESTED, quit_requested_payload};
@@ -27,6 +28,8 @@ const FIXTURE: &str = "src/transcription/fixtures/wire.json";
 const SESSION_ID: &str = "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10";
 const TRANSCRIPT: &str = "/Users/me/vault/transcripts/2026-12-12 1430 Weekly.md";
 const STARTED_AT: &str = "2026-12-12T14:30:00+01:00";
+const MODEL: &str = "cohere-transcribe-2.0";
+const NANO: &str = "cohere-transcribe-2.0-nano";
 
 fn to_value<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("serializable")
@@ -43,6 +46,16 @@ fn status(phase: Phase) -> Status {
             me: true,
             them: true,
         },
+        model: MODEL.to_owned(),
+    }
+}
+
+fn download_failed() -> ModelFailurePayload {
+    ModelFailurePayload {
+        code: "DOWNLOAD_FAILED".to_owned(),
+        detail: Some(
+            "download of cohere-transcribe-2.0-nano failed after 4 attempt(s): HTTP 503".to_owned(),
+        ),
     }
 }
 
@@ -158,6 +171,27 @@ fn events() -> Vec<SupervisorEvent> {
         SupervisorEvent::Discarded(DiscardedPayload {
             session_id: SESSION_ID.to_owned(),
         }),
+        SupervisorEvent::Model(ModelState {
+            id: NANO.to_owned(),
+            downloaded: false,
+            download: Some(DownloadProgress {
+                received: 104_857_600,
+                total: 527_797_280,
+            }),
+            error: None,
+        }),
+        SupervisorEvent::Model(ModelState {
+            id: NANO.to_owned(),
+            downloaded: true,
+            download: None,
+            error: None,
+        }),
+        SupervisorEvent::Model(ModelState {
+            id: NANO.to_owned(),
+            downloaded: false,
+            download: None,
+            error: Some(download_failed()),
+        }),
     ];
     for event in &events {
         match event {
@@ -167,10 +201,40 @@ fn events() -> Vec<SupervisorEvent> {
             | SupervisorEvent::Download(_)
             | SupervisorEvent::Finished(_)
             | SupervisorEvent::Error(_)
-            | SupervisorEvent::Discarded(_) => {}
+            | SupervisorEvent::Discarded(_)
+            | SupervisorEvent::Model(_) => {}
         }
     }
     events
+}
+
+/// A listing with each state of a model: downloaded, downloading, failed.
+fn models() -> Vec<ModelInfo> {
+    let info = |id: &str, name: &str, bytes| ModelInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        bytes,
+        downloaded: false,
+        download: None,
+        error: None,
+    };
+    vec![
+        ModelInfo {
+            downloaded: true,
+            ..info(MODEL, "Cohere Transcribe 2", 2_352_361_856)
+        },
+        ModelInfo {
+            download: Some(DownloadProgress {
+                received: 104_857_600,
+                total: 527_797_280,
+            }),
+            ..info(NANO, "Cohere Transcribe 2 Nano", 527_797_280)
+        },
+        ModelInfo {
+            error: Some(download_failed()),
+            ..info(NANO, "Cohere Transcribe 2 Nano", 527_797_280)
+        },
+    ]
 }
 
 /// The contract as the backend produces it now.
@@ -224,6 +288,19 @@ fn contract() -> Value {
             },
             "transcription_confirm_quit": {
                 "args": [{ "choice": "stop_and_finish" }, { "choice": "cancel" }],
+            },
+            "transcription_models": {
+                "args": {},
+                "ok": to_value(&models()),
+            },
+            "transcription_model_download": { "args": { "modelId": NANO } },
+            "transcription_model_cancel": { "args": { "modelId": NANO } },
+            "transcription_model_delete": {
+                "args": { "modelId": NANO },
+                "err": [
+                    to_value(&TranscriptionError::new("MODEL_IN_USE", None)),
+                    to_value(&TranscriptionError::new("MODEL_BUSY", None)),
+                ],
             },
         },
         "enums": {
@@ -279,4 +356,17 @@ fn the_fixtures_command_args_deserialize_as_the_backend_expects() {
         .map(|args| serde_json::from_value(args["choice"].clone()).expect("a quit choice"))
         .collect();
     assert_eq!(choices, [QuitChoice::StopAndFinish, QuitChoice::Cancel]);
+    // The model commands take `modelId` (Tauri maps it to `model_id`).
+    for command in [
+        "transcription_model_download",
+        "transcription_model_cancel",
+        "transcription_model_delete",
+    ] {
+        let args = commands[command]["args"].as_object().expect("args");
+        assert_eq!(args.keys().collect::<Vec<_>>(), ["modelId"], "{command}");
+    }
+    // The listing round-trips through the type the sidecar's output is read into.
+    let listed: Vec<ModelInfo> =
+        serde_json::from_value(commands["transcription_models"]["ok"].clone()).expect("listing");
+    assert_eq!(listed, models());
 }

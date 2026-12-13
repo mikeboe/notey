@@ -241,3 +241,51 @@ fn phase_and_status_spelling() {
         json!({"event": "finished", "status": "recovered"})
     );
 }
+
+#[test]
+fn model_events_of_the_download_and_delete_subcommands() {
+    use notey_recorder_protocol::{ModelEvent, ModelFailure};
+    let cases = [
+        (
+            ModelEvent::Progress {
+                received: 5,
+                total: 10,
+            },
+            json!({"event": "progress", "received": 5, "total": 10}),
+        ),
+        (ModelEvent::Done, json!({"event": "done"})),
+        (ModelEvent::Cancelled, json!({"event": "cancelled"})),
+        (
+            ModelEvent::Failed {
+                code: ModelFailure::DownloadFailed,
+                detail: "HTTP 404".to_owned(),
+            },
+            json!({"event": "failed", "code": "DOWNLOAD_FAILED", "detail": "HTTP 404"}),
+        ),
+    ];
+    for (event, wire) in cases {
+        assert_eq!(to_value(&event), wire);
+        assert_eq!(
+            decode_line::<ModelEvent>(&encode_line(&event).expect("encode")).expect("decode"),
+            event
+        );
+    }
+    let codes: Vec<Value> = [
+        ModelFailure::UnknownModel,
+        ModelFailure::DownloadFailed,
+        ModelFailure::Busy,
+        ModelFailure::Io,
+    ]
+    .iter()
+    .map(to_value)
+    .collect();
+    assert_eq!(
+        codes,
+        [
+            json!("UNKNOWN_MODEL"),
+            json!("DOWNLOAD_FAILED"),
+            json!("MODEL_BUSY"),
+            json!("IO_FAILED")
+        ]
+    );
+}

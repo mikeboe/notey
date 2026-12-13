@@ -355,6 +355,8 @@ fn config(app: &AppHandle, program: PathBuf) -> Option<SidecarConfig> {
         hello_timeout: Duration::from_secs(10),
         start_timeout: Duration::from_secs(120),
         models_timeout: Duration::from_secs(30),
+        model_args: Vec::new(),
+        cancel_grace: Duration::from_secs(5),
     })
 }
 
@@ -428,6 +430,36 @@ pub async fn transcription_discard(
 ) -> Result<(), TranscriptionError> {
     let supervisor = state.supervisor()?;
     blocking(move || supervisor.discard(&session_id)).await
+}
+
+/// Downloads a model from Settings, in the background (`transcription://model`).
+#[tauri::command]
+pub async fn transcription_model_download(
+    state: State<'_, TranscriptionState>,
+    model_id: String,
+) -> Result<(), TranscriptionError> {
+    let supervisor = state.supervisor()?;
+    blocking(move || supervisor.download_model(&model_id)).await
+}
+
+/// Cancels a Settings download; its `.part` stays for a resume.
+#[tauri::command]
+pub async fn transcription_model_cancel(
+    state: State<'_, TranscriptionState>,
+    model_id: String,
+) -> Result<(), TranscriptionError> {
+    let supervisor = state.supervisor()?;
+    blocking(move || supervisor.cancel_download(&model_id)).await
+}
+
+/// Deletes a downloaded model unless a session or download uses it.
+#[tauri::command]
+pub async fn transcription_model_delete(
+    state: State<'_, TranscriptionState>,
+    model_id: String,
+) -> Result<(), TranscriptionError> {
+    let supervisor = state.supervisor()?;
+    blocking(move || supervisor.delete_model(&model_id)).await
 }
 
 #[tauri::command]

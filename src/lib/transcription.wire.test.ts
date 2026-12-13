@@ -13,6 +13,7 @@ import {
   NOTICE_CODES,
   TRANSCRIPTION_DEFAULTS,
   TRANSCRIPTION_EVENTS,
+  parseModels,
   parseStartResponse,
   parseTranscriptionError,
   parseTranscriptionEvent,
@@ -67,6 +68,8 @@ const enums = rec(wire.enums, "enums");
 const start = rec(commands.transcription_start, "transcription_start");
 const status = rec(commands.transcription_status, "transcription_status");
 const confirmQuit = rec(commands.transcription_confirm_quit, "transcription_confirm_quit");
+const modelsCmd = rec(commands.transcription_models, "transcription_models");
+const modelCommands = ["transcription_model_download", "transcription_model_cancel", "transcription_model_delete"] as const;
 
 const payloads = (event: string) => arr(events[event], event);
 const keys = (v: unknown) => Object.keys(rec(v, "args")).sort();
@@ -191,6 +194,19 @@ describe("wire.json events", () => {
     }
   });
 
+  it("model: every payload parses and replaces the model's state in a loaded listing", () => {
+    const listing = parseModels(modelsCmd.ok);
+    for (const payload of payloads("transcription://model")) {
+      const p = rec(payload, "model");
+      const e = parsed("transcription://model", payload);
+      expect(e).toEqual({ kind: "model", state: p });
+      const s = reduceTranscription({ ...EMPTY_TRANSCRIPTION, models: listing }, e, locate);
+      const m = s.models?.find((x) => x.id === p.id);
+      expect(m).toMatchObject(p);
+      expect(Object.keys(m ?? {}).sort()).toEqual([...Object.keys(p), "name", "bytes"].sort());
+    }
+  });
+
   it("quit-requested: the frontend subscribes to it and ignores the (empty) payload", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
     windowListen.mockResolvedValue(() => {});
@@ -295,6 +311,34 @@ describe("wire.json commands", () => {
     for (const [cmd, args] of invoke.mock.calls) {
       expect(cmd).toBe("transcription_status");
       expect(keys(args)).toEqual(keys(status.args));
+    }
+  });
+
+  it("transcription_models: every entry of ok parses (downloaded, downloading, failed)", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const { transcription } = await import("./backend");
+    const ok = arr(modelsCmd.ok, "transcription_models.ok");
+    invoke.mockResolvedValue(ok);
+    await expect(transcription.models()).resolves.toEqual(ok);
+    expect(invoke.mock.calls[0]?.[0]).toBe("transcription_models");
+    expect(keys(invoke.mock.calls[0]?.[1] ?? {})).toEqual(keys(modelsCmd.args));
+  });
+
+  it("model commands: send the fixture's args; delete's errs parse", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const { transcription } = await import("./backend");
+    invoke.mockResolvedValue(null);
+    const send = { transcription_model_download: transcription.downloadModel, transcription_model_cancel: transcription.cancelModelDownload, transcription_model_delete: transcription.deleteModel };
+    for (const cmd of modelCommands) {
+      const fixtureArgs = rec(rec(commands[cmd], cmd).args, `${cmd}.args`);
+      const modelId = fixtureArgs.modelId;
+      if (typeof modelId !== "string") throw new Error(`${cmd}: no modelId`);
+      invoke.mockClear();
+      await send[cmd](modelId);
+      expect(invoke.mock.calls).toEqual([[cmd, fixtureArgs]]);
+    }
+    for (const err of arr(rec(commands.transcription_model_delete, "delete").err, "transcription_model_delete.err")) {
+      expect(parseTranscriptionError(err)).toEqual(rec(err, "err"));
     }
   });
 

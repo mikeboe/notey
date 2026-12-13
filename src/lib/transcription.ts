@@ -51,6 +51,8 @@ export interface TranscriptionStatus {
   phase: TranscriptionPhase;
   backlogSeconds: number;
   streams: { me: boolean; them: boolean };
+  /** The model the session transcribes with (Settings does not delete it meanwhile). */
+  model: string;
 }
 
 /** A command error: `{code, detail?, transcriptPath?}` (`transcriptPath` with ALREADY_RUNNING). */
@@ -68,7 +70,9 @@ export type TranscriptionEvent =
   | { kind: "finished"; sessionId: string; transcriptPath: string; status: "done" | "recovered" }
   | { kind: "error"; code: string; detail?: string; sessionId: string; transcriptPath: string }
   /** A kept session's audio was discarded (from any window). */
-  | { kind: "discarded"; sessionId: string };
+  | { kind: "discarded"; sessionId: string }
+  /** A model's state changed: Settings download progress, its end, a failure, a delete (from any window). */
+  | { kind: "model"; state: ModelState };
 
 export const TRANSCRIPTION_EVENTS = [
   "transcription://state",
@@ -78,13 +82,35 @@ export const TRANSCRIPTION_EVENTS = [
   "transcription://finished",
   "transcription://error",
   "transcription://discarded",
+  "transcription://model",
 ] as const;
 
-export interface ModelInfo {
+/** Bytes of a running download; `total` is 0 until the size is known. */
+export interface DownloadProgress {
+  received: number;
+  total: number;
+}
+
+/** Why the last Settings download failed: `DOWNLOAD_FAILED`, `IO_FAILED`, `INTERRUPTED`, …; `detail` is technical. */
+export interface ModelFailure {
+  code: string;
+  detail?: string;
+}
+
+/** A model's state in the backend (`transcription://model`); the listing entry without name and size. */
+export interface ModelState {
   id: string;
+  downloaded: boolean;
+  /** A Settings download runs (it goes on while Settings is closed). */
+  download?: DownloadProgress;
+  /** The last Settings download failed. */
+  error?: ModelFailure;
+}
+
+/** A `transcription_models` entry. */
+export interface ModelInfo extends ModelState {
   name: string;
   bytes: number;
-  downloaded: boolean;
 }
 
 // ---------------------------------------------------------------- settings (SDD Settings entity)
@@ -137,6 +163,121 @@ export function modelChoices(listing: readonly ModelInfo[] | null): ModelChoice[
   });
 }
 
+// ---------------------------------------------------------------- model management (Settings → Transcription)
+
+const ST = TEXT.settings;
+
+/** The running session as far as Settings cares: its model, and whether it is downloading it. */
+export interface SessionModel {
+  model: string;
+  phase: TranscriptionPhase;
+}
+
+/**
+ * The one action button of a model row; it is always there (one element across states, so focus
+ * stays on it). `none`: nothing to do now (loading, state unknown, the session downloads it); disabled.
+ */
+export interface ModelAction {
+  kind: "download" | "retry" | "cancel" | "delete" | "none";
+  label: string;
+  ariaLabel: string;
+  disabled: boolean;
+}
+
+export interface ModelRow {
+  id: TranscriptionModel;
+  name: string;
+  /** `2.4 GB`; null while unknown. */
+  size: string | null;
+  /** The state in words, under the name. */
+  status: string;
+  /** While downloading; `percent` null while the size is not known yet. */
+  progress: { percent: number | null; text: string; label: string } | null;
+  /** A failed download, in user words. */
+  error: string | null;
+  action: ModelAction;
+}
+
+/** A download failure code in user words (the technical detail goes to the log). */
+export function modelErrorText(code: string): string {
+  switch (code) {
+    case "DOWNLOAD_FAILED":
+    case "IO_FAILED":
+    case "UNKNOWN_MODEL":
+      return ST.modelError[code];
+    default:
+      return ST.modelError.other;
+  }
+}
+
+/** Why a download did not start (the command was refused), in user words; the detail goes to the log. */
+export function downloadStartErrorText(code: string): string {
+  return code === "UNKNOWN_MODEL" ? ST.modelError.UNKNOWN_MODEL : ST.downloadNotStartedHint;
+}
+
+/** The delete confirmation of a model row. */
+export function deleteConfirmText(row: Pick<ModelRow, "name" | "size">): { title: string; body: string; ok: string; cancel: string } {
+  const size = row.size ? ` (${row.size})` : "";
+  return {
+    title: `${ST.confirmDeleteTitle} ${row.name}?`,
+    body: `${ST.confirmDeleteBodyStart}${size} ${ST.confirmDeleteBodyEnd}`,
+    ok: ST.confirmDeleteOk,
+    cancel: ST.confirmDeleteCancel,
+  };
+}
+
+/** Why a delete was refused, in user words. */
+export function deleteErrorText(code: string): string {
+  return `${ST.deleteFailed}: ${code === "MODEL_IN_USE" || code === "MODEL_BUSY" ? ST.deleteError[code] : ST.deleteError.other}`;
+}
+
+const mb = (bytes: number) => Math.round(bytes / 1e6);
+
+function progressOf(name: string, d: DownloadProgress | null): NonNullable<ModelRow["progress"]> {
+  const label = `${ST.progressOf} ${name}`;
+  if (!d || d.total <= 0) return { percent: null, text: ST.downloadPreparing, label };
+  const percent = Math.min(100, Math.floor((d.received / d.total) * 100));
+  return { percent, text: `${mb(d.received)} ${ST.progressOfWord} ${mb(d.total)} MB · ${percent} %`, label };
+}
+
+/**
+ * The rows of Settings → Transcription's model list: from the backend's listing (undefined while
+ * loading, null when it failed), the running session and its download progress.
+ */
+export function modelRows(listing: readonly ModelInfo[] | null | undefined, session: SessionModel | null, sessionDownload: DownloadProgress | null): ModelRow[] {
+  return TRANSCRIPTION_MODELS.map(({ id, name }): ModelRow => {
+    const none: ModelAction = { kind: "none", label: ST.download, ariaLabel: `${ST.downloadOf} ${name}`, disabled: true };
+    const base = { id, name, size: null, progress: null, error: null, action: none };
+    if (listing === undefined) return { ...base, status: ST.checkingDownloads };
+    const m = listing?.find((x) => x.id === id);
+    if (!m) return { ...base, status: ST.stateUnknown };
+    const row = { ...base, size: formatBytes(m.bytes) };
+    const action = (kind: ModelAction["kind"], disabled = false): ModelAction => {
+      const [label, prefix] = {
+        none: [ST.download, ST.downloadOf],
+        download: [ST.download, ST.downloadOf],
+        retry: [ST.retry, ST.retryDownloadOf],
+        cancel: [ST.cancel, ST.cancelDownloadOf],
+        delete: [ST.delete, ST.deleteOf],
+      }[kind];
+      return { kind, label, ariaLabel: `${prefix} ${name}`, disabled };
+    };
+    if (m.download) return { ...row, status: ST.downloading, progress: progressOf(name, m.download), action: action("cancel") };
+    const inUse = session?.model === id;
+    if (m.downloaded) return { ...row, status: inUse ? `${ST.downloaded} · ${ST.inUse}` : ST.downloaded, action: action("delete", inUse) };
+    // The session downloads it itself: no second download from here, no cancel of the session's.
+    if (inUse && session.phase === "downloading") return { ...row, status: ST.downloadingForSession, progress: progressOf(name, sessionDownload) };
+    if (m.error) return { ...row, status: ST.downloadFailed, error: modelErrorText(m.error.code), action: action("retry") };
+    return { ...row, status: ST.notDownloaded, action: action("download") };
+  });
+}
+
+/** `models` with one model's new state (the same array when the model is not listed). */
+export function withModelState(models: readonly ModelInfo[], state: ModelState): ModelInfo[] {
+  if (!models.some((m) => m.id === state.id)) return models as ModelInfo[];
+  return models.map((m) => (m.id === state.id ? { name: m.name, bytes: m.bytes, ...state } : m));
+}
+
 /** Decimal units, as macOS shows file sizes. */
 export function formatBytes(bytes: number): string {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
@@ -175,10 +316,10 @@ const isNotice = (v: unknown): v is NoticeCode => NOTICE_CODES.some((c) => c ===
 export function parseTranscriptionStatus(v: unknown): TranscriptionStatus | null | undefined {
   if (v === null) return null;
   if (!isRec(v) || !isRec(v.streams)) return undefined;
-  const { sessionId, transcriptPath, startedAt, phase, backlogSeconds, streams } = v;
-  if (!isStr(sessionId) || !isStr(transcriptPath) || !isStr(startedAt) || !isPhase(phase) || !isNum(backlogSeconds)) return undefined;
+  const { sessionId, transcriptPath, startedAt, phase, backlogSeconds, streams, model } = v;
+  if (!isStr(sessionId) || !isStr(transcriptPath) || !isStr(startedAt) || !isPhase(phase) || !isNum(backlogSeconds) || !isStr(model)) return undefined;
   if (typeof streams.me !== "boolean" || typeof streams.them !== "boolean") return undefined;
-  return { sessionId, transcriptPath, startedAt, phase, backlogSeconds, streams: { me: streams.me, them: streams.them } };
+  return { sessionId, transcriptPath, startedAt, phase, backlogSeconds, streams: { me: streams.me, them: streams.them }, model };
 }
 
 /** A `transcription://*` event, or null for unknown events and malformed payloads. */
@@ -208,6 +349,10 @@ export function parseTranscriptionEvent({ event, payload: p }: { event: string; 
         : null;
     case "transcription://discarded":
       return isRec(p) && isStr(p.sessionId) ? { kind: "discarded", sessionId: p.sessionId } : null;
+    case "transcription://model": {
+      const state = parseModelState(p);
+      return state ? { kind: "model", state } : null;
+    }
     default:
       return null;
   }
@@ -226,13 +371,23 @@ export function parseStartResponse(v: unknown): { sessionId: string } {
   throw { code: "UNKNOWN", detail: "malformed transcription_start response" } satisfies TranscriptionError;
 }
 
+/** A model's state (event payload or the state part of a listing entry); null when malformed. */
+function parseModelState(m: unknown): ModelState | null {
+  if (!isRec(m) || !isStr(m.id) || typeof m.downloaded !== "boolean") return null;
+  const { download: d, error: e } = m;
+  const absent = (x: unknown) => x === undefined || x === null;
+  const download = isRec(d) && isNum(d.received) && isNum(d.total) ? { received: d.received, total: d.total } : undefined;
+  const error = isRec(e) && isStr(e.code) && optStr(e.detail) ? { code: e.code, ...withDetail(e.detail) } : undefined;
+  if ((!absent(d) && !download) || (!absent(e) && !error)) return null;
+  return { id: m.id, downloaded: m.downloaded, ...(download ? { download } : {}), ...(error ? { error } : {}) };
+}
+
 export function parseModels(v: unknown): ModelInfo[] {
   if (!Array.isArray(v)) return [];
-  return v.flatMap((m: unknown) =>
-    isRec(m) && isStr(m.id) && isStr(m.name) && isNum(m.bytes) && typeof m.downloaded === "boolean"
-      ? [{ id: m.id, name: m.name, bytes: m.bytes, downloaded: m.downloaded }]
-      : [],
-  );
+  return v.flatMap((m: unknown): ModelInfo[] => {
+    const state = parseModelState(m);
+    return state && isRec(m) && isStr(m.name) && isNum(m.bytes) ? [{ ...state, name: m.name, bytes: m.bytes }] : [];
+  });
 }
 
 /** `transcription_pending_sessions` entry: an interrupted session whose audio is kept. */
@@ -401,6 +556,11 @@ export interface TranscriptionState {
   offersRecovery: boolean;
   /** A finish or discard is in flight for this session: no launch offer meanwhile. */
   answering: string | null;
+  /**
+   * The models with their backend state (Settings → Transcription): undefined until listed, null
+   * when the listing failed. `transcription://model` events keep a loaded list live.
+   */
+  models: ModelInfo[] | null | undefined;
 }
 
 export const EMPTY_TRANSCRIPTION: TranscriptionState = {
@@ -417,6 +577,7 @@ export const EMPTY_TRANSCRIPTION: TranscriptionState = {
   pending: [],
   offersRecovery: false,
   answering: null,
+  models: undefined,
 };
 
 /** Session-scoped fields reset when the session ends or another one begins. */
@@ -473,6 +634,8 @@ export function reduceTranscription(s: TranscriptionState, e: TranscriptionEvent
     }
     case "notice":
       return reduceNotice(s, e.code, e.detail, e.sessionId);
+    case "model":
+      return s.models ? { ...s, models: withModelState(s.models, e.state) } : s;
     case "discarded": {
       // Gone for good: no bar or toast may offer it any more (another window may have discarded it).
       const pending = withoutPending(s.pending, e.sessionId);

@@ -18,6 +18,60 @@
         }
       ]
     },
+    "transcription_model_cancel": {
+      "args": {
+        "modelId": "cohere-transcribe-2.0-nano"
+      }
+    },
+    "transcription_model_delete": {
+      "args": {
+        "modelId": "cohere-transcribe-2.0-nano"
+      },
+      "err": [
+        {
+          "code": "MODEL_IN_USE"
+        },
+        {
+          "code": "MODEL_BUSY"
+        }
+      ]
+    },
+    "transcription_model_download": {
+      "args": {
+        "modelId": "cohere-transcribe-2.0-nano"
+      }
+    },
+    "transcription_models": {
+      "args": {},
+      "ok": [
+        {
+          "bytes": 2352361856,
+          "downloaded": true,
+          "id": "cohere-transcribe-2.0",
+          "name": "Cohere Transcribe 2"
+        },
+        {
+          "bytes": 527797280,
+          "download": {
+            "received": 104857600,
+            "total": 527797280
+          },
+          "downloaded": false,
+          "id": "cohere-transcribe-2.0-nano",
+          "name": "Cohere Transcribe 2 Nano"
+        },
+        {
+          "bytes": 527797280,
+          "downloaded": false,
+          "error": {
+            "code": "DOWNLOAD_FAILED",
+            "detail": "download of cohere-transcribe-2.0-nano failed after 4 attempt(s): HTTP 503"
+          },
+          "id": "cohere-transcribe-2.0-nano",
+          "name": "Cohere Transcribe 2 Nano"
+        }
+      ]
+    },
     "transcription_start": {
       "args": {
         "request": {
@@ -46,6 +100,7 @@
       "ok": [
         {
           "backlogSeconds": 2.5,
+          "model": "cohere-transcribe-2.0",
           "phase": "transcribing",
           "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10",
           "startedAt": "2026-12-12T14:30:00+01:00",
@@ -122,6 +177,28 @@
         "them": 0.25
       }
     ],
+    "transcription://model": [
+      {
+        "download": {
+          "received": 104857600,
+          "total": 527797280
+        },
+        "downloaded": false,
+        "id": "cohere-transcribe-2.0-nano"
+      },
+      {
+        "downloaded": true,
+        "id": "cohere-transcribe-2.0-nano"
+      },
+      {
+        "downloaded": false,
+        "error": {
+          "code": "DOWNLOAD_FAILED",
+          "detail": "download of cohere-transcribe-2.0-nano failed after 4 attempt(s): HTTP 503"
+        },
+        "id": "cohere-transcribe-2.0-nano"
+      }
+    ],
     "transcription://notice": [
       {
         "code": "ENGINE_FAILED",
@@ -143,6 +220,7 @@
     "transcription://state": [
       {
         "backlogSeconds": 2.5,
+        "model": "cohere-transcribe-2.0",
         "phase": "transcribing",
         "sessionId": "0b6f4f2e-8f0c-4d5e-9a57-3c1f2b7d9e10",
         "startedAt": "2026-12-12T14:30:00+01:00",

@@ -5,6 +5,7 @@
 //! <models_dir>/                      (0700, created by `ensure`)
 //!   cohere-transcribe-2.0-Q8_0.gguf  verified weights, only ever renamed into place
 //!   <file>.part                      the download in progress, kept for resume
+//!   <file>.lock                      flock'ed by the one process writing the model
 //! ```
 //!
 //! # Presence
@@ -35,9 +36,21 @@
 //! abandoned while it advances, and no cycle of drops, restarts and
 //! deletions can loop forever.
 //!
-//! One store downloads a given model at a time: two concurrent `ensure`
-//! calls for the same model would share the `.part` (the sidecar runs one
-//! session, so this does not happen).
+//! # One writer per model
+//!
+//! Two processes may want the same model at once: a session's sidecar and a
+//! `notey-recorder download` started from Settings. [`ModelStore::ensure`]
+//! writes the `.part` only while it holds an exclusive `flock` on
+//! `<file>.lock` (per open file, so it also excludes a second `ensure` in
+//! the same process). A second caller waits for the lock, reporting the
+//! `.part`'s growth as its own progress (so a session shows the other
+//! download in its Downloading phase), then finds the model present, or,
+//! when the other writer was cancelled or failed, resumes the `.part`
+//! itself. The kernel releases the lock when its holder dies, so a killed
+//! download never blocks the next one. [`ModelStore::delete`] takes the
+//! same lock without waiting: a model being written is not deleted. The
+//! lock file stays (it is empty); deleting it could let two writers lock
+//! two different files.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -68,6 +81,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Read buffer; also the progress granularity.
 const CHUNK: usize = 64 * 1024;
+
+/// How often a caller waiting for another writer's lock looks again (and
+/// reports the `.part`'s size).
+const LOCK_POLL: Duration = Duration::from_millis(100);
 
 /// A model of the catalog: the ModelEntry entity of the SDD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +151,10 @@ pub enum ModelError {
         attempts: u32,
         reason: String,
     },
+    /// Another process is writing the model (its lock is held): it is not
+    /// deleted now.
+    #[error("model {id} is being downloaded")]
+    Busy { id: String },
     /// A local file system error in the models directory (not retried).
     #[error("{}: {source}", path.display())]
     Io { path: PathBuf, source: io::Error },
@@ -202,8 +223,10 @@ impl ModelStore {
     /// `progress(received, total)` is called with the resumed size when a
     /// download starts and after every chunk (64 KiB) written; callers
     /// throttle as they need. `cancel` is checked before every request,
-    /// every chunk and during backoff; a stalled read can delay it by up to
-    /// the 60 s read timeout.
+    /// every chunk, during backoff and while waiting for another writer; a
+    /// stalled read can delay it by up to the 60 s read timeout. While
+    /// another process writes the model (see the module docs), this waits
+    /// for it and reports the `.part`'s size.
     pub fn ensure(
         &self,
         id: &str,
@@ -217,6 +240,11 @@ impl ModelStore {
         }
         create_dirs(&self.dir, true).map_err(|source| io_error(&self.dir, source))?;
         let part = part_path(&path);
+        let _lock = self.wait_for_lock(&entry, &path, &mut progress, cancel)?;
+        // The writer we waited for may have finished it.
+        if self.is_present(&entry) {
+            return Ok(path);
+        }
         let url = format!(
             "{}/{}/resolve/{}/{}",
             self.base_url, entry.repo, entry.revision, entry.file
@@ -273,6 +301,75 @@ impl ModelStore {
 
         fs::rename(&part, &path).map_err(|source| io_error(&path, source))?;
         Ok(path)
+    }
+
+    /// Deletes the model's file and its `.part` (disk space); nothing to
+    /// delete is fine. Never creates the directory.
+    ///
+    /// # Errors
+    /// [`ModelError::Busy`] while another process writes the model (its
+    /// download is not touched), `UnknownModel`, or an I/O error.
+    pub fn delete(&self, id: &str) -> Result<(), ModelError> {
+        let entry = *self.entry(id)?;
+        let path = self.dir.join(entry.file);
+        if !self.dir.is_dir() {
+            return Ok(());
+        }
+        let lock = open_lock(&path)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(ModelError::Busy {
+                    id: entry.id.to_owned(),
+                });
+            }
+            Err(fs::TryLockError::Error(source)) => {
+                return Err(io_error(&lock_path(&path), source));
+            }
+        }
+        for file in [path.clone(), part_path(&path)] {
+            match fs::remove_file(&file) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error(&file, source)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The model's write lock, waited for while another process holds it;
+    /// held as long as the returned file is open.
+    fn wait_for_lock(
+        &self,
+        entry: &ModelEntry,
+        path: &Path,
+        progress: &mut impl FnMut(u64, u64),
+        cancel: &AtomicBool,
+    ) -> Result<File, ModelError> {
+        let lock = open_lock(path)?;
+        let part = part_path(path);
+        let mut logged = false;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(fs::TryLockError::Error(source)) => {
+                    return Err(io_error(&lock_path(path), source));
+                }
+            }
+            if !logged {
+                log::info!(
+                    "model {} is being downloaded by another process; waiting",
+                    entry.id
+                );
+                logged = true;
+            }
+            // The other writer's progress; a missing .part reads as 0.
+            progress(part_len(&part).unwrap_or(0).min(entry.bytes), entry.bytes);
+            if !sleep_unless_cancelled(LOCK_POLL, cancel) {
+                return Err(cancelled(entry));
+            }
+        }
     }
 
     fn entry(&self, id: &str) -> Result<&ModelEntry, ModelError> {
@@ -515,6 +612,23 @@ fn sleep_unless_cancelled(total: Duration, cancel: &AtomicBool) -> bool {
         left -= step;
     }
     !cancel.load(Ordering::Relaxed)
+}
+
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// Opens (creating) the model's lock file; see the module docs.
+fn open_lock(path: &Path) -> Result<File, ModelError> {
+    let lock = lock_path(path);
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .map_err(|source| io_error(&lock, source))
 }
 
 fn part_path(path: &Path) -> PathBuf {

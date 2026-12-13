@@ -13,8 +13,8 @@ use tempfile::TempDir;
 use super::log::SidecarLog;
 use super::pending::list_pending;
 use super::supervisor::{
-    ErrorNotice, EventSink, NoticeKind, SidecarConfig, StartRequest, Supervisor, SupervisorEvent,
-    TranscriptionError,
+    DownloadProgress, ErrorNotice, EventSink, ModelState, NoticeKind, SidecarConfig, StartRequest,
+    Supervisor, SupervisorEvent, TranscriptionError,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,6 +100,8 @@ impl Fixture {
             hello_timeout: Duration::from_secs(10),
             start_timeout: Duration::from_secs(30),
             models_timeout: Duration::from_secs(30),
+            model_args: Vec::new(),
+            cancel_grace: Duration::from_secs(5),
         }
     }
 
@@ -1091,4 +1093,395 @@ fn broadcasts_of_consecutive_sessions_stay_in_order() {
 
     sup.stop().expect("stop B");
     assert!(sup.wait_idle(TIMEOUT));
+}
+
+// ---------------------------------------------------------------- model management (Settings)
+
+const NANO: &str = "cohere-transcribe-2.0-nano";
+
+/// A fake model server: `content` with 200 (or `status` for every
+/// request), `pause` after each 64 KiB; counts the requests.
+struct ModelServer {
+    url: String,
+    requests: Arc<Mutex<usize>>,
+}
+
+impl ModelServer {
+    fn start(content: Vec<u8>, pause: Duration, status: Option<u16>) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let requests = Arc::new(Mutex::new(0));
+        let counter = Arc::clone(&requests);
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut conn) = conn else { return };
+                *counter.lock().expect("count") += 1;
+                let content = content.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(conn.try_clone().expect("clone"));
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                        line.clear();
+                    }
+                    if let Some(code) = status {
+                        let _ = conn.write_all(
+                            format!("HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                .as_bytes(),
+                        );
+                        return;
+                    }
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        content.len()
+                    );
+                    if conn.write_all(head.as_bytes()).is_err() {
+                        return;
+                    }
+                    for chunk in content.chunks(64 * 1024) {
+                        if conn.write_all(chunk).and_then(|()| conn.flush()).is_err() {
+                            return;
+                        }
+                        std::thread::sleep(pause);
+                    }
+                });
+            }
+        });
+        Self { url, requests }
+    }
+
+    fn requests(&self) -> usize {
+        *self.requests.lock().expect("count")
+    }
+}
+
+fn model_content() -> Vec<u8> {
+    (0..400_000u32).map(|i| (i % 251) as u8).collect()
+}
+
+impl Fixture {
+    /// A test catalog with the Nano id (so the real listing names it) for
+    /// `content`, served by `server`; the flags for every sidecar command.
+    fn model_flags(&self, content: &[u8], server: &ModelServer) -> Vec<String> {
+        use sha2::{Digest, Sha256};
+        let sha: String = Sha256::digest(content)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let catalog = self.path("catalog.json");
+        fs::write(
+            &catalog,
+            format!(
+                r#"[{{"id":"{NANO}","repo":"acme/m","revision":"r1","file":"nano.gguf","bytes":{},"sha256":"{sha}"}}]"#,
+                content.len()
+            ),
+        )
+        .expect("catalog");
+        vec![
+            "--test-model-catalog".to_owned(),
+            catalog.display().to_string(),
+            "--test-model-base-url".to_owned(),
+            server.url.clone(),
+        ]
+    }
+
+    fn model_config(&self, content: &[u8], server: &ModelServer) -> SidecarConfig {
+        let mut config = self.config(recorder_bin(), &[]);
+        config.model_args = self
+            .model_flags(content, server)
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        config
+    }
+}
+
+fn model_state(e: &SupervisorEvent) -> Option<&ModelState> {
+    match e {
+        SupervisorEvent::Model(state) if state.id == NANO => Some(state),
+        _ => None,
+    }
+}
+
+fn is_model_end(e: &SupervisorEvent) -> bool {
+    model_state(e).is_some_and(|s| s.download.is_none())
+}
+
+#[test]
+fn a_model_download_runs_in_the_backend_and_broadcasts_its_progress() {
+    let f = Fixture::new();
+    let content = model_content();
+    let server = ModelServer::start(content.clone(), Duration::from_millis(50), None);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.model_config(&content, &server), sink.clone());
+
+    sup.download_model(NANO).expect("download");
+    // A second click joins the running download.
+    sup.download_model(NANO).expect("joined");
+    // The listing (a reopened Settings) shows the live download.
+    sink.wait_for(|e| {
+        model_state(e)
+            .and_then(|s| s.download)
+            .is_some_and(|d| d.received > 0)
+    });
+    let listed = sup.models().expect("models");
+    let nano = listed.iter().find(|m| m.id == NANO).expect("nano");
+    assert!(nano.download.is_some(), "{nano:?}");
+
+    let end = sink.wait_for(is_model_end);
+    let end = model_state(&end).expect("state");
+    assert!(end.downloaded && end.error.is_none(), "{end:?}");
+    assert_eq!(server.requests(), 1, "one download");
+    assert_eq!(
+        fs::read(f.path("app/models/nano.gguf")).expect("model"),
+        content
+    );
+    let total = content.len() as u64;
+    assert!(sink.events().iter().any(|e| {
+        model_state(e).and_then(|s| s.download)
+            == Some(DownloadProgress {
+                received: total,
+                total,
+            })
+    }));
+    assert!(
+        sup.models()
+            .expect("models")
+            .iter()
+            .all(|m| m.download.is_none())
+    );
+}
+
+#[test]
+fn cancel_ends_the_download_and_keeps_the_part_for_a_resume() {
+    let f = Fixture::new();
+    let content = model_content();
+    let server = ModelServer::start(content.clone(), Duration::from_millis(300), None);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.model_config(&content, &server), sink.clone());
+
+    sup.download_model(NANO).expect("download");
+    sink.wait_for(|e| {
+        model_state(e)
+            .and_then(|s| s.download)
+            .is_some_and(|d| d.received > 0)
+    });
+    sup.cancel_download(NANO).expect("cancel");
+
+    let end = sink.wait_for(is_model_end);
+    let end = model_state(&end).expect("state");
+    assert!(!end.downloaded && end.error.is_none(), "{end:?}");
+    let kept = fs::metadata(f.path("app/models/nano.gguf.part"))
+        .expect("part kept")
+        .len();
+    assert!(kept > 0 && kept < content.len() as u64, "kept {kept}");
+    // Cancel without a download does nothing.
+    sup.cancel_download(NANO).expect("no-op");
+}
+
+#[test]
+fn a_failed_download_is_kept_for_the_listing_until_the_next_try() {
+    let f = Fixture::new();
+    let content = model_content();
+    let server = ModelServer::start(content.clone(), Duration::ZERO, Some(404));
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.model_config(&content, &server), sink.clone());
+
+    sup.download_model(NANO).expect("download");
+    let end = sink.wait_for(is_model_end);
+    let failure = model_state(&end)
+        .and_then(|s| s.error.clone())
+        .expect("failed");
+    assert_eq!(failure.code, "DOWNLOAD_FAILED");
+    let listed = sup.models().expect("models");
+    let nano = listed.iter().find(|m| m.id == NANO).expect("nano");
+    assert_eq!(
+        nano.error.as_ref().map(|e| e.code.as_str()),
+        Some("DOWNLOAD_FAILED")
+    );
+    assert!(
+        f.log().contains("[download cohere-transcribe-2.0-nano]"),
+        "{}",
+        f.log()
+    );
+}
+
+#[test]
+fn delete_frees_the_model_unless_a_session_or_download_uses_it() {
+    let f = Fixture::new();
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.recorder_config(), sink.clone());
+    let models = f.path("app/models");
+    fs::create_dir_all(&models).expect("models");
+    fs::write(
+        models.join("cohere-transcribe-2.0-nano-Q8_0.gguf"),
+        b"weights",
+    )
+    .expect("nano");
+
+    sup.start(f.request()).expect("start");
+    assert_eq!(
+        sup.status().expect("running").model,
+        "cohere-transcribe-2.0"
+    );
+    assert_eq!(
+        code(sup.delete_model("cohere-transcribe-2.0")),
+        "MODEL_IN_USE"
+    );
+    sup.delete_model(NANO).expect("another model is free");
+    assert!(!models.join("cohere-transcribe-2.0-nano-Q8_0.gguf").exists());
+    let deleted = sink.wait_for(|e| model_state(e).is_some());
+    assert!(!model_state(&deleted).expect("state").downloaded);
+    assert_eq!(code(sup.delete_model("../etc")), "UNKNOWN_MODEL");
+    assert_eq!(code(sup.download_model("")), "UNKNOWN_MODEL");
+    sup.stop().expect("stop");
+    sink.wait_for(is_state_none);
+}
+
+#[test]
+fn delete_during_a_download_of_the_model_is_busy() {
+    let f = Fixture::new();
+    let content = model_content();
+    let server = ModelServer::start(content.clone(), Duration::from_millis(300), None);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.model_config(&content, &server), sink.clone());
+
+    sup.download_model(NANO).expect("download");
+    assert_eq!(code(sup.delete_model(NANO)), "MODEL_BUSY");
+    sup.cancel_download(NANO).expect("cancel");
+    sink.wait_for(is_model_end);
+}
+
+#[test]
+fn a_session_start_waits_for_the_settings_download_of_its_model() {
+    let f = Fixture::new();
+    let content = model_content();
+    let server = ModelServer::start(content.clone(), Duration::from_millis(100), None);
+    let sink = Recording::default();
+    let flags = f.model_flags(&content, &server);
+    let me = f.wav("me.wav", 30.0, &[(0.3, 1.2)]);
+    let mut args = vec![
+        "--test-vad".to_owned(),
+        "energy".to_owned(),
+        "--test-sources".to_owned(),
+        me.display().to_string(),
+        "--test-engine".to_owned(),
+        "scripted".to_owned(),
+    ];
+    args.extend(flags.iter().cloned());
+    let mut config = f.config(recorder_bin(), &args);
+    config.model_args = flags.into_iter().map(Into::into).collect();
+    let sup = Supervisor::new(config, sink.clone());
+
+    sup.download_model(NANO).expect("download");
+    sink.wait_for(|e| {
+        model_state(e)
+            .and_then(|s| s.download)
+            .is_some_and(|d| d.received > 0)
+    });
+    let request = StartRequest {
+        model: NANO.to_owned(),
+        ..f.request()
+    };
+    sup.start(request).expect("start");
+    sink.wait_for(
+        |e| matches!(e, SupervisorEvent::State(Some(s)) if s.phase == Phase::Downloading),
+    );
+    sink.wait_for(is_transcribing);
+
+    assert_eq!(
+        server.requests(),
+        1,
+        "one writer: the session used the Settings download"
+    );
+    let end = sink.wait_for(is_model_end);
+    assert!(model_state(&end).expect("state").downloaded);
+    sup.stop().expect("stop");
+    sink.wait_for(is_state_none);
+}
+
+// ---------------------------------------------------------------- download process edge cases (scripted sidecars)
+
+const PROGRESS_LINE: &str = r#"echo '{"event":"progress","received":1,"total":10}'"#;
+
+#[test]
+#[cfg(unix)]
+fn a_download_that_ignores_the_closed_stdin_is_killed_after_the_cancel_grace() {
+    let f = Fixture::new();
+    // Never reads stdin; `exec` so the kill reaches the process holding stdout.
+    let program = f.script("stubborn.sh", &format!("{PROGRESS_LINE}\nexec sleep 30\n"));
+    let mut config = f.config(program, &[]);
+    config.cancel_grace = Duration::from_millis(300);
+    let sink = Recording::default();
+    let sup = Supervisor::new(config, sink.clone());
+
+    sup.download_model(NANO).expect("download");
+    sink.wait_for(|e| {
+        model_state(e)
+            .and_then(|s| s.download)
+            .is_some_and(|d| d.received == 1)
+    });
+    let cancelled = Instant::now();
+    sup.cancel_download(NANO).expect("cancel");
+
+    let end = sink.wait_for(is_model_end);
+    let end = model_state(&end).expect("state");
+    assert!(cancelled.elapsed() >= Duration::from_millis(300));
+    assert!(
+        cancelled.elapsed() < Duration::from_secs(10),
+        "killed, not waited out"
+    );
+    assert!(
+        !end.downloaded && end.error.is_none(),
+        "a cancel, not a failure: {end:?}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_second_download_click_joins_the_running_process() {
+    let f = Fixture::new();
+    let runs = f.path("runs");
+    let program = f.script(
+        "joinable.sh",
+        &format!(
+            "echo run >> '{}'\n{PROGRESS_LINE}\ncat > /dev/null\necho '{{\"event\":\"cancelled\"}}'\n",
+            runs.display()
+        ),
+    );
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    sup.download_model(NANO).expect("download");
+    sink.wait_for(|e| {
+        model_state(e)
+            .and_then(|s| s.download)
+            .is_some_and(|d| d.received == 1)
+    });
+    sup.download_model(NANO).expect("joined");
+    sup.download_model(NANO).expect("joined");
+    sup.cancel_download(NANO).expect("cancel");
+    sink.wait_for(is_model_end);
+
+    assert_eq!(fs::read_to_string(&runs).expect("runs").lines().count(), 1);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_download_process_that_dies_without_a_final_line_is_interrupted() {
+    let f = Fixture::new();
+    let program = f.script("dying.sh", &format!("{PROGRESS_LINE}\nexit 3\n"));
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    sup.download_model(NANO).expect("download");
+    let end = sink.wait_for(is_model_end);
+    let failure = model_state(&end)
+        .and_then(|s| s.error.clone())
+        .expect("failed");
+    assert_eq!(failure.code, "INTERRUPTED");
+    assert!(
+        failure.detail.as_deref().is_some_and(|d| d.contains('3')),
+        "{failure:?}"
+    );
 }

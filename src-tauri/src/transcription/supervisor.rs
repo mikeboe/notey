@@ -12,6 +12,9 @@
 //! - **pump** (sessions only, after `started`): applies the events to the
 //!   shared state and broadcasts them until the process has exited.
 //!
+//! Model downloads from Settings run in `notey-recorder download`
+//! processes of their own, independent of any window (see [`downloads`]).
+//!
 //! The caller of [`Supervisor::start`] / [`Supervisor::recover`] runs the
 //! handshake itself and returns once the sidecar answered `started` (or
 //! failed), so the command result carries the error codes of the SDD.
@@ -28,7 +31,8 @@
 //! exit, a failed launch's release) runs under a second lock, the *emit
 //! order*, taken before the slot's and held through the emit: broadcasts go
 //! out in the order of the changes, so the end of one session is never
-//! broadcast after the start of the next. Lock order: emit order, then slot.
+//! broadcast after the start of the next. Lock order: emit order, then slot,
+//! then the downloads.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -46,10 +50,15 @@ use notey_recorder_protocol::{
     Command, Event, FinishStatus, NoticeCode, PROTOCOL_VERSION, Phase, decode_line, encode_line,
     is_fatal,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::log::SidecarLog;
 use super::pending::{self, PendingSession, rfc3339};
+
+mod downloads;
+
+pub use downloads::{DownloadProgress, ModelFailurePayload, ModelState};
 
 /// How long a sidecar may take to exit after closing its output before it
 /// is killed, and how long a `discard` may take.
@@ -77,8 +86,14 @@ pub struct SidecarConfig {
     /// From `start`/`recover` to `started`; a first microphone permission
     /// prompt waits on the user, so this is generous.
     pub start_timeout: Duration,
-    /// For `notey-recorder models`, which only lists files.
+    /// For `notey-recorder models` and `delete`, which only touch files.
     pub models_timeout: Duration,
+    /// Extra arguments for `download` and `delete` (the sidecar's hidden
+    /// `--test-model-*` flags in tests).
+    pub model_args: Vec<OsString>,
+    /// How long a cancelled Settings download may take to stop before it
+    /// is killed (5 s in the app).
+    pub cancel_grace: Duration,
 }
 
 /// `transcription_start` request.
@@ -108,6 +123,9 @@ pub struct Status {
     pub phase: Phase,
     pub backlog_seconds: f64,
     pub streams: Streams,
+    /// The model the session transcribes with (Settings keeps it from being
+    /// deleted).
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -116,13 +134,20 @@ pub struct Streams {
     pub them: bool,
 }
 
-/// An entry of `transcription_models` (the sidecar's `models` output).
+/// An entry of `transcription_models`: the sidecar's `models` output, with
+/// the backend's download state of the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: String,
     pub name: String,
     pub bytes: u64,
     pub downloaded: bool,
+    /// A Settings download of the model is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download: Option<DownloadProgress>,
+    /// The last Settings download of the model failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ModelFailurePayload>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -224,6 +249,8 @@ pub enum SupervisorEvent {
     Finished(FinishedPayload),
     Error(ErrorPayload),
     Discarded(DiscardedPayload),
+    /// A model's state changed (Settings download, cancel, failure, delete).
+    Model(ModelState),
 }
 
 impl SupervisorEvent {
@@ -236,6 +263,7 @@ impl SupervisorEvent {
             Self::Finished(_) => "transcription://finished",
             Self::Error(_) => "transcription://error",
             Self::Discarded(_) => "transcription://discarded",
+            Self::Model(_) => "transcription://model",
         }
     }
 }
@@ -311,6 +339,8 @@ struct Inner<S> {
     /// change is broadcast; see the module docs.
     emit_order: Mutex<()>,
     slot: Mutex<Slot>,
+    /// Settings downloads by model id; see [`downloads`].
+    downloads: Mutex<downloads::Downloads>,
 }
 
 #[derive(Default)]
@@ -325,8 +355,6 @@ struct Slot {
 struct Running {
     generation: u64,
     status: Status,
-    /// For `download` events.
-    model_id: String,
     /// Set once the session command is sent; `None` while spawning.
     stdin: Option<ChildStdin>,
     /// Only for [`Supervisor::child_pid`].
@@ -337,9 +365,10 @@ struct Running {
     stop_pending: bool,
 }
 
-/// What the stdout reader passes on.
-enum Msg {
-    Event(Event),
+/// What the stdout reader passes on: protocol events, or the
+/// [`ModelEvent`](notey_recorder_protocol::ModelEvent)s of `download`.
+enum Msg<E = Event> {
+    Event(E),
     Exited(Exit),
 }
 
@@ -377,6 +406,7 @@ impl<S: EventSink> Supervisor<S> {
                 log,
                 emit_order: Mutex::new(()),
                 slot: Mutex::new(Slot::default()),
+                downloads: Mutex::default(),
             }),
         }
     }
@@ -415,8 +445,9 @@ impl<S: EventSink> Supervisor<S> {
                 me: true,
                 them: false,
             },
+            model: request.model,
         };
-        self.launch(status, request.model, command)?;
+        self.launch(status, command)?;
         Ok(StartResponse { session_id })
     }
 
@@ -451,8 +482,9 @@ impl<S: EventSink> Supervisor<S> {
                 me: record.streams.me.present,
                 them: record.streams.them.present,
             },
+            model: record.model,
         };
-        self.launch(status, record.model, command)
+        self.launch(status, command)
     }
 
     /// Asks the running session to stop; finishing continues in the
@@ -620,18 +652,47 @@ impl<S: EventSink> Supervisor<S> {
         }
     }
 
-    /// The model catalog with download state (`notey-recorder models`).
+    /// The model catalog with download state (`notey-recorder models`),
+    /// and the state of the Settings downloads.
     ///
     /// # Errors
     /// `SPAWN_FAILED` when the sidecar cannot run, `MODELS_FAILED` when it
     /// fails or prints something else than the list.
     pub fn models(&self) -> Result<Vec<ModelInfo>> {
+        let dir = self.inner.config.models_dir.as_os_str();
+        let (status, stdout) = self.run_subcommand(
+            &["models".as_ref(), "--dir".as_ref(), dir],
+            &[],
+            "models",
+            "MODELS_FAILED",
+        )?;
+        if !status.success() {
+            return Err(TranscriptionError::new("MODELS_FAILED", status.to_string()));
+        }
+        let mut models: Vec<ModelInfo> = serde_json::from_slice(&stdout)
+            .map_err(|e| TranscriptionError::new("MODELS_FAILED", e.to_string()))?;
+        lock(&self.inner.downloads).annotate(&mut models);
+        Ok(models)
+    }
+
+    /// Runs a one-shot sidecar subcommand with `args` (plus `extra`) to its
+    /// end, at most `models_timeout`; stderr goes to the log under `tag`.
+    /// Returns the exit status and stdout.
+    ///
+    /// # Errors
+    /// `SPAWN_FAILED` when it cannot run, `failure` on timeout.
+    fn run_subcommand(
+        &self,
+        args: &[&std::ffi::OsStr],
+        extra: &[OsString],
+        tag: &str,
+        failure: &str,
+    ) -> Result<(ExitStatus, Vec<u8>)> {
         let config = &self.inner.config;
         let spawn_failed = |e: io::Error| TranscriptionError::new("SPAWN_FAILED", e.to_string());
         let mut child = Process::new(&config.program)
-            .arg("models")
-            .arg("--dir")
-            .arg(&config.models_dir)
+            .args(args)
+            .args(extra)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -659,33 +720,29 @@ impl<S: EventSink> Supervisor<S> {
                     kill_and_reap(&mut child);
                     // The readers end with the pipes; not waited for.
                     return Err(TranscriptionError::new(
-                        "MODELS_FAILED",
-                        format!("no model list within {:?}", config.models_timeout),
+                        failure,
+                        format!("no answer from `{tag}` within {:?}", config.models_timeout),
                     ));
                 }
                 Err(e) => {
                     kill_and_reap(&mut child);
-                    return Err(TranscriptionError::new("MODELS_FAILED", e.to_string()));
+                    return Err(TranscriptionError::new(failure, e.to_string()));
                 }
             }
         };
         let stdout = stdout.join().unwrap_or_default();
         let stderr = stderr.join().unwrap_or_default();
         for line in stderr.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-            self.inner.log.append("models", line);
+            self.inner.log.append(tag, line);
         }
-        if !status.success() {
-            return Err(TranscriptionError::new("MODELS_FAILED", status.to_string()));
-        }
-        serde_json::from_slice(&stdout)
-            .map_err(|e| TranscriptionError::new("MODELS_FAILED", e.to_string()))
+        Ok((status, stdout))
     }
 
     /// Reserves the slot, runs the sidecar up to `started` and hands it to
     /// a pump thread. On failure the slot is free again.
-    fn launch(&self, status: Status, model_id: String, command: Command) -> Result<()> {
+    fn launch(&self, status: Status, command: Command) -> Result<()> {
         let session_id = status.session_id.clone();
-        let generation = self.reserve(status, model_id)?;
+        let generation = self.reserve(status)?;
         let result = self.connect(generation, command);
         if let Err(e) = &result {
             if e.code == "INTERRUPTED" {
@@ -700,7 +757,7 @@ impl<S: EventSink> Supervisor<S> {
         result
     }
 
-    fn reserve(&self, status: Status, model_id: String) -> Result<u64> {
+    fn reserve(&self, status: Status) -> Result<u64> {
         let _order = lock(&self.inner.emit_order);
         let generation = {
             let mut slot = lock(&self.inner.slot);
@@ -717,7 +774,6 @@ impl<S: EventSink> Supervisor<S> {
             slot.running = Some(Running {
                 generation,
                 status: status.clone(),
-                model_id,
                 stdin: None,
                 #[cfg(test)]
                 pid: None,
@@ -903,7 +959,7 @@ impl<S: EventSink> Inner<S> {
                 }
                 Event::Download { received, total } => {
                     out.push(SupervisorEvent::Download(DownloadPayload {
-                        model_id: running.model_id.clone(),
+                        model_id: running.status.model.clone(),
                         received,
                         total,
                     }));
@@ -1062,10 +1118,10 @@ fn spawn_stderr_reader(
         .map(drop)
 }
 
-fn spawn_stdout_reader(
+fn spawn_stdout_reader<E: DeserializeOwned + Send + 'static>(
     stdout: std::process::ChildStdout,
     child: Arc<Mutex<Child>>,
-    tx: Sender<Msg>,
+    tx: Sender<Msg<E>>,
     log: Arc<SidecarLog>,
     tag: String,
 ) -> io::Result<()> {
@@ -1086,7 +1142,7 @@ fn spawn_stdout_reader(
                 if text.trim().is_empty() {
                     continue;
                 }
-                match decode_line::<Event>(&text) {
+                match decode_line::<E>(&text) {
                     // The receiver may be gone (a failed launch): keep
                     // draining so the sidecar never blocks on its output.
                     Ok(event) => drop(tx.send(Msg::Event(event))),

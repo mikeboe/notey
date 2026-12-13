@@ -148,6 +148,7 @@ describe("start and stop", () => {
           phase: "starting",
           backlogSeconds: 0,
           streams: { me: true, them: false },
+          model: "cohere-transcribe-2.0",
         },
       });
       return { sessionId: "s1" };
@@ -215,6 +216,7 @@ describe("start and stop", () => {
         phase: "transcribing",
         backlogSeconds: 0,
         streams: { me: true, them: true },
+        model: "cohere-transcribe-2.0",
       },
     });
     await expect(useApp.getState().startTranscription(NOTE, NOW)).resolves.toBeUndefined();
@@ -304,6 +306,7 @@ const sessionStatus = (over: Partial<TranscriptionStatus> = {}): TranscriptionSt
   phase: "transcribing",
   backlogSeconds: 0,
   streams: { me: true, them: true },
+  model: "cohere-transcribe-2.0",
   ...over,
 });
 const emit = (e: TranscriptionEvent) => useApp.getState().transcriptionEvent(e);

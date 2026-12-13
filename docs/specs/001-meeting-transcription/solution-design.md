@@ -264,7 +264,7 @@ graph LR
 | Chunker + VAD | Cut each stream at pauses into 5–20 s chunks with Silero VAD |
 | Speech engine | Load the model (Metal), transcribe chunks one at a time from a single queue, return text + detected language |
 | Transcript writer | Order chunks across streams by start time, drop empty results, append lines, maintain frontmatter, recreate a deleted file |
-| Model store | Know the two catalog entries, report presence, download with progress and sha256 verification |
+| Model store | Know the two catalog entries, report presence, download with progress and sha256 verification, one writer per model across processes (flock on `<file>.lock`; a second writer waits and reports the `.part`'s growth), delete when not locked |
 
 ### Seams
 
@@ -366,7 +366,7 @@ No database. Files:
 
 ```yaml
 App data (Tauri app_data_dir, e.g. ~/Library/Application Support/io.github.mikeboe.notey/transcription/):
-  models/<model-id>-Q8_0.gguf            # downloaded, sha256-verified; .part while downloading
+  models/<model-id>-Q8_0.gguf            # downloaded, sha256-verified; .part while downloading; .lock flock'ed by the one writer
   sessions/<session-id>/session.json     # see Session entity
   sessions/<session-id>/me.wav           # 16 kHz mono PCM16
   sessions/<session-id>/them.wav
@@ -383,13 +383,16 @@ Vault:
 ```yaml
 transcription_available: () -> bool                     # false unless macOS + aarch64 and sidecar present (debug builds: NOTEY_RECORDER_PATH)
 # when the feature is off, every other command fails with UNAVAILABLE except `transcription_status` (returns null) and `transcription_pending_sessions` (returns []); errors are {code, detail?, transcriptPath?}; any command that runs blocking work can also fail with INTERNAL (the worker task panicked or was cancelled)
-transcription_models: () -> [{id, name, bytes, downloaded: bool}]   # errors: MODELS_FAILED (30 s deadline), SPAWN_FAILED
+transcription_models: () -> [{id, name, bytes, downloaded: bool, download?: {received, total}, error?: {code, detail?}}]   # download: a Settings download runs; error: the last one failed (DOWNLOAD_FAILED, IO_FAILED, UNKNOWN_MODEL, INTERRUPTED); errors: MODELS_FAILED (30 s deadline), SPAWN_FAILED
+transcription_model_download: (modelId) -> ()          # Settings: starts `notey-recorder download` in the backend (runs on when the dialog closes); a running download of that model is joined; errors: UNKNOWN_MODEL (not a plain id), SPAWN_FAILED
+transcription_model_cancel: (modelId) -> ()            # closes the download's stdin (the sidecar cancels, `.part` kept for a resume; killed after 5 s if stuck); no download → no-op
+transcription_model_delete: (modelId) -> ()            # `notey-recorder delete`; errors: MODEL_IN_USE (the running session's model), MODEL_BUSY (being downloaded, here or by another process), UNKNOWN_MODEL, DELETE_FAILED, IO_FAILED, SPAWN_FAILED
 transcription_start:
   request: {transcriptPath: abs string, source?: string (relative from transcript), model: "cohere-transcribe-2.0"|"cohere-transcribe-2.0-nano", echoCancellation: bool}
   response: {sessionId}
   errors: ALREADY_RUNNING {transcriptPath}, UNAVAILABLE, PROTOCOL_MISMATCH, SPAWN_FAILED, START_FAILED (no `started` within 120 s), INTERRUPTED (sidecar died before `started`), any fatal sidecar code (e.g. MIC_DENIED, INVALID_TRANSCRIPT_PATH), QUITTING (Notey waits for a session to finish before quitting: *Stop & finish*)
 transcription_stop: () -> ()                            # resolves once `stop` is written (no ack in the protocol); completion is signalled by `finished` or `error`; no session → no-op
-transcription_status: () -> null | {sessionId, transcriptPath, startedAt, phase: "starting"|"downloading"|"transcribing"|"finishing", backlogSeconds, streams: {me: bool, them: bool}}
+transcription_status: () -> null | {sessionId, transcriptPath, startedAt, phase: "starting"|"downloading"|"transcribing"|"finishing", backlogSeconds, streams: {me: bool, them: bool}, model}
 transcription_pending_sessions: () -> [{sessionId, transcriptPath: string|null, startedAt: string|null, untranscribedSeconds, discardOnly: bool, audioBytes?}]   # recoverable first, then discard-only (unreadable session.json) by id; running session excluded; one shared implementation with the sidecar (notey-recorder-protocol, feature `spool`)
 transcription_recover: (sessionId) -> ()                 # errors: RECOVER_FAILED (incl. discard-only), SESSION_BUSY, ALREADY_RUNNING, plus every start error (recover shares the launch path: SPAWN_FAILED, PROTOCOL_MISMATCH, START_FAILED, INTERRUPTED, fatal sidecar codes, QUITTING)
 transcription_discard: (sessionId) -> ()                 # errors: DISCARD_FAILED, SESSION_BUSY, SPAWN_FAILED, PROTOCOL_MISMATCH
@@ -407,6 +410,7 @@ transcription://quit-requested {}                          # frontend shows the 
 transcription://finished  {sessionId, transcriptPath, status: "done"|"recovered"}
 transcription://error     {code, detail?, sessionId, transcriptPath}   # fatal sidecar error after `started` (e.g. SESSION_FAILED); state cleared, no INTERRUPTED
 transcription://discarded {sessionId}                                # after a successful transcription_discard; every window drops that session's ended bar and recovery offer
+transcription://model     {id, downloaded, download?: {received, total}, error?: {code, detail?}}   # a model's full state after a Settings download's progress (≤ 4 Hz), its end, a failure, or a delete; merged into the listing
 ```
 
 The event payloads and the `transcription_start` / `transcription_status` / `transcription_confirm_quit` shapes are pinned by the golden fixture `src-tauri/src/transcription/fixtures/wire.json` (checked by `wire_tests.rs` against the backend's serialization; the frontend reads the same file). Changing a key means regenerating it on purpose and updating both sides.
@@ -431,6 +435,8 @@ fatal errors (error event, then exit 1): INVALID_TRANSCRIPT_PATH (not absolute /
 non-fatal errors (process keeps running): INVALID_COMMAND, ALREADY_RUNNING, NO_SESSION, NOTHING_TO_RETRY, and session-level VAD_FAILED, SOURCE_FAILED, SPOOL_FAILED, WRITE_FAILED, CAPTURE_FAILED, CLEANUP_FAILED — SOURCE_FAILED of the *Them* stream of a live two-stream session comes with `notice SYSTEM_AUDIO_UNAVAILABLE` (user decision 2026-12-13); the error itself stays log-only
 stdin EOF (Notey gone): stop the session; a running model download is cancelled
 cli: `notey-recorder models --dir <modelsDir>` prints the model list JSON and exits (used by transcription_models)
+cli: `notey-recorder download --dir <modelsDir> --model <id>` prints ModelEvent lines — progress {received, total} (also while waiting for another writer's lock), then done | cancelled | failed {code: UNKNOWN_MODEL|DOWNLOAD_FAILED|IO_FAILED, detail}; closing stdin cancels (`.part` kept); exit 0 done/cancelled, 1 failed. SIGTERM/SIGKILL are safe too (append-only `.part`, the kernel drops the lock)
+cli: `notey-recorder delete --dir <modelsDir> --model <id>` removes the model file and its `.part`; prints done, or failed {code: MODEL_BUSY (lock held)|UNKNOWN_MODEL|IO_FAILED}
 ```
 
 #### Application Data Models
@@ -469,6 +475,13 @@ ENTITY: ModelEntry (NEW, compiled-in catalog)
 ENTITY: Settings (MODIFIED, frontend localStorage)
   + transcriptionModel: "cohere-transcribe-2.0" (default) | "cohere-transcribe-2.0-nano"
   + transcriptionEchoCancellation: bool (default true)
+  Settings → Transcription also lists the models with their backend state (not stored in Settings):
+  one row each (name, size, state) and one action button that stays the same element (focus kept):
+  Download → progress bar (MB of total, %) + Cancel → Delete (disabled for the running session's model;
+  asks first: "Delete <model>?", size named, Cancel focused, focus back on the row's button (set explicitly: the dialog has no trigger); the text stays through the close animation);
+  a failed download shows its error in plain words with Retry; a session downloading the model shows
+  its progress without a button. The list lives in the store (`transcription.models`), loaded from
+  `transcription_models` and kept live by `transcription://model`.
 ```
 
 #### Integration Points
@@ -605,7 +618,8 @@ sequenceDiagram
 
 - **Mic permission denied** (AVAudioEngine start fails / authorization status denied): sidecar emits `error MIC_DENIED` before `started`, deletes the session, exits; UI shows how to grant it (System Settings → Privacy & Security → Microphone). The transcript file is not created.
 - **System audio silent**: macOS delivers zeros instead of an error when the permission is missing. If the *Them* stream has delivered only exact-zero samples for 60 s while *Me* has detected speech, the system source is rebuilt once (tap + aggregate); if it is still exact zeros for another 60 s with *Me* speech, emit `notice SYSTEM_AUDIO_SILENT` once per session (a failed rebuild ends *Them* with `SOURCE_FAILED` instead; detection is off in recovery and single-stream sessions): "No system audio received — if others are speaking, allow Notey under Screen & System Audio Recording". Transcription continues with *Me*.
-- **Model missing**: phase `downloading`; capture and spooling continue; the backlog is transcribed after verification. Download failure (network, sha mismatch): the sidecar retries 3× with backoff, then emits `notice DOWNLOAD_FAILED` and waits; the transcription bar offers *Retry* (→ `transcription_retry_download` → sidecar `retry`) and *Stop*. Captured audio is kept either way. *Stop* while the download is still running keeps downloading and finishes after the backlog is transcribed; *Stop* after DOWNLOAD_FAILED ends with `error SESSION_FAILED` and the session stays recoverable. A download makes at most two full passes (a hash mismatch from byte 0 is final); retries reset only when the partial file reaches a new maximum length.
+- **Model missing**: phase `downloading`; capture and spooling continue; the backlog is transcribed after verification. Download failure (network, sha mismatch): the sidecar retries 3× with backoff, then emits `notice DOWNLOAD_FAILED` and waits; the transcription bar offers *Retry* (→ `transcription_retry_download` → sidecar `retry`) and *Stop*. Captured audio is kept either way. *Stop* while the download is still running keeps downloading and finishes after the backlog is transcribed; *Stop* after DOWNLOAD_FAILED ends with `error SESSION_FAILED` and the session stays recoverable. A download makes at most two full passes (a hash mismatch from byte 0 is final); retries reset only when the partial file reaches a new maximum length. If Settings is downloading the same model, the session's sidecar waits for that download's lock (phase `downloading`, the other writer's progress) and then uses the model; no second download.
+- **Settings download failure**: the same retries in `notey-recorder download`; then the model's row shows the failure in plain words (`DOWNLOAD_FAILED`: check the connection; `IO_FAILED`: check free disk space; anything else: try again, details in transcription.log) with *Retry*, which downloads again (resuming a kept `.part`). The technical detail goes to transcription.log only.
 - **Engine failure** (load error, run error): one reload attempt; then `notice ENGINE_FAILED`; capture continues so the session is recoverable later. For a run error the engine owns this rule (a failing chunk runs twice with one reload in between); the session controller never retries a chunk on top of it. For a load error the sidecar's model thread loads once more, then fails the session's engine gate; a load still running after 180 s fails the gate from the protocol loop's tick, so a `stop` during a hung load ends within that bound.
 - **Sidecar dies** (exit without `finished`): supervisor emits `notice INTERRUPTED` with action *Finish transcription* (→ `transcription_recover`), clears the running state.
 - **Session could not finish** (`error SESSION_FAILED`, exit 1 — stop after DOWNLOAD_FAILED, after ENGINE_FAILED, or a capture/write failure at finish): not shown as a crash; the bar says "Transcription ended before it could finish — audio kept" with *Finish transcription* (→ `transcription_recover`) and *Discard*; state cleared. The session stays in the pending list.

@@ -29,7 +29,23 @@ fn main() -> ExitCode {
     };
     match command {
         cli::Command::Models { dir } => cli::print_models(ModelStore::new(dir)),
+        cli::Command::Download(args) => {
+            logger::install();
+            warn_test_flags(&args);
+            cli::download(&args)
+        }
+        cli::Command::Delete(args) => {
+            logger::install();
+            warn_test_flags(&args);
+            cli::delete(&args)
+        }
         cli::Command::Protocol(args) => protocol(args),
+    }
+}
+
+fn warn_test_flags(args: &cli::ModelArgs) {
+    if args.uses_test_flags() {
+        log::warn!("test flags active: {args:?}; not for production use");
     }
 }
 
