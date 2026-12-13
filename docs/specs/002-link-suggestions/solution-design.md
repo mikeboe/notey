@@ -411,7 +411,7 @@ sequenceDiagram
 - **Dismissal (F5 AC5).** A `StateField` stores the line start of the last T4 item dismissed with Escape. The source returns `null` for T4 on that line until the document changes on a different line or the cursor leaves the line. Dismissal does not affect T1 to T3.
 - **Ordering.** The result uses `filter: false`, which makes CodeMirror keep the array order (boost is ignored in that mode), so the ranking order is the array order. No `validFor` is set, so every keystroke asks the source again, which re-ranks.
 - **Attachments (T2, T3).** Vault files that are not notes are appended to the array after the note suggestions. They are matched only against the typed target `p` (never the link text), as a case-insensitive substring of the file's path relative to the current note (the string that would be inserted, encoded, or unencoded as typed). With an empty `p`, all of them qualify, as today. At most 20.
-- **Heading lookup.** Scan backwards line by line from the cursor to the nearest ATX heading (`^#{1,6}\s`), skipping fenced code. This is bounded by document length and only happens for list-item lines.
+- **Heading lookup.** Scan forward from the top of the document (after the YAML frontmatter) to the cursor line, tracking ``` and ~~~ fence state, and keep the last ATX heading (`^#{1,6}\s`, closing `#`s stripped) outside fences. A backward scan cannot tell whether a line is inside a fence. Cost is O(lines above the cursor) and runs only after the cheap list-item checks pass. The popup opens on its own only when the whole item is empty. Enter on an auto-opened popup whose first row is still selected and that was not navigated closes it and ends or continues the list as usual; Tab or arrow keys + Enter pick.
 
 ## Deployment View
 

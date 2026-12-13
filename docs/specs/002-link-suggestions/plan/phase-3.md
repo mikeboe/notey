@@ -52,7 +52,7 @@ Delivers suggestions before anything is typed: an empty bullet under `## Related
 
   **Success**: Related-notes tests pass and `[[` shows them `[ref: requirements/Feature 2]`
 
-- [ ] **T3.2 Suggestions on empty bullets in reference sections** `[activity: frontend-ui]` `[blocked_by: T3.1]`
+- [x] **T3.2 Suggestions on empty bullets in reference sections** `[activity: frontend-ui]` `[blocked_by: T3.1]`
 
   **Slice**: In the app, pressing Enter on a list under `## Related terms` opens related notes on the new empty bullet; typing narrows by keyword; Enter turns the item into `- [Title](relative.md)`; Escape keeps it closed on that item; other headings stay quiet `[ref: requirements/Feature 5 AC1–AC5]`
 

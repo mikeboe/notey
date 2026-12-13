@@ -2,9 +2,28 @@
  * Markdown editing helpers for CodeMirror: formatting shortcuts, table navigation,
  * link completion and URL paste. Kept free of React and app state.
  */
-import { EditorSelection, type EditorState, type Extension, type TransactionSpec } from "@codemirror/state";
-import { EditorView, type KeyBinding } from "@codemirror/view";
-import { autocompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
+import {
+  EditorSelection,
+  Prec,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+  type Transaction,
+  type TransactionSpec,
+} from "@codemirror/state";
+import { EditorView, keymap, type KeyBinding } from "@codemirror/view";
+import {
+  acceptCompletion,
+  autocompletion,
+  closeCompletion,
+  completionStatus,
+  selectedCompletionIndex,
+  startCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+} from "@codemirror/autocomplete";
 import { encodeLink, isMarkdown } from "@/lib/okf";
 import { relativePath, type NoteSuggestion } from "@/lib/links";
 import { cellAt, cellStart, emptyRow, formatTable, isTableRow, NEW_TABLE, splitRow } from "@/lib/table";
@@ -166,12 +185,16 @@ export interface LinkTrigger {
   /**
    * - `wiki`: `[[query`, becomes a standard Markdown link;
    * - `inline-target`: `[text](p` (or `![alt](p`), only `p` is replaced;
-   * - `bare-target`: `](p` without a recoverable `[text`, only `p` is replaced.
+   * - `bare-target`: `](p` without a recoverable `[text`, only `p` is replaced;
+   * - `section-item`: a list item under a reference heading (see `sectionItemAt`), its content becomes a link.
    */
-  kind: "wiki" | "inline-target" | "bare-target";
-  /** Start of `[[`, or start of the typed target `p`. */
+  kind: "wiki" | "inline-target" | "bare-target" | "section-item";
+  /** Start of `[[`, of the typed target `p`, or of the item content after the bullet. */
   from: number;
-  /** End of the typed query or target (for `wiki` a following `]]` is swallowed as well). */
+  /**
+   * End of the typed query or target (for `wiki` a following `]]` is swallowed as well;
+   * for `section-item` the rest of the line is always replaced).
+   */
   to: number;
 }
 
@@ -189,20 +212,252 @@ function shortenLeft(path: string): string {
 }
 
 /**
- * The single change a pick dispatches, cursor after the inserted text (and after a `)` that follows a target):
- * `[Title](relative/path.md)` over a `wiki` trigger, or just the encoded relative path over a typed target.
+ * The single change a pick dispatches, cursor after the inserted text:
+ * - `wiki`: `[Title](relative/path.md)` over `[[q` and a following `]]`;
+ * - `inline-target` / `bare-target`: the encoded relative path over `p`, plus a closing `)` unless one
+ *   already follows (the editor does not auto-close brackets); the cursor goes after the `)`;
+ * - `section-item`: `[Title](relative/path.md)` over the item content up to the end of the line.
  */
 export function linkInsertion(trigger: LinkTrigger, note: Pick<NoteSuggestion, "path" | "title">, from: string, state: EditorState): TransactionSpec {
   const target = encodeLink(relativePath(from, note.path));
-  if (trigger.kind !== "wiki") {
-    // Step over a closing `)` (typed or auto-closed) so writing continues after the link.
-    const close = state.sliceDoc(trigger.to, trigger.to + 1) === ")" ? 1 : 0;
-    return { changes: { from: trigger.from, to: trigger.to, insert: target }, selection: { anchor: trigger.from + target.length + close } };
+  const link = `[${note.title}](${target})`;
+  const replace = (to: number, insert: string, cursor = trigger.from + insert.length): TransactionSpec => ({
+    changes: { from: trigger.from, to, insert },
+    selection: { anchor: cursor },
+  });
+  switch (trigger.kind) {
+    case "wiki":
+      return replace(state.sliceDoc(trigger.to, trigger.to + 2) === "]]" ? trigger.to + 2 : trigger.to, link);
+    case "inline-target":
+    case "bare-target":
+      return state.sliceDoc(trigger.to, trigger.to + 1) === ")"
+        ? replace(trigger.to, target, trigger.from + target.length + 1)
+        : replace(trigger.to, `${target})`);
+    case "section-item":
+      return replace(state.doc.lineAt(trigger.from).to, link);
   }
-  const end = state.sliceDoc(trigger.to, trigger.to + 2) === "]]" ? trigger.to + 2 : trigger.to;
-  const insert = `[${note.title}](${target})`;
-  return { changes: { from: trigger.from, to: end, insert }, selection: { anchor: trigger.from + insert.length } };
 }
+
+// ---------------------------------------------------------------- section items (T4)
+
+/** List item before the cursor: indentation, bullet, spaces, then the typed content `q`. */
+const LIST_ITEM = /^(\s*[-*+]\s+)(.*)$/;
+/** ATX heading (up to 3 spaces indent); group 1 is the raw text, closing `#`s included. */
+const ATX_HEADING = /^ {0,3}#{1,6}(?:\s+(.*))?$/;
+/** Opening code fence; group 1 is the fence run. */
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+/** Heading texts of reference sections. */
+const REFERENCE_HEADING = /^(links|related( terms)?|references|sources)$/i;
+
+/**
+ * Text of the nearest ATX heading above line `lineNo` outside fenced code and frontmatter, or `null` when
+ * there is none or the line itself is inside a fence. Scans forward from the top, the only way to know
+ * the fence state of a line.
+ */
+function headingAbove(state: EditorState, lineNo: number): string | null {
+  const doc = state.doc;
+  let heading: string | null = null;
+  let fence: string | null = null;
+  let n = 1;
+  if (doc.lines > 1 && doc.line(1).text.trimEnd() === "---") {
+    for (n = 2; n < lineNo && !/^(---|\.\.\.)\s*$/.test(doc.line(n).text); n++);
+    n++;
+  }
+  for (; n < lineNo; n++) {
+    const text = doc.line(n).text;
+    if (fence) {
+      const close = FENCE_OPEN.exec(text);
+      if (close?.[1] && close[1][0] === fence[0] && close[1].length >= fence.length && !text.trim().slice(close[1].length).trim())
+        fence = null;
+      continue;
+    }
+    const open = FENCE_OPEN.exec(text);
+    if (open?.[1]) {
+      // A backtick fence's info string cannot contain backticks; such a line is inline code, not a fence.
+      if (!(open[1][0] === "`" && text.trim().slice(open[1].length).includes("`"))) fence = open[1];
+      continue;
+    }
+    const h = ATX_HEADING.exec(text);
+    if (h) heading = (h[1] ?? "").replace(/(^|\s+)#+\s*$/, "").trim();
+  }
+  return fence ? null : heading;
+}
+
+/**
+ * The T4 trigger at `pos`: the line is a list item (`-`, `*` or `+`) under a Links, Related, Related terms,
+ * References or Sources heading, `pos` is at or after the bullet, and the content before `pos` has no
+ * `[` or `(` (so T1–T3 never overlap it). `from` is the content start, `typed` the content up to `pos`.
+ */
+function sectionItemAt(state: EditorState, pos: number): ListItem | null {
+  const item = listItemAt(state, pos);
+  return item && underReferenceHeading(state, item) ? item : null;
+}
+
+/** A list item at `pos` without `[` or `(` before `pos`: the cheap part of the T4 check. */
+interface ListItem {
+  /** Start of the content after the bullet. */
+  from: number;
+  /** Content up to `pos`. */
+  typed: string;
+  /** Start and end of the item's line. */
+  lineFrom: number;
+  lineTo: number;
+  /** 1-based line number. */
+  lineNo: number;
+}
+
+function listItemAt(state: EditorState, pos: number): ListItem | null {
+  const line = state.doc.lineAt(pos);
+  const m = LIST_ITEM.exec(line.text.slice(0, pos - line.from));
+  if (!m) return null;
+  const [, marker = "", typed = ""] = m;
+  if (/[[(]/.test(typed)) return null;
+  return { from: line.from + marker.length, typed, lineFrom: line.from, lineTo: line.to, lineNo: line.number };
+}
+
+/** The expensive part of the T4 check: scans the document above the item. */
+function underReferenceHeading(state: EditorState, item: ListItem): boolean {
+  const heading = headingAbove(state, item.lineNo);
+  return heading !== null && REFERENCE_HEADING.test(heading);
+}
+
+/** Line start of the cursor after `tr`. */
+function cursorLine(tr: Transaction): number {
+  return tr.newDoc.lineAt(tr.newSelection.main.head).from;
+}
+
+/** Records the line start of a T4 item whose popup was dismissed with Escape. */
+export const dismissSectionItem = StateEffect.define<number>();
+
+/**
+ * Line start of the last T4 item dismissed with Escape, or `null`. Cleared when the cursor leaves that line
+ * or the document changes on another line; mapped through changes on the line itself.
+ */
+export const sectionDismissal = StateField.define<number | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(dismissSectionItem)) return e.value;
+    if (value === null) return null;
+    if (tr.docChanged) {
+      const line = tr.startState.doc.lineAt(value);
+      let elsewhere = false;
+      tr.changes.iterChangedRanges((fromA, toA) => {
+        if (fromA < line.from || toA > line.to) elsewhere = true;
+      });
+      if (elsewhere) return null;
+      // Map to the line, not the position: an insertion at the line start (Enter's list continuation
+      // inserts `\n` there on a tight list) moves the item down a line.
+      value = tr.newDoc.lineAt(tr.changes.mapPos(value, 1)).from;
+    }
+    return cursorLine(tr) === value ? value : null;
+  },
+});
+
+function isDismissed(state: EditorState, pos: number): boolean {
+  const line = state.field(sectionDismissal, false);
+  return line !== undefined && line !== null && state.doc.lineAt(pos).from === line;
+}
+
+/** Records (line start) or clears (`null`) that the user moved through an open T4 popup. */
+export const markSectionNavigation = StateEffect.define<number | null>();
+
+/**
+ * Line start of the T4 item whose popup the user navigated with the arrow or page keys, or `null`.
+ * Cleared by any document change (new results start at the first option again), when the cursor leaves
+ * the line, or by `markSectionNavigation.of(null)` when the popup is opened anew.
+ */
+export const sectionNavigation = StateField.define<number | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(markSectionNavigation)) return e.value;
+    if (value === null || tr.docChanged) return null;
+    return cursorLine(tr) === value ? value : null;
+  },
+});
+
+/**
+ * The T4 item at a single empty cursor when it has no content at all and is not dismissed, else `null`.
+ * Cheap checks first; the heading scan runs last.
+ */
+function emptySectionItem(state: EditorState): ListItem | null {
+  const sel = state.selection;
+  if (sel.ranges.length !== 1 || !sel.main.empty) return null;
+  const pos = sel.main.head;
+  const item = listItemAt(state, pos);
+  if (!item || state.sliceDoc(item.from, item.lineTo).trim() || isDismissed(state, pos)) return null;
+  return underReferenceHeading(state, item) ? item : null;
+}
+
+/**
+ * Whether the T4 popup should open explicitly: a single cursor on an empty T4 item (nothing after the bullet),
+ * not dismissed, no completion already active or pending. Used by the update listener of `linkCompletion`.
+ */
+export function shouldOpenSectionCompletion(state: EditorState): boolean {
+  return completionStatus(state) === null && emptySectionItem(state) !== null;
+}
+
+/** What `enterEndsSectionList` needs to know about the completion popup. */
+export interface PopupState {
+  active: boolean;
+  /** Index of the highlighted option, `null` without a popup. */
+  selected: number | null;
+}
+
+/**
+ * Whether Enter should close the T4 popup and leave the list to the Markdown keymap (continue or end it)
+ * instead of accepting: the popup is open on an empty T4 item, its first option is highlighted, and the
+ * user has not navigated it. Otherwise Enter accepts the highlighted option as usual.
+ */
+export function enterEndsSectionList(
+  state: EditorState,
+  popup: PopupState = { active: completionStatus(state) === "active", selected: selectedCompletionIndex(state) },
+): boolean {
+  if (!popup.active || popup.selected !== 0) return false;
+  const item = emptySectionItem(state);
+  return item !== null && state.field(sectionNavigation, false) !== item.lineFrom;
+}
+
+/** The T4 item at the cursor while a completion popup is open, else `null`. */
+function activeSectionItem(state: EditorState): ListItem | null {
+  return completionStatus(state) === "active" ? sectionItemAt(state, state.selection.main.head) : null;
+}
+
+/** Escape while a T4 popup is open: remember the item; returns false so `closeCompletion` still runs. */
+function recordSectionDismissal(view: EditorView): boolean {
+  const item = activeSectionItem(view.state);
+  if (item) view.dispatch({ effects: dismissSectionItem.of(item.lineFrom) });
+  return false;
+}
+
+/** Arrow or page keys in a T4 popup: remember the navigation; returns false so the selection still moves. */
+function recordSectionNavigation(view: EditorView): boolean {
+  const item = activeSectionItem(view.state);
+  if (item && view.state.field(sectionNavigation, false) !== item.lineFrom)
+    view.dispatch({ effects: markSectionNavigation.of(item.lineFrom) });
+  return false;
+}
+
+/**
+ * Enter on an untouched T4 popup of an empty item: dismiss and close it, then return false so the
+ * Markdown keymap's Enter continues or ends the list.
+ */
+function endSectionList(view: EditorView): boolean {
+  if (!enterEndsSectionList(view.state)) return false;
+  view.dispatch({ effects: dismissSectionItem.of(view.state.doc.lineAt(view.state.selection.main.head).from) });
+  closeCompletion(view);
+  return false;
+}
+
+/** Opens the T4 popup when the cursor lands on an empty reference-section item (after the update completes). */
+const openSectionCompletion = EditorView.updateListener.of((u) => {
+  if (!(u.docChanged || u.selectionSet) || !shouldOpenSectionCompletion(u.state)) return;
+  queueMicrotask(() => {
+    const { view } = u;
+    if (!view.dom.isConnected || !shouldOpenSectionCompletion(view.state)) return;
+    if (view.state.field(sectionNavigation, false)) view.dispatch({ effects: markSectionNavigation.of(null) });
+    startCompletion(view);
+  });
+});
 
 /** Context lines of the options on screen, for the second row line (`addToOptions`). */
 const contexts = new WeakMap<Completion, string>();
@@ -273,20 +528,28 @@ function targetTrigger(ctx: CompletionContext): { kind: "inline-target" | "bare-
  *   (OKF uses no wikilinks);
  * - `[text](p` (also `![alt](p`) lists notes ranked by the link text and `p`, then the vault's other
  *   files matching `p`; a pick fills only the target;
- * - a bare `](p` does the same, ranked by `p` alone.
+ * - a bare `](p` does the same, ranked by `p` alone;
+ * - a list item under a reference heading (T4, see `sectionItemAt`) lists notes ranked by the item text,
+ *   related notes when it is empty, unless dismissed with Escape on that line; a pick fills the item.
  * Options keep the array order (`filter: false`); no `validFor`, so every keystroke re-ranks.
  */
 export function linkCompletionSource(targets: () => Promise<LinkTargets | null>) {
   return async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     const wiki = ctx.matchBefore(/\[\[[^\]\n]*$/);
     const target = wiki ? null : targetTrigger(ctx);
-    if (!wiki && !target) return null;
+    const section = wiki || target ? null : sectionItemAt(ctx.state, ctx.pos);
+    if (!wiki && !target && (!section || isDismissed(ctx.state, ctx.pos))) return null;
     const t = await targets();
     if (!t || ctx.aborted) return null;
     if (wiki) {
       const notes = t.suggest([wiki.text.slice(2)]);
       if (!notes.length) return null;
       return { from: wiki.from + 2, filter: false, options: noteOptions(notes, t, "wiki", wiki.from) };
+    }
+    if (section) {
+      const notes = t.suggest([section.typed]);
+      if (!notes.length) return null;
+      return { from: section.from, filter: false, options: noteOptions(notes, t, "section-item", section.from) };
     }
     if (!target) return null;
     const options = [...noteOptions(t.suggest(target.terms), t, target.kind, target.from), ...fileOptions(t, target.typed, target.kind, target.from)];
@@ -295,13 +558,33 @@ export function linkCompletionSource(targets: () => Promise<LinkTargets | null>)
   };
 }
 
-/** Link completion for `[[` and `](` (see `linkCompletionSource`). */
+/**
+ * Link completion for `[[`, `](` and reference-section items (see `linkCompletionSource`), with the explicit
+ * opening of empty T4 items and their Escape dismissal.
+ */
 export function linkCompletion(targets: () => Promise<LinkTargets | null>): Extension {
-  return autocompletion({
-    override: [linkCompletionSource(targets)],
-    icons: false,
-    activateOnTyping: true,
-    activateOnTypingDelay: 50,
-    addToOptions: [{ render: renderContext, position: 90 }],
-  });
+  return [
+    sectionDismissal,
+    sectionNavigation,
+    openSectionCompletion,
+    // Before the completion keymap (same precedence, earlier wins), so the popup is still open here. Every
+    // binding but Tab returns false, so the completion keymap (or, once Enter closed the popup, the Markdown
+    // list continuation) still runs.
+    Prec.highest(
+      keymap.of([
+        { key: "Escape", run: recordSectionDismissal },
+        { key: "Enter", run: endSectionList },
+        // Tab picks the highlighted link; without a popup acceptCompletion returns false and Tab indents as before.
+        { key: "Tab", run: acceptCompletion },
+        ...["ArrowUp", "ArrowDown", "PageUp", "PageDown"].map((key): KeyBinding => ({ key, run: recordSectionNavigation })),
+      ]),
+    ),
+    autocompletion({
+      override: [linkCompletionSource(targets)],
+      icons: false,
+      activateOnTyping: true,
+      activateOnTypingDelay: 50,
+      addToOptions: [{ render: renderContext, position: 90 }],
+    }),
+  ];
 }

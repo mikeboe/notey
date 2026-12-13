@@ -464,6 +464,27 @@ describe("suggestNotes", () => {
       expect(out).not.toContain("unrelated/x.md");
     });
 
+    it("excludes a percent-encoded link target and ignores a malformed one", () => {
+      const v = new Map([
+        [from, "See [n](my%20note.md) and [b](bad%zz.md).\n"],
+        ["meetings/my note.md", "linked, encoded\n"],
+        ["meetings/bad%zz.md", "malformed link target\n"],
+        ["meetings/other.md", "plain sibling\n"],
+      ]);
+      const out = paths(v, [], from);
+      expect(out).not.toContain("meetings/my note.md");
+      expect(out).toContain("meetings/other.md");
+    });
+
+    it("lists same-folder notes of a note at the vault root, not notes in subfolders", () => {
+      const v = new Map([
+        ["k.md", "# K\n"],
+        ["r.md", "# R\n"],
+        ["d/x.md", "# X\n"],
+      ]);
+      expect(paths(v, [], "k.md")).toEqual(["r.md"]);
+    });
+
     it("returns [] for a note without tags, backlinks or siblings (F2 AC4)", () => {
       const v = new Map([
         ["alone/note.md", "# Alone\n"],
@@ -566,6 +587,11 @@ describe("suggestNotes", () => {
     console.info(`suggestNotes 2,000 notes, empty terms: first ${relatedFirst.toFixed(1)} ms, median ${relatedMedian.toFixed(2)} ms`);
     expect(relatedMedian).toBeLessThanOrEqual(20);
     expect(relatedFirst).toBeLessThanOrEqual(300);
+    // Empty terms on a fresh cache scope: records and outgoing links are all built in this call.
+    t0 = performance.now();
+    suggestNotes(files, { from: "folder0/note-0.md", terms: [], scope: "fresh-related-scope" });
+    const relatedCold = performance.now() - t0;
+    expect(relatedCold).toBeLessThanOrEqual(500);
     // SDD cold-build target is 300 ms; the 500 ms cold bound also covers JIT and YAML warm-up on a fresh process.
     expect(rebuild).toBeLessThanOrEqual(300);
     expect(cold).toBeLessThanOrEqual(500);

@@ -75,6 +75,10 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Accepted limits: nested balanced brackets in link text fall back to T3; cursor inside an existing target replaces only the part before the cursor | Same limits as INLINE_LINK and the previous `](` completion |
 | 2026-12-13 | Phase 2 drift check: PASS (2 WARN, 4 INFO spec text, fixed) | Phase 2 completed |
 | 2026-12-13 | T3.1 APPROVED: related notes (tags case-insensitive; score tags 3+n / backlink 2 / folder 1; outgoing links cached per record) | 127 tests; empty-query median ~2 ms |
+| 2026-12-13 | T4 heading lookup scans forward from the top (fence state), frontmatter skipped; auto-open only on a fully empty item | T3.2 implementation; backward scan cannot know fence state (Class A, SDD updated) |
+| 2026-12-13 | Enter on an auto-opened, un-navigated T4 popup ends the list instead of picking; Tab / arrows + Enter pick | T3.2 review: otherwise the Markdown list-exit gesture (Enter on empty bullet) would insert a link (Class A UX decision) |
+| 2026-12-13 | Tab accepts an open link popup (acceptCompletion; falls through to table/indent otherwise) | Tab was unbound for completion; needed for the Enter-ends-list rule (Class A) |
+| 2026-12-13 | T3.2 APPROVED (3 review rounds): T4 trigger, dismissal mapped per line, Enter/Tab rules, `)` on T2/T3 pick | 154 tests; key-binding order stays a manual check (no DOM env) |
 
 ## Context
 

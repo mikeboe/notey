@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState, type Transaction } from "@codemirror/state";
+import { insertNewlineContinueMarkup, markdown } from "@codemirror/lang-markdown";
 import { CompletionContext, type Completion, type CompletionResult } from "@codemirror/autocomplete";
 import type { NoteSuggestion } from "@/lib/links";
-import { linkCompletionSource, linkInsertion, type LinkTargets } from "./editing";
+import {
+  dismissSectionItem,
+  enterEndsSectionList,
+  linkCompletionSource,
+  linkInsertion,
+  markSectionNavigation,
+  sectionDismissal,
+  sectionNavigation,
+  shouldOpenSectionCompletion,
+  type LinkTargets,
+} from "./editing";
 
 const suggestion = (path: string, title: string, score: number, context = ""): NoteSuggestion => ({ path, title, context, score });
 
@@ -19,12 +30,28 @@ function stubTargets(list: NoteSuggestion[], extra: Partial<LinkTargets> = {}) {
   return { targets, asked };
 }
 
-/** Runs the source on `doc`, with the cursor at `|` (removed from the text). */
-async function complete(doc: string, targets: () => Promise<LinkTargets | null>): Promise<{ state: EditorState; result: CompletionResult | null }> {
+/** `doc` with the cursor at `|` (removed from the text), with the T4 dismissal field. */
+function stateAt(doc: string): EditorState {
   const pos = doc.indexOf("|");
-  const state = EditorState.create({ doc: doc.slice(0, pos) + doc.slice(pos + 1), selection: { anchor: pos } });
-  const result = await linkCompletionSource(targets)(new CompletionContext(state, pos, false));
-  return { state, result };
+  return EditorState.create({
+    doc: doc.slice(0, pos) + doc.slice(pos + 1),
+    selection: { anchor: pos },
+    extensions: [sectionDismissal, sectionNavigation],
+  });
+}
+
+/** Runs the source on `state` at its cursor. */
+function run(state: EditorState, targets: () => Promise<LinkTargets | null>): Promise<CompletionResult | null> {
+  return linkCompletionSource(targets)(new CompletionContext(state, state.selection.main.head, false));
+}
+
+/** Runs the source on `doc`, with the cursor at `|` (removed from the text). */
+async function complete(
+  doc: string,
+  targets: () => Promise<LinkTargets | null>,
+): Promise<{ state: EditorState; result: CompletionResult | null }> {
+  const state = stateAt(doc);
+  return { state, result: await run(state, targets) };
 }
 
 const ranked = [
@@ -126,19 +153,37 @@ describe("linkInsertion: ]( targets", () => {
     expect(next.selection.main.head).toBe(next.doc.toString().indexOf(" now"));
   });
 
-  it("puts the cursor right after the target when no ) follows", () => {
-    const doc = "[x](p";
-    const state = EditorState.create({ doc });
-    const next = state.update(linkInsertion({ kind: "inline-target", from: 4, to: 5 }, note, "notes/meetings/kickoff.md", state)).state;
-    expect(next.doc.toString()).toBe("[x](../concepts/pricing%20model.md");
-    expect(next.selection.main.head).toBe(next.doc.length);
+  it("inserts the closing ) when none follows, cursor after it", () => {
+    for (const [doc, kind] of [
+      ["[x](p", "inline-target"],
+      ["text](p", "bare-target"],
+    ] as const) {
+      const state = EditorState.create({ doc });
+      const next = state.update(
+        linkInsertion({ kind, from: doc.length - 1, to: doc.length }, note, "notes/meetings/kickoff.md", state),
+      ).state;
+      const expected = `${doc.slice(0, -1)}../concepts/pricing%20model.md)`;
+      expect(next.doc.toString(), kind).toBe(expected);
+      expect(next.selection.main.head, kind).toBe(expected.length);
+    }
   });
 
-  it("fills an empty target", () => {
+  it("inserts a ) before following text that is not a )", () => {
+    const doc = "[x](p more";
+    const state = EditorState.create({ doc });
+    const next = state.update(
+      linkInsertion({ kind: "inline-target", from: 4, to: 5 }, note, "notes/meetings/kickoff.md", state),
+    ).state;
+    expect(next.doc.toString()).toBe("[x](../concepts/pricing%20model.md) more");
+    expect(next.selection.main.head).toBe(next.doc.toString().indexOf(" more"));
+  });
+
+  it("fills an empty target and steps over the existing )", () => {
     const doc = "[x]()";
     const state = EditorState.create({ doc });
     const next = state.update(linkInsertion({ kind: "bare-target", from: 4, to: 4 }, note, "notes/a.md", state)).state;
     expect(next.doc.toString()).toBe("[x](concepts/pricing%20model.md)");
+    expect(next.selection.main.head).toBe(next.doc.length);
   });
 });
 
@@ -251,4 +296,260 @@ describe("link completion: ]( triggers", () => {
       expect(called, doc).toBe(0);
     }
   });
+});
+
+describe("link completion: section items (T4)", () => {
+  /** Returns `ranked` for every query, also an empty one (related notes). */
+  const always = () => {
+    const asked: string[][] = [];
+    const targets: LinkTargets = { ...stubTargets([]).targets, suggest: (terms) => (asked.push(terms), ranked) };
+    return { targets, asked };
+  };
+
+  it("an empty item under ## Related terms lists related notes (F5 AC1)", async () => {
+    const { targets, asked } = always();
+    const doc = "# Term\n\nText\n\n## Related terms\n\n- |";
+    const { result } = await complete(doc, async () => targets);
+    expect(asked).toEqual([[""]]);
+    expect(result!.from).toBe(doc.indexOf("|"));
+    expect(result!.filter).toBe(false);
+    expect(result!.options.map((o) => o.label)).toEqual(["Pricing Model", "2026-11-04 Kickoff", "ACME"]);
+  });
+
+  it("accepts -, * and + bullets, indented items and any heading level, case-insensitive", async () => {
+    const docs = [
+      "## Related terms\n* |",
+      "## Related terms\n+ |",
+      "### References\n- |",
+      "# LINKS\n- first\n  - |",
+      "#### related\n- |",
+      "## Sources\n\n- |",
+      "## Links ##\n- |",
+      "##   Related Terms   \n- |",
+    ];
+    for (const doc of docs) {
+      const { targets, asked } = always();
+      const { result } = await complete(doc, async () => targets);
+      expect(result, doc).not.toBeNull();
+      expect(asked, doc).toEqual([[""]]);
+    }
+  });
+
+  it("ranks by the words typed after the bullet (F5 AC2)", async () => {
+    const { targets, asked } = always();
+    const doc = "## Related terms\n- pricing mod|";
+    const { result } = await complete(doc, async () => targets);
+    expect(asked).toEqual([["pricing mod"]]);
+    expect(result!.from).toBe(doc.indexOf("pricing"));
+  });
+
+  it("does not trigger under other headings, without a heading, or before the bullet (F5 AC4)", async () => {
+    const docs = [
+      "## Notes\n- |",
+      "## Related terms\n\n## Notes\n- |",
+      "- |",
+      "## Related terms\nnot a list item|",
+      "## Related terms\n-|",
+      "## Related terms\n|- ",
+      "## Related termsX\n- |",
+      "Related terms\n- |",
+    ];
+    for (const doc of docs) {
+      let called = 0;
+      const { result } = await complete(doc, async () => (called++, always().targets));
+      expect(result, doc).toBeNull();
+      expect(called, doc).toBe(0);
+    }
+  });
+
+  it("does not trigger when the item has [ or ( before the cursor", async () => {
+    for (const doc of ["## Links\n- see (x|", "## Links\n- [ ] task|"]) {
+      const { result } = await complete(doc, async () => always().targets);
+      expect(result, doc).toBeNull();
+    }
+  });
+
+  it("ignores items inside fenced code and headings inside fences", async () => {
+    const docs = [
+      "## Links\n```\n- |\n```",
+      "## Links\n~~~md\n- |",
+      "## Notes\n```\n## Links\n```\n- |",
+      "## Notes\n~~~~\n```\n## Links\n~~~~\n- |",
+    ];
+    for (const doc of docs) {
+      const { result } = await complete(doc, async () => always().targets);
+      expect(result, doc).toBeNull();
+    }
+    // A closed fence above does not hide the heading before it.
+    expect((await complete("## Links\n```\n# not a heading\n```\n- |", async () => always().targets)).result).not.toBeNull();
+  });
+
+  it("skips frontmatter, also when unclosed, and backtick lines that are not fences", async () => {
+    expect((await complete("---\n# Links\n---\n- |", async () => always().targets)).result).toBeNull();
+    expect((await complete("---\ntitle: x\n## Links\n- |", async () => always().targets)).result).toBeNull();
+    expect((await complete("## Links\n```js`x`\n- |", async () => always().targets)).result).not.toBeNull();
+  });
+
+  it("[[ and ]( inside such an item still use T1–T3", async () => {
+    const wiki = always();
+    const w = await complete("## Links\n- [[acme|", async () => wiki.targets);
+    expect(wiki.asked).toEqual([["acme"]]);
+    expect(w.result!.from).toBe("## Links\n- [[".length);
+    const inline = always();
+    const i = await complete("## Links\n- [text](pa|", async () => inline.targets);
+    expect(inline.asked).toEqual([["text", "pa"]]);
+    expect(i.result!.from).toBe("## Links\n- [text](".length);
+  });
+
+  it("shows no popup when there are no related notes (F2 AC4)", async () => {
+    const { targets } = stubTargets(ranked); // [] for empty terms
+    expect((await complete("## Related terms\n- |", async () => targets)).result).toBeNull();
+  });
+
+  it("a pick replaces the item content, keeping the bullet, cursor at the end (F5 AC3)", () => {
+    const note = suggestion("notes/concepts/pricing model.md", "Pricing Model", 1);
+    for (const bullet of ["-", "*", "+"]) {
+      const doc = `## Links\n  ${bullet} pric rest`;
+      const state = EditorState.create({ doc });
+      const from = doc.indexOf("pric");
+      const spec = linkInsertion({ kind: "section-item", from, to: doc.length }, note, "notes/meetings/kickoff.md", state);
+      const next = state.update(spec).state;
+      expect(next.doc.toString()).toBe(`## Links\n  ${bullet} [Pricing Model](../concepts/pricing%20model.md)`);
+      expect(next.selection.main.head).toBe(next.doc.length);
+    }
+  });
+
+  it("a pick from the middle of the item still replaces up to the end of the line", () => {
+    const note = suggestion("notes/concepts/pricing.md", "Pricing Model", 1);
+    const doc = "## Links\n- pricing\nnext";
+    const state = EditorState.create({ doc });
+    const from = doc.indexOf("pricing");
+    const next = state.update(
+      linkInsertion({ kind: "section-item", from, to: from + 3 }, note, "notes/meetings/kickoff.md", state),
+    ).state;
+    expect(next.doc.toString()).toBe("## Links\n- [Pricing Model](../concepts/pricing.md)\nnext");
+    expect(next.selection.main.head).toBe(next.doc.toString().indexOf("\nnext"));
+  });
+});
+
+describe("section items: activation and Escape dismissal", () => {
+  it("opens only on an empty T4 item at the cursor", () => {
+    expect(shouldOpenSectionCompletion(stateAt("## Related terms\n- |"))).toBe(true);
+    expect(shouldOpenSectionCompletion(stateAt("## Related terms\n  + |"))).toBe(true);
+    expect(shouldOpenSectionCompletion(stateAt("## Related terms\n- word|"))).toBe(false);
+    expect(shouldOpenSectionCompletion(stateAt("## Related terms\n- |word"))).toBe(false);
+    expect(shouldOpenSectionCompletion(stateAt("## Notes\n- |"))).toBe(false);
+    expect(shouldOpenSectionCompletion(stateAt("## Links\n```\n- |"))).toBe(false);
+    const ranged = stateAt("## Links\n- |").update({ selection: EditorSelection.range(0, 2) }).state;
+    expect(shouldOpenSectionCompletion(ranged)).toBe(false);
+  });
+
+  const doc = "## Links\n- a\n- |\nafter";
+  const lineStart = doc.indexOf("- |");
+  const dismissed = () => {
+    const state = stateAt(doc);
+    return state.update({ effects: dismissSectionItem.of(state.doc.lineAt(state.selection.main.head).from) }).state;
+  };
+  const targets = async () => ({ ...stubTargets([]).targets, suggest: () => ranked });
+
+  it("after Escape the item stays closed, also while typing on it (F5 AC5)", async () => {
+    let state = dismissed();
+    expect(state.field(sectionDismissal)).toBe(lineStart);
+    expect(shouldOpenSectionCompletion(state)).toBe(false);
+    expect(await run(state, targets)).toBeNull();
+    state = state.update({
+      changes: { from: state.selection.main.head, insert: "pri" },
+      selection: { anchor: state.selection.main.head + 3 },
+    }).state;
+    expect(state.field(sectionDismissal)).toBe(lineStart);
+    expect(await run(state, targets)).toBeNull();
+  });
+
+  it("clears on a change on another line", async () => {
+    let state = dismissed();
+    state = state.update({ changes: { from: doc.indexOf("- a") + 3, insert: "x" } }).state;
+    expect(state.field(sectionDismissal)).toBeNull();
+    expect(await run(state, targets)).not.toBeNull();
+  });
+
+  it("clears when the cursor leaves the line, so returning opens again", () => {
+    let state = dismissed();
+    state = state.update({ selection: { anchor: state.doc.length } }).state;
+    expect(state.field(sectionDismissal)).toBeNull();
+    state = state.update({ selection: { anchor: lineStart + 2 } }).state;
+    expect(shouldOpenSectionCompletion(state)).toBe(true);
+  });
+
+  it("does not affect T1–T3 on the dismissed line", async () => {
+    let state = dismissed();
+    const at = state.selection.main.head;
+    state = state.update({ changes: { from: at, insert: "[[ac" }, selection: { anchor: at + 4 } }).state;
+    expect(state.field(sectionDismissal)).toBe(lineStart);
+    expect((await run(state, targets))!.from).toBe(at + 2);
+  });
+});
+
+describe("section items: Enter on an untouched popup ends the list", () => {
+  const open = { active: true, selected: 0 };
+  const lineOf = (state: EditorState) => state.doc.lineAt(state.selection.main.head).from;
+
+  it("ends the list on an empty T4 item with the first option selected", () => {
+    expect(enterEndsSectionList(stateAt("## Links\n- a\n- |"), open)).toBe(true);
+  });
+
+  it("accepts normally otherwise", () => {
+    expect(enterEndsSectionList(stateAt("## Links\n- a\n- |"), { active: false, selected: null })).toBe(false);
+    expect(enterEndsSectionList(stateAt("## Links\n- a\n- |"), { active: true, selected: 1 })).toBe(false);
+    expect(enterEndsSectionList(stateAt("## Links\n- pri|"), open)).toBe(false);
+    expect(enterEndsSectionList(stateAt("## Notes\n- |"), open)).toBe(false);
+    expect(enterEndsSectionList(stateAt("## Links\n- [[|"), open)).toBe(false);
+  });
+
+  it("accepts after the user navigated the popup on that item, even back to the first option", () => {
+    let state = stateAt("## Links\n- a\n- |");
+    state = state.update({ effects: markSectionNavigation.of(lineOf(state)) }).state;
+    expect(state.field(sectionNavigation)).toBe(lineOf(state));
+    expect(enterEndsSectionList(state, open)).toBe(false);
+  });
+
+  it("forgets the navigation on a document change, when the cursor leaves the line, or on reset", () => {
+    const navigated = () => {
+      const state = stateAt("## Links\n- a\n- |\nafter");
+      return state.update({ effects: markSectionNavigation.of(lineOf(state)) }).state;
+    };
+    let state = navigated();
+    const at = state.selection.main.head;
+    state = state.update({ changes: { from: at, insert: "x" } }).state;
+    expect(state.field(sectionNavigation)).toBeNull();
+    state = navigated();
+    state = state.update({ selection: { anchor: state.doc.length } }).state;
+    expect(state.field(sectionNavigation)).toBeNull();
+    state = navigated();
+    state = state.update({ effects: markSectionNavigation.of(null) }).state;
+    expect(state.field(sectionNavigation)).toBeNull();
+    expect(enterEndsSectionList(state, open)).toBe(true);
+  });
+});
+
+describe("section items: Enter after closing the popup (Markdown list continuation)", () => {
+  /** Dismisses the empty item at `|`, then runs the real Markdown Enter command on the state. */
+  const enterAfterDismiss = (doc: string) => {
+    const pos = doc.indexOf("|");
+    let state = EditorState.create({
+      doc: doc.slice(0, pos) + doc.slice(pos + 1),
+      selection: { anchor: pos },
+      extensions: [markdown(), sectionDismissal, sectionNavigation],
+    });
+    state = state.update({ effects: dismissSectionItem.of(state.doc.lineAt(pos).from) }).state;
+    const ran = insertNewlineContinueMarkup({ state, dispatch: (tr: Transaction) => (state = tr.state) });
+    expect(ran, doc).toBe(true);
+    return state;
+  };
+
+  it.each(["## Links\n- |", "## Links\n- a\n- |", "## Links\n- a\n- b\n- |", "## Links\n- a\n  - |"])(
+    "%j does not reopen the popup",
+    (doc) => {
+      expect(shouldOpenSectionCompletion(enterAfterDismiss(doc))).toBe(false);
+    },
+  );
 });
