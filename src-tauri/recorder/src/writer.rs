@@ -7,6 +7,7 @@
 //!
 //! ```text
 //! ---
+//! type: "Meeting Note"
 //! source: "../meetings/weekly.md"
 //! started: 2026-12-12T14:30:00+01:00
 //! ended: 2026-12-12T15:02:07+01:00
@@ -19,7 +20,8 @@
 //! **[14:30:15] Them:** Quick update from our side
 //! ```
 //!
-//! - Frontmatter keys in this order: `source` (omitted when there is none),
+//! - Frontmatter keys in this order: `type` (always `"Meeting Note"`, so the
+//!   transcript is a valid OKF concept), `source` (omitted when there is none),
 //!   `started`, `ended` (only once finished), `model`, `status`
 //!   (`transcribing`, then `done` or `recovered`). Times are RFC 3339 with
 //!   offset, whole seconds; `source` and `model` are YAML double-quoted.
@@ -414,7 +416,7 @@ fn temp_path(path: &Path) -> PathBuf {
 }
 
 fn render_frontmatter(fm: &Frontmatter, finished: Option<(FinishStatus, OffsetTime)>) -> String {
-    let mut out = String::from("---\n");
+    let mut out = String::from("---\ntype: \"Meeting Note\"\n");
     if let Some(source) = &fm.source {
         out.push_str(&format!("source: {}\n", yaml_quote(source)));
     }

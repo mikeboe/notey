@@ -1041,6 +1041,7 @@ fn recovery_recreates_a_deleted_transcript_from_session_json() {
     assert_eq!(
         f.contents(),
         "---\n\
+         type: \"Meeting Note\"\n\
          source: \"../meetings/weekly.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          ended: 2026-12-12T14:30:26+01:00\n\

@@ -22,6 +22,7 @@ fn frontmatter(source: Option<&str>) -> Frontmatter {
 }
 
 const HEADER: &str = "---\n\
+type: \"Meeting Note\"\n\
 source: \"../meetings/weekly.md\"\n\
 started: 2026-12-12T14:30:00+01:00\n\
 model: \"cohere-transcribe-2.0\"\n\
@@ -76,6 +77,7 @@ fn source_is_omitted_when_absent() {
     assert_eq!(
         f.contents(),
         "---\n\
+         type: \"Meeting Note\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          model: \"cohere-transcribe-2.0\"\n\
          status: transcribing\n\
@@ -91,6 +93,7 @@ fn source_with_special_characters_is_quoted() {
     assert_eq!(
         f.contents(),
         "---\n\
+         type: \"Meeting Note\"\n\
          source: \"../a: b #1/\\\"quoted\\\" \\\\ back\\ttab\\x07.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          model: \"cohere-transcribe-2.0\"\n\
@@ -365,6 +368,7 @@ fn finish_flushes_pending_in_start_order_and_sets_done_and_ended() {
     assert_eq!(
         f.contents(),
         "---\n\
+         type: \"Meeting Note\"\n\
          source: \"../meetings/weekly.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          ended: 2026-12-12T15:02:07+01:00\n\
@@ -387,6 +391,7 @@ fn finish_recovered_sets_status_recovered() {
     assert_eq!(
         f.contents(),
         "---\n\
+         type: \"Meeting Note\"\n\
          source: \"../meetings/weekly.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          ended: 2026-12-12T14:45:00+01:00\n\
@@ -399,6 +404,7 @@ fn finish_recovered_sets_status_recovered() {
 
 /// The frontmatter after `finish(Done, 14:31:00)`.
 const DONE_1431: &str = "---\n\
+type: \"Meeting Note\"\n\
 source: \"../meetings/weekly.md\"\n\
 started: 2026-12-12T14:30:00+01:00\n\
 ended: 2026-12-12T14:31:00+01:00\n\
@@ -533,6 +539,7 @@ fn finish_recreates_a_deleted_empty_transcript() {
     assert_eq!(
         f.contents(),
         "---\n\
+         type: \"Meeting Note\"\n\
          source: \"../meetings/weekly.md\"\n\
          started: 2026-12-12T14:30:00+01:00\n\
          ended: 2026-12-12T14:31:00+01:00\n\
