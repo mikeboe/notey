@@ -74,6 +74,8 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | T3.1 review: `transcription_retry_download` resolves once `retry` is written (no ack, like stop); a sidecar NOTHING_TO_RETRY is only logged; Retry is offered only after DOWNLOAD_FAILED. Pending listing shared via notey-recorder-protocol feature `spool` | Protocol has no ack; correlating would be racy. Class A |
 | 2026-12-13 | Line latency measured from the end of the chunk's audio (includes VAD hangover, stricter than pause detection); recovery lines tagged | Phase-2 review nit; SDD wording aligned. Class A |
 | 2026-12-13 | Workspace release profile has `panic = "abort"`, which disables the sidecar's catch_unwind/LostGuard: the sidecar ships with its own profile `release-recorder` (inherits release, `panic = "unwind"`), used by build:recorder | Phase-2 review finding. Class A |
+| 2026-12-13 | Transcript placement: right neighbour, else new group (< MAX_GROUPS), else left neighbour; never hides the source note; focus stays on the source. `source:` frontmatter is a raw relative path (not percent-encoded), read back raw. A failed start is shown in the source note's bar, not a toast | T3.2 review; F5 "keep typing" intent beats the literal "rightmost of 4". Class A |
+| 2026-12-13 | T3.2 overran the 3 review cycles (all findings Low/Medium, none spec-level); the fourth fix (ended-state cleanup centralised in `commit()`) was verified by the orchestrator (diff read + npm test/build) instead of a fourth review | Time-box; Class A |
 
 ## Context
 

@@ -219,6 +219,26 @@ export function splitRight(l: Layout, groupId: string, tabId: string): Layout {
   return { groups: [...pin(l, groupId, tabId).groups.slice(0, at + 1), g, ...l.groups.slice(at + 1)], activeGroup: g.id };
 }
 
+/**
+ * Opens a note (pinned) beside the group `fromGroupId` without ever covering it: in its right
+ * neighbour, else in a new group to its right (below MAX_GROUPS), else in its left neighbour.
+ * Focus stays on `fromGroupId`.
+ */
+export function openToSide(l: Layout, path: string, fromGroupId: string = l.activeGroup): Layout {
+  const i = l.groups.findIndex((g) => g.id === fromGroupId);
+  const from = Math.max(0, i >= 0 ? i : l.groups.findIndex((g) => g.id === l.activeGroup));
+  const source = l.groups[from].id;
+  let layout = l;
+  let target: string;
+  if (from + 1 < l.groups.length) target = l.groups[from + 1].id;
+  else if (l.groups.length < MAX_GROUPS) {
+    const g: Group = { id: newId("g"), tabs: [], active: null };
+    layout = { ...l, groups: [...l.groups, g] };
+    target = g.id;
+  } else target = l.groups[from - 1].id; // the rightmost of MAX_GROUPS (> 1) groups
+  return { ...open(layout, { kind: "note", path }, { groupId: target, pin: true }), activeGroup: source };
+}
+
 /** Follows a rename of a file or folder (`from` → `to`). */
 export function renamePaths(l: Layout, from: string, to: string): Layout {
   const re = (p: string | null) => (p && (p === from || p.startsWith(`${from}/`)) ? to + p.slice(from.length) : p);

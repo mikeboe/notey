@@ -56,7 +56,7 @@ Connects the sidecar to Notey: start from a note, live read-only transcript, tra
 
   **Success**: A session can be driven entirely through Tauri commands `[ref: solution/Seams S1, S4]`
 
-- [ ] **T3.2 Start from a note: prepared vault, transcript to the side, read-only, transcription bar, stop** `[activity: frontend]` `[blocked_by: T3.1]`
+- [x] **T3.2 Start from a note: prepared vault, transcript to the side, read-only, transcription bar, stop** `[activity: frontend]` `[blocked_by: T3.1]`
 
   **Slice**: Clicking the neutral *Transcribe* button in the title row with a note open names the file (`YYYY-MM-DD HHmm <title>.md`, unique), ensures `transcripts/` + `.gitignore` entry + bundle exclusion, starts the session, opens the transcript in the group to the right read-only, and shows the transcription bar (timer, phase, *Stop*) in both notes; stopping finalises and makes the transcript editable; the source note's content is untouched `[ref: solution/Primary Flow; UI & UX]` `[ref: requirements/F1 AC note, AC stop, AC discretion; F4 AC name, AC unique, AC folder, AC source unchanged, AC validation; F5 all]`
 
@@ -64,7 +64,7 @@ Connects the sidecar to Notey: start from a note, live read-only transcript, tra
 
   **Prime**: `src/lib/backend.ts` (`term.available` pattern), `store.ts` (`setIgnored`, `setExcluded`, `currentVault`, `splitRight`), `tabs.ts`, `EditorGroups.tsx` NoteView, `App.tsx` ViewSwitch
 
-  **Test**: vitest: `transcriptName` (format, ` 2`/` 3` suffixes), `relativeSource` across folders and vaults; `openToSide` creates/uses the right group within `MAX_GROUPS` (rightmost when 4 exist); preparation is idempotent (`.gitignore` and `.notey.json` gain one entry once); OKF validation skips `transcripts/` with and without git; read-only flag derives from the slice; manual on Linux with `NOTEY_RECORDER_PATH` + `--test-sources`: title row and status bar look identical before and during a session
+  **Test**: vitest: `transcriptName` (format, ` 2`/` 3` suffixes), `relativeSource` across folders and vaults; `openToSide` creates/uses the right group within `MAX_GROUPS` (right neighbour, else new group, else left neighbour when the source is rightmost of 4); preparation is idempotent (`.gitignore` and `.notey.json` gain one entry once); OKF validation skips `transcripts/` with and without git; read-only flag derives from the slice; manual on Linux with `NOTEY_RECORDER_PATH` + `--test-sources`: title row and status bar look identical before and during a session
 
   **Implement**: Wrapper, helpers, store actions `startTranscription(fromNote)` / `stopTranscription()`, button, bar, `readOnly` pass-through in NoteView
 

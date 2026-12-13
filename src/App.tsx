@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { PanelImperativeHandle } from "react-resizable-panels";
 import { TerminalPanel, toggleTerminal } from "@/components/editor/TerminalPanel";
 import {
+  AudioLines,
   Columns2,
   Eye,
   EyeOff,
@@ -111,6 +112,31 @@ function ViewSwitch() {
       {btn("preview", Eye, "Preview")}
       {btn("history", History, "History")}
     </div>
+  );
+}
+
+/**
+ * Starts a transcription of the open note (desktop with the transcription sidecar only). Looks the
+ * same whether or not a session runs (D18: the window chrome must not reveal it while screen
+ * sharing); while one runs, clicking it shows the running transcript instead.
+ */
+function TranscribeButton() {
+  const available = useApp((s) => s.transcription.available);
+  const openPath = useApp((s) => s.openPath);
+  if (!available) return null;
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label="Start transcription"
+      title="Transcribe"
+      disabled={!openPath}
+      onClick={() => {
+        if (openPath) void useApp.getState().startTranscription(openPath);
+      }}
+    >
+      <AudioLines />
+    </Button>
   );
 }
 
@@ -270,6 +296,26 @@ export default function App() {
     if (roots) void useApp.getState().openWorkspace(roots).catch(() => useApp.getState().closeVault());
   }, []);
 
+  // Meeting transcription: availability, the backend's events, and a session that outlived a reload.
+  useEffect(() => {
+    let off: (() => void) | null = null;
+    let disposed = false;
+    void useApp
+      .getState()
+      .initTranscription()
+      .then((f) => (disposed ? f() : (off = f)))
+      .catch((e) => console.warn("notey: transcription unavailable:", e));
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, []);
+
+  // The running transcript's window path depends on this window's vaults.
+  useEffect(() => {
+    if (root) void useApp.getState().refreshTranscription().catch(() => undefined);
+  }, [root]);
+
   // Pick up external edits (git pull in a terminal, other editors) when the window regains focus.
   // The desktop app also gets them instantly from the file watcher below.
   useEffect(() => {
@@ -327,6 +373,7 @@ export default function App() {
                 <Kbd keys={["⌘", "K"]} className="ml-auto" />
               </button>
               <ViewSwitch />
+              <TranscribeButton />
               <Button
                 variant="ghost"
                 size="icon-sm"

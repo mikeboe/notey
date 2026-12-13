@@ -660,7 +660,7 @@ ALGORITHM: Recovery
 **Information Architecture:**
 - Entry points: title-row *Transcribe* button (next to the view switch; neutral icon, identical look whether or not a session runs — clicking it while running opens or focuses the running transcript instead of starting a second one), ⌘K *Start transcription* / *Stop transcription* (shown via `when`), Settings → *Transcription*.
 - **Discretion (D18):** no transcription state in the title row or status bar. State lives in the *transcription bar*, a slim strip rendered by NoteView above the editor content (UI only, never written to the file) of the source note and of the transcript. Without a source note, only the transcript shows it. Muted colours, no red, no animation.
-- The transcript opens in the group to the right of the source note (created if needed, within MAX_GROUPS; if 4 groups exist, it opens in the rightmost group).
+- The transcript opens in the group to the right of the source note (the right neighbour if one exists; else a new group if under MAX_GROUPS; else the left neighbour — the transcript never hides the source note, and focus stays on the source).
 
 **Design System:** existing shadcn/Base UI components (Button, Tooltip, AlertDialog for quit, notices inside the transcription bar while a session runs, sonner toasts only outside a session (recovery at launch, finished), Select + Switch in Settings); lucide icons (`AudioLines` for transcribe, `Square` for stop).
 

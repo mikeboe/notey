@@ -4,10 +4,20 @@
  * be developed without the native shell.
  */
 import { invoke } from "@tauri-apps/api/core";
-import type { UnlistenFn } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { TreeNode } from "./okf";
 import { LOG_FORMAT, parseLog, parseStatus, type Commit, type StatusResult } from "./gitparse";
 import { isWorkspaceRoot, locate, mountsOf, prefixTree, rootsOf, splitPath } from "./workspace";
+import {
+  TRANSCRIPTION_EVENTS,
+  parseModels,
+  parseStartResponse,
+  parseTranscriptionEvent,
+  parseTranscriptionStatus,
+  type StartRequest,
+  type TranscriptionEvent,
+  type TranscriptionStatus,
+} from "./transcription";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -245,6 +255,38 @@ export const term = {
     isTauri
       ? windowListen<number>("term://exit", (e) => cb(e.payload))
       : Promise.resolve((termListeners.exit.add(cb), () => void termListeners.exit.delete(cb))),
+};
+
+/**
+ * Meeting transcription (desktop only, SDD Internal API Changes): commands of the transcription
+ * supervisor and its `transcription://*` events, broadcast to every window. Responses and events
+ * are parsed here; the rest of the app gets typed values. Hidden in the browser (also with the dev
+ * bridge): `available` is false there.
+ */
+export const transcription = {
+  available: async (): Promise<boolean> => (isTauri ? call<boolean>("transcription_available").then((v) => v === true, () => false) : false),
+  start: async (request: StartRequest) => parseStartResponse(await call<unknown>("transcription_start", { request })),
+  /** Resolves once `stop` is sent; the end arrives as `finished` or `error`. */
+  stop: () => call<void>("transcription_stop"),
+  status: async (): Promise<TranscriptionStatus | null> => parseTranscriptionStatus(await call<unknown>("transcription_status")) ?? null,
+  models: async () => parseModels(await call<unknown>("transcription_models")),
+  recover: (sessionId: string) => call<void>("transcription_recover", { sessionId }),
+  discard: (sessionId: string) => call<void>("transcription_discard", { sessionId }),
+  retryDownload: () => call<void>("transcription_retry_download"),
+  /** Every well-formed `transcription://*` event (malformed payloads are dropped with a warning). */
+  onEvent: async (cb: (e: TranscriptionEvent) => void): Promise<UnlistenFn> => {
+    if (!isTauri) return () => {};
+    const offs = await Promise.all(
+      TRANSCRIPTION_EVENTS.map((name) =>
+        listen<unknown>(name, ({ event, payload }) => {
+          const e = parseTranscriptionEvent({ event, payload });
+          if (e) cb(e);
+          else console.warn(`notey: ignoring malformed ${event}`, payload);
+        }),
+      ),
+    );
+    return () => offs.forEach((off) => off());
+  },
 };
 
 export async function pickFolder(title?: string): Promise<string | null> {

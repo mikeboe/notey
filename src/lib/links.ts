@@ -29,12 +29,13 @@ function decode(s: string) {
   }
 }
 
-/** Vault path a link target points to, without the folder → index.md mapping of `resolveLink`. */
-function targetPath(fromFile: string, target: string): string | null {
-  const clean = decode(target).replace(/\/+$/, "");
-  if (!clean && !target.startsWith("/")) return null;
-  const parts = clean.startsWith("/") || target.startsWith("/") ? [] : dirname(fromFile).split("/").filter(Boolean);
-  for (const seg of clean.replace(/^\//, "").split("/")) {
+/**
+ * Vault path of `path` written in the file `fromFile`, taken literally (no decoding, `#` is part of
+ * the name); `/…` starts at the vault root. Null when it climbs above the root.
+ */
+export function walkPath(fromFile: string, path: string, absolute = path.startsWith("/")): string | null {
+  const parts = absolute ? [] : dirname(fromFile).split("/").filter(Boolean);
+  for (const seg of path.replace(/\/+$/, "").replace(/^\//, "").split("/")) {
     if (seg === "" || seg === ".") continue;
     if (seg === "..") {
       if (!parts.length) return null;
@@ -42,6 +43,13 @@ function targetPath(fromFile: string, target: string): string | null {
     } else parts.push(seg);
   }
   return parts.join("/") || null;
+}
+
+/** Vault path a link target points to, without the folder → index.md mapping of `resolveLink`. */
+function targetPath(fromFile: string, target: string): string | null {
+  const clean = decode(target).replace(/\/+$/, "");
+  if (!clean && !target.startsWith("/")) return null;
+  return walkPath(fromFile, clean, clean.startsWith("/") || target.startsWith("/"));
 }
 
 /** New spelling of one link target, or null when it does not need to change. */

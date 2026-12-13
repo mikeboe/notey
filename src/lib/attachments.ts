@@ -3,7 +3,7 @@
  * them, and linked with a relative Markdown link (images as `![](…)`).
  */
 import { fs } from "./backend";
-import { basename, dirname, joinPath } from "./okf";
+import { basename, dirname, joinPath, uniqueName } from "./okf";
 import { resolveVaultLink } from "./workspace";
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif|ico)$/i;
@@ -41,16 +41,9 @@ export function markdownFor(name: string): string {
   return isImagePath(name) ? `![${name.replace(/\.[^.]+$/, "")}](${target})` : `[${name}](${target})`;
 }
 
-/** Picks a free file name in `dir` by appending ` 1`, ` 2`, … before the extension. */
-export async function freeName(root: string, dir: string, name: string): Promise<string> {
-  const dot = name.lastIndexOf(".");
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const suffix = dot > 0 ? name.slice(dot) : "";
-  for (let i = 0; i < 1000; i++) {
-    const candidate = i === 0 ? name : `${stem} ${i}${suffix}`;
-    if (!(await fs.exists(root, joinPath(dir, candidate)))) return candidate;
-  }
-  throw new Error(`no free file name for ${name}`);
+/** Picks a free file name in `dir` by appending ` 1`, ` 2`, … (from `first`) before the extension. */
+export function freeName(root: string, dir: string, name: string, first = 1): Promise<string> {
+  return uniqueName(name, (candidate) => fs.exists(root, joinPath(dir, candidate)), first);
 }
 
 function toBase64(buf: ArrayBuffer): string {

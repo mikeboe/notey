@@ -1,6 +1,20 @@
 import { create } from "zustand";
 import { toast } from "sonner";
-import { fs, gitApi, gitRaw } from "./backend";
+import { fs, gitApi, gitRaw, transcription } from "./backend";
+import {
+  EMPTY_TRANSCRIPTION,
+  TRANSCRIPTS_DIR,
+  isReadOnly,
+  parseTranscriptionError,
+  reduceTranscription,
+  relativeSource,
+  sourceFromTranscript,
+  transcriptName,
+  transcriptionOptions,
+  windowPathOf,
+  type TranscriptionEvent,
+  type TranscriptionState,
+} from "./transcription";
 import type { StatusResult } from "./gitparse";
 import { hasConflictMarkers } from "./conflict";
 import { freeName } from "./attachments";
@@ -195,9 +209,32 @@ interface AppState {
   validate(): Promise<void>;
   /** Initializes the bundle of the vault containing `at` (default: the current note's vault). */
   initBundle(at?: string): Promise<void>;
+
+  // meeting transcription (see lib/transcription.ts)
+  transcription: TranscriptionState;
+  /** Opens a note pinned in the editor group to the right of `fromGroup` (default: the active group). */
+  openToSide(path: string, fromGroup?: string): Promise<void>;
+  /** Checks availability, subscribes to the backend's events and loads the running session; returns the unsubscribe. */
+  initTranscription(): Promise<() => void>;
+  /** Re-reads the running session (webview reload, other vaults in this window). */
+  refreshTranscription(): Promise<void>;
+  transcriptionEvent(e: TranscriptionEvent): void;
+  /**
+   * Prepares the vault of `notePath` (idempotent: `transcripts/`, its `.gitignore` entry and bundle
+   * exclusion) and picks a free transcript name. The note itself is not touched.
+   */
+  prepareTranscript(notePath: string, now?: Date): Promise<{ path: string; absolutePath: string; source: string }>;
+  /** Starts transcribing with `notePath` as the source; while a session runs, focuses its transcript instead. */
+  startTranscription(notePath: string, now?: Date): Promise<void>;
+  stopTranscription(): Promise<void>;
+  dismissTranscriptionEnded(): void;
 }
 
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** A start is being prepared or sent (double clicks start one session). */
+let transcriptionStarting = false;
+/** `${sessionId}:${transcript window path}` whose source note was looked up in the transcript's frontmatter. */
+let sourceLookedUp: string | null = null;
 
 /** The "current note" fields derived from the active tab. */
 function mirror(layout: Layout, docs: Record<string, Doc>) {
@@ -272,7 +309,9 @@ function combinedGit(vaults: Vault[]): Pick<AppState, "isRepo" | "status" | "mer
       : repos.length
         ? {
             branch: repos[0].status!.branch,
-            files: repos.flatMap((v) => v.status!.files.map((f) => ({ ...f, path: v.prefix + f.path, from: f.from && v.prefix + f.from }))),
+            files: repos.flatMap((v) =>
+              v.status!.files.map((f) => ({ ...f, path: v.prefix + f.path, from: f.from && v.prefix + f.from })),
+            ),
           }
         : null;
   return { isRepo: vaults.some((v) => v.isRepo), status, merging: vaults.some((v) => v.merging) };
@@ -284,7 +323,9 @@ const VAULT_CONFIG = ".notey.json";
 async function readVaultConfig(root: string): Promise<{ excluded: string[]; raw: Record<string, unknown> }> {
   try {
     const raw = JSON.parse((await fs.readOrNull(root, VAULT_CONFIG)) ?? "{}");
-    const excluded = Array.isArray(raw.excluded) ? raw.excluded.filter((x: unknown): x is string => typeof x === "string" && !x.includes("/")) : [];
+    const excluded = Array.isArray(raw.excluded)
+      ? raw.excluded.filter((x: unknown): x is string => typeof x === "string" && !x.includes("/"))
+      : [];
     return { excluded, raw };
   } catch {
     return { excluded: [], raw: {} };
@@ -310,7 +351,9 @@ export const useApp = create<AppState>((set, get) => {
 
   /** Switches the window to other vault folders, keeping the open tabs of the vaults that stay. */
   async function moveWorkspace(from: string, roots: string[]) {
-    await get().saveAll().catch(() => undefined);
+    await get()
+      .saveAll()
+      .catch(() => undefined);
     const to = workspaceRoot(roots);
     saveJSON(layoutKey(to), T.serialize(T.mapPaths(get().layout, remapPath(from, to))));
     await get().openWorkspace(roots);
@@ -319,6 +362,8 @@ export const useApp = create<AppState>((set, get) => {
   /** Applies a new layout and/or buffers, keeps the mirror in sync and persists the tabs. */
   function commit(layout: Layout, docs: Record<string, Doc> = get().docs, extra: Partial<AppState> = {}) {
     set({ layout, docs, ...mirror(layout, docs), ...extra });
+    // After `extra` (renamePath maps the ended note there), so a moved note keeps its bar.
+    dropEndedOfClosedTab();
     const r = get().root;
     if (r) saveJSON(layoutKey(r), T.serialize(layout));
   }
@@ -328,10 +373,19 @@ export const useApp = create<AppState>((set, get) => {
     const used = T.openNotePaths(get().layout);
     const unused = Object.keys(get().docs).filter((p) => !used.has(p));
     if (!unused.length) return;
-    for (const p of unused) await get().saveDoc(p).catch((e) => toast.error(`Could not save ${p}: ${String(e)}`));
+    for (const p of unused)
+      await get()
+        .saveDoc(p)
+        .catch((e) => toast.error(`Could not save ${p}: ${String(e)}`));
     const docs = { ...get().docs };
     for (const p of unused) if (!T.openNotePaths(get().layout).has(p)) delete docs[p];
     commit(get().layout, docs);
+  }
+
+  /** The end of a transcription shows in its note's bar until dismissed or the tab is closed. */
+  function dropEndedOfClosedTab() {
+    const t = get().transcription;
+    if (t.ended && !T.openNotePaths(get().layout).has(t.ended.path)) set({ transcription: { ...t, ended: null } });
   }
 
   async function ensureDoc(path: string): Promise<string> {
@@ -404,6 +458,7 @@ export const useApp = create<AppState>((set, get) => {
     searchQuery: "",
     searchSeq: 0,
     reveal: null,
+    transcription: EMPTY_TRANSCRIPTION,
 
     set: (p) => set(p),
 
@@ -414,7 +469,10 @@ export const useApp = create<AppState>((set, get) => {
     async openWorkspace(roots) {
       roots = [...new Set(roots)];
       if (!roots.length) return get().closeVault();
-      if (get().root) await get().saveAll().catch(() => undefined);
+      if (get().root)
+        await get()
+          .saveAll()
+          .catch(() => undefined);
       const r = workspaceRoot(roots);
       const recent = [...roots, ...get().recent.filter((x) => !roots.includes(x))].slice(0, Math.max(8, roots.length));
       saveJSON("notey.recent", { list: recent });
@@ -473,7 +531,18 @@ export const useApp = create<AppState>((set, get) => {
       void get().saveAll();
       saveJSON("notey.lastVault", { path: null });
       const layout = T.emptyLayout();
-      set({ root: null, vaults: [], tree: [], status: null, isRepo: false, merging: false, layout, docs: {}, ...mirror(layout, {}) });
+      set({
+        root: null,
+        vaults: [],
+        tree: [],
+        status: null,
+        isRepo: false,
+        merging: false,
+        layout,
+        docs: {},
+        ...mirror(layout, {}),
+        transcription: { ...get().transcription, ended: null },
+      });
     },
 
     async refreshTree() {
@@ -486,7 +555,11 @@ export const useApp = create<AppState>((set, get) => {
         get().vaults.map(async (v): Promise<Vault> => {
           const isRepo = await gitApi.isRepo(v.root);
           if (!isRepo) return { ...v, isRepo, status: null, merging: false, ignored: [] };
-          const [status, merging, ignored] = await Promise.all([gitApi.status(v.root), gitApi.mergeInProgress(v.root), gitApi.ignored(v.root)]);
+          const [status, merging, ignored] = await Promise.all([
+            gitApi.status(v.root),
+            gitApi.mergeInProgress(v.root),
+            gitApi.ignored(v.root),
+          ]);
           // Same array when unchanged, so the tree does not re-render on every status refresh.
           return { ...v, isRepo, status, merging, ignored: ignored.join("\0") === v.ignored.join("\0") ? v.ignored : ignored };
         }),
@@ -537,6 +610,8 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     setDocContent(path, text) {
+      // The sidecar writes the running transcript; edits would race it (ADR-4).
+      if (isReadOnly(get().transcription, path)) return;
       const d = get().docs[path] ?? { content: text, saved: text };
       commit(T.pinPath(get().layout, path), { ...get().docs, [path]: { ...d, content: text } });
       if (get().settings.autoSave) {
@@ -678,7 +753,8 @@ export const useApp = create<AppState>((set, get) => {
         // Per vault, on vault paths: absolute links (`/a.md`) start at the vault root.
         const p = src.vault.prefix;
         const files = new Map<string, string>();
-        for (const [k, v] of await vaultFiles(root(), get().tree, get().docs)) if (k.startsWith(p)) files.set(k.slice(p.length), v);
+        for (const [k, v] of await vaultFiles(root(), get().tree, get().docs))
+          if (k.startsWith(p)) files.set(k.slice(p.length), v);
         updates = new Map([...linkUpdatesForRename(files, src.rel, bundle(to).rel)].map(([k, v]) => [p + k, v] as const));
       }
       await fs.rename(root(), from, to);
@@ -690,7 +766,12 @@ export const useApp = create<AppState>((set, get) => {
         if (docs[p]) docs[p] = { content: text, saved: text };
       }
       invalidateVault();
-      commit(T.renamePaths(get().layout, from, to), docs);
+      const ended = get().transcription.ended;
+      commit(
+        T.renamePaths(get().layout, from, to),
+        docs,
+        ended ? { transcription: { ...get().transcription, ended: { ...ended, path: move(ended.path) } } } : {},
+      );
       const others = [...updates.keys()].filter((p) => !affected(p) && p !== to && !p.startsWith(`${to}/`)).length;
       if (others) toast.success(`Updated links in ${others} note${others === 1 ? "" : "s"}`);
       await get().refreshTree();
@@ -717,7 +798,11 @@ export const useApp = create<AppState>((set, get) => {
       const g = T.activeGroup(get().layout);
       const t = T.activeTab(get().layout);
       if (!t || t.kind !== "note") return;
-      commit(T.setMode(get().layout, g.id, t.id, v), get().docs, v === "edit" || v === "preview" || v === "split" ? { lastEditView: v } : {});
+      commit(
+        T.setMode(get().layout, g.id, t.id, v),
+        get().docs,
+        v === "edit" || v === "preview" || v === "split" ? { lastEditView: v } : {},
+      );
     },
 
     activateTab(groupId, tabId) {
@@ -847,7 +932,8 @@ export const useApp = create<AppState>((set, get) => {
         const sub = vaultTree(tree, v.prefix);
         const files = new Map<string, string>();
         await Promise.all(okf.allMarkdown(sub).map(async (p) => files.set(p, (await fs.readOrNull(r, v.prefix + p)) ?? "")));
-        for (const i of okf.validateBundle(sub, files, new Date(), (p) => outsideBundle(get(), v.prefix + p))) issues.push({ ...i, path: v.prefix + i.path });
+        for (const i of okf.validateBundle(sub, files, new Date(), (p) => outsideBundle(get(), v.prefix + p)))
+          issues.push({ ...i, path: v.prefix + i.path });
       }
       set({ issues, rightTab: "okf", rightOpen: true, tree });
     },
@@ -878,7 +964,8 @@ export const useApp = create<AppState>((set, get) => {
         next = `${text}${text && !text.endsWith("\n") ? "\n" : ""}${entry}\n`;
       } else {
         const kept = lines.filter((l) => l.trim() !== entry && l.trim() !== entry.replace(/^\//, ""));
-        if (kept.length === lines.length) throw new Error(`/${rel} is ignored by a pattern, not its own line; edit .gitignore in Settings → Git`);
+        if (kept.length === lines.length)
+          throw new Error(`/${rel} is ignored by a pattern, not its own line; edit .gitignore in Settings → Git`);
         next = kept.join("\n");
       }
       await fs.write(r, ".gitignore", next);
@@ -892,7 +979,8 @@ export const useApp = create<AppState>((set, get) => {
         await gitApi.unstage(r, [rel]);
       await get().refreshGit();
       const dir = dirname(path);
-      if (get().settings.autoIndex && !outsideBundle(get(), dir) && (await fs.exists(root(), okf.joinPath(dir, "index.md")))) await get().rebuildIndex(dir);
+      if (get().settings.autoIndex && !outsideBundle(get(), dir) && (await fs.exists(root(), okf.joinPath(dir, "index.md"))))
+        await get().rebuildIndex(dir);
     },
 
     async initBundle(at = "") {
@@ -902,6 +990,132 @@ export const useApp = create<AppState>((set, get) => {
       }
       await get().rebuildAllIndexes(join(vault.prefix, ""));
       await get().refreshTree();
+    },
+
+    async openToSide(path, fromGroup) {
+      await ensureDoc(path);
+      commit(T.openToSide(get().layout, path, fromGroup));
+      await gcDocs();
+    },
+
+    async initTranscription() {
+      const available = await transcription.available();
+      set({ transcription: { ...get().transcription, available } });
+      if (!available) return () => {};
+      const off = await transcription.onEvent((e) => get().transcriptionEvent(e));
+      await get()
+        .refreshTranscription()
+        .catch((e) => console.warn("notey: transcription status unavailable:", e));
+      return off;
+    },
+
+    async refreshTranscription() {
+      if (!get().transcription.available) return;
+      get().transcriptionEvent({ kind: "state", status: await transcription.status() });
+    },
+
+    transcriptionEvent(e) {
+      const locate = (absolute: string) => windowPathOf(get().vaults, absolute);
+      const next = reduceTranscription(get().transcription, e, locate);
+      set({ transcription: next });
+      // The final frontmatter (status done, ended) is in the file now; the watcher may lag.
+      if (e.kind === "finished") {
+        const p = locate(e.transcriptPath);
+        if (p && get().docs[p])
+          void get()
+            .reloadOpenFile([p])
+            .catch(() => undefined);
+      }
+      // Another window started it, or this webview reloaded: the transcript names its source note.
+      const { session, transcriptPath, source } = next;
+      const lookup = session && transcriptPath ? `${session.sessionId}:${transcriptPath}` : null;
+      if (session && transcriptPath && !source && sourceLookedUp !== lookup && get().root) {
+        const id = session.sessionId;
+        void fs
+          .readOrNull(root(), transcriptPath)
+          .then((text) => {
+            if (text === null) return; // not created yet; tried again on the next state event
+            sourceLookedUp = lookup;
+            const note = sourceFromTranscript(transcriptPath, text);
+            const t = get().transcription;
+            if (note && t.session?.sessionId === id && t.transcriptPath === transcriptPath && !t.source)
+              set({ transcription: { ...t, source: { transcript: transcriptPath, note } } });
+          })
+          .catch((e) => console.warn("notey: cannot read transcript source:", e));
+      }
+    },
+
+    async prepareTranscript(notePath, now = new Date()) {
+      const a = vaultAt(get(), notePath);
+      if (!a?.rel) throw new Error(`/${notePath} is not inside a vault`);
+      const { root: vaultRoot, prefix } = a.vault;
+      const dir = join(prefix, TRANSCRIPTS_DIR);
+      if (!(await fs.exists(vaultRoot, TRANSCRIPTS_DIR))) await fs.mkdir(vaultRoot, TRANSCRIPTS_DIR);
+      if (!a.vault.excluded.includes(TRANSCRIPTS_DIR)) await get().setExcluded(dir, true);
+      await get().setIgnored(dir, true, true); // no-op when the entry exists
+      const text = get().docs[notePath]?.content ?? (await fs.read(root(), notePath));
+      const name = await transcriptName(now, conceptMeta(notePath, text).title, (n) =>
+        fs.exists(vaultRoot, okf.joinPath(TRANSCRIPTS_DIR, n)),
+      );
+      const rel = okf.joinPath(TRANSCRIPTS_DIR, name);
+      await get().refreshTree();
+      return {
+        path: join(prefix, rel),
+        absolutePath: `${vaultRoot.replace(/\/+$/, "")}/${rel}`,
+        source: relativeSource(rel, a.rel),
+      };
+    },
+
+    async startTranscription(notePath, now) {
+      if (transcriptionStarting) return;
+      const running = get().transcription;
+      if (running.session) {
+        if (running.transcriptPath)
+          await get()
+            .openToSide(running.transcriptPath)
+            .catch((e) => console.warn("notey: cannot open the running transcript:", e));
+        return;
+      }
+      transcriptionStarting = true;
+      const fromGroup = get().layout.activeGroup;
+      const setT = (p: Partial<TranscriptionState>) => set({ transcription: { ...get().transcription, ...p } });
+      let path: string | null = null;
+      try {
+        const plan = await get().prepareTranscript(notePath, now);
+        path = plan.path;
+        setT({ source: { transcript: plan.path, note: notePath }, ended: null });
+        await transcription.start({ transcriptPath: plan.absolutePath, source: plan.source, ...transcriptionOptions() });
+      } catch (e) {
+        const err = parseTranscriptionError(e);
+        const t = get().transcription;
+        if (t.source && t.source.transcript === path) setT({ source: null });
+        if (err.code === "ALREADY_RUNNING") {
+          // Started meanwhile in another window: show that one.
+          const other = err.transcriptPath ? windowPathOf(get().vaults, err.transcriptPath) : null;
+          if (other)
+            await get()
+              .openToSide(other, fromGroup)
+              .catch(() => undefined);
+        } else {
+          setT({
+            ended: { path: notePath, outcome: "not-started", code: err.code, ...(err.detail ? { detail: err.detail } : {}) },
+          });
+        }
+        return;
+      } finally {
+        transcriptionStarting = false;
+      }
+      await get()
+        .openToSide(path, fromGroup)
+        .catch((e) => console.warn("notey: cannot open the transcript:", e));
+    },
+
+    async stopTranscription() {
+      await transcription.stop().catch((e) => console.warn("notey: transcription_stop failed:", parseTranscriptionError(e)));
+    },
+
+    dismissTranscriptionEnded() {
+      set({ transcription: { ...get().transcription, ended: null } });
     },
   };
 });
