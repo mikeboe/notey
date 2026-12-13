@@ -1,10 +1,11 @@
 import { create } from "zustand";
 import { toast } from "sonner";
-import { fs, gitApi, gitRaw, transcription } from "./backend";
+import { fs, gitApi, transcription } from "./backend";
 import {
   EMPTY_TRANSCRIPTION,
   LEVEL_INTERVAL_MS,
   TRANSCRIPTS_DIR,
+  TRANSCRIPTS_TRACKED,
   actionErrorText,
   endedElsewhere,
   endedMessage,
@@ -266,8 +267,20 @@ interface AppState {
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** A start is being prepared or sent (double clicks start one session). */
 let transcriptionStarting = false;
-/** `${sessionId}:${transcript window path}` whose source note was looked up in the transcript's frontmatter. */
+/**
+ * `${sessionId}:${transcript window path}` whose source note was looked up in the transcript's
+ * frontmatter; reset when no session runs, so a later session on the same path is looked up again.
+ */
 let sourceLookedUp: string | null = null;
+/**
+ * Counts the events that end or replace what a `transcription_status` / `transcription_pending_sessions`
+ * reply describes (state, finished, error, discarded). A reply is a snapshot of when it was computed:
+ * read the count before sending, and drop the reply if the count moved meanwhile.
+ */
+let sessionEvents = 0;
+const SNAPSHOT_EVENTS: ReadonlySet<TranscriptionEvent["kind"]> = new Set(["state", "finished", "error", "discarded"]);
+/** Attempts to get a pending list no event made stale before it arrived (then: none this launch). */
+const PENDING_ATTEMPTS = 3;
 
 /** The "current note" fields derived from the active tab. */
 function mirror(layout: Layout, docs: Record<string, Doc>) {
@@ -363,6 +376,19 @@ async function readVaultConfig(root: string): Promise<{ excluded: string[]; raw:
   } catch {
     return { excluded: [], raw: {} };
   }
+}
+
+/**
+ * A `transcripts/` folder of the user's own, with files in git and not set up by Notey (excluded and
+ * gitignored), is not taken over: that would gitignore and untrack those files. Fails the start
+ * with TRANSCRIPTS_TRACKED and changes nothing.
+ */
+async function refuseTrackedTranscripts(vault: Vault): Promise<void> {
+  if (!vault.isRepo) return;
+  const entry = `/${TRANSCRIPTS_DIR}/`;
+  const gitignore = (await fs.readOrNull(vault.root, ".gitignore")) ?? "";
+  const setUp = vault.excluded.includes(TRANSCRIPTS_DIR) && gitignore.split("\n").some((l) => l.trim() === entry);
+  if (!setUp && (await gitApi.tracks(vault.root, TRANSCRIPTS_DIR))) throw { code: TRANSCRIPTS_TRACKED } satisfies TranscriptionError;
 }
 
 export const useApp = create<AppState>((set, get) => {
@@ -1138,7 +1164,7 @@ export const useApp = create<AppState>((set, get) => {
       }
       await fs.write(r, ".gitignore", next);
       // .gitignore does not apply to tracked files: stop tracking (staged, the file stays on disk).
-      if (ignore && vault.isRepo && (await gitRaw(r, ["ls-files", "--error-unmatch", "--", rel])).code === 0) {
+      if (ignore && vault.isRepo && (await gitApi.tracks(r, rel))) {
         await gitApi.untrack(r, rel);
         toast.info(`/${rel} is no longer tracked (staged removal; the file stays on disk)`);
       }
@@ -1179,12 +1205,17 @@ export const useApp = create<AppState>((set, get) => {
 
     async refreshTranscription() {
       if (!get().transcription.available) return;
-      get().transcriptionEvent({ kind: "state", status: await transcription.status() });
+      const seen = sessionEvents;
+      const status = await transcription.status();
+      // An event since then is newer than this reply and already applied.
+      if (sessionEvents !== seen) return;
+      get().transcriptionEvent({ kind: "state", status });
     },
 
     transcriptionEvent(e) {
       // Levels arrive at up to 10 Hz: rendered throttled, and never into a later session.
       if (e.kind === "level") return levelUpdates.push(e);
+      if (SNAPSHOT_EVENTS.has(e.kind)) sessionEvents++;
       if (e.kind === "state" && e.status?.sessionId !== get().transcription.session?.sessionId) levelUpdates.cancel();
       const locate = (absolute: string) => windowPathOf(get().vaults, absolute);
       const prev = get().transcription;
@@ -1210,6 +1241,7 @@ export const useApp = create<AppState>((set, get) => {
       }
       // Another window started it, or this webview reloaded: the transcript names its source note.
       const { session, transcriptPath, source } = next;
+      if (!session) sourceLookedUp = null;
       const lookup = session && transcriptPath ? `${session.sessionId}:${transcriptPath}` : null;
       if (session && transcriptPath && !source && sourceLookedUp !== lookup && get().root) {
         const id = session.sessionId;
@@ -1235,6 +1267,7 @@ export const useApp = create<AppState>((set, get) => {
       const { root: vaultRoot, prefix } = vault;
       const dir = join(prefix, TRANSCRIPTS_DIR);
       if (!(await fs.exists(vaultRoot, TRANSCRIPTS_DIR))) await fs.mkdir(vaultRoot, TRANSCRIPTS_DIR);
+      else await refuseTrackedTranscripts(vault);
       if (!vault.excluded.includes(TRANSCRIPTS_DIR)) await get().setExcluded(dir, true);
       await get().setIgnored(dir, true, true); // no-op when the entry exists
       // Without a source note the name ends in `Transcription` (F4).
@@ -1391,7 +1424,20 @@ export const useApp = create<AppState>((set, get) => {
     async loadPendingTranscriptions() {
       if (!get().transcription.available) return;
       setT({ offersRecovery: true });
-      const found = await transcription.pendingSessions();
+      let found: PendingSession[] = [];
+      for (let attempt = 1; ; attempt++) {
+        const seen = sessionEvents;
+        const list = await transcription.pendingSessions();
+        // A session finished, discarded or running again meanwhile may still be listed: ask again.
+        if (sessionEvents === seen) {
+          found = list;
+          break;
+        }
+        if (attempt === PENDING_ATTEMPTS) {
+          console.warn("notey: the interrupted transcriptions kept changing; not offered this launch");
+          break;
+        }
+      }
       // Offers added meanwhile (ended in this run) stay, and keep how they ended.
       const now = get().transcription.pending;
       const merged = found.map((f) => {

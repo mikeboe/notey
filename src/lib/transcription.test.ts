@@ -696,6 +696,34 @@ describe("recovery offer (T3.5)", () => {
   });
 });
 
+describe("a failed start's message names the next step", () => {
+  const notStarted = (code?: string, detail?: string) =>
+    endedMessage({ path: "a", outcome: "not-started", ...(code ? { code } : {}), ...(detail ? { detail } : {}) });
+
+  it.each(["SPAWN_FAILED", "START_FAILED", "PROTOCOL_MISMATCH", "INTERNAL", "UNKNOWN"])("%s: try again, then the log", (code) => {
+    expect(notStarted(code, "x")).toBe(`Transcription could not start (${code}: x) — try again; details are in transcription.log`);
+  });
+
+  it("a rejection without a code counts as UNKNOWN", () => {
+    expect(notStarted()).toBe("Transcription could not start (UNKNOWN) — try again; details are in transcription.log");
+  });
+
+  it("MIC_DENIED keeps its own guidance", () => {
+    expect(notStarted("MIC_DENIED")).toBe(TRANSCRIPTION_TEXT.ended.micDenied);
+    expect(notStarted("MIC_DENIED")).toMatch(/System Settings → Privacy & Security → Microphone/);
+  });
+
+  it("a tracked transcripts/ folder says to rename or move it", () => {
+    expect(notStarted("TRANSCRIPTS_TRACKED")).toBe(TRANSCRIPTION_TEXT.ended.transcriptsTracked);
+    expect(notStarted("TRANSCRIPTS_TRACKED")).toMatch(/rename or move that folder/);
+  });
+
+  it("codes with their own wording get no generic retry hint", () => {
+    expect(notStarted("INTERRUPTED", "exit 1")).toBe("Transcription could not start (The transcription process ended unexpectedly: exit 1)");
+    expect(notStarted("QUITTING")).toBe("Transcription could not start (Notey is quitting)");
+  });
+});
+
 describe("wording (F1): user-visible strings say transcription, never record", () => {
   const strings = (v: unknown): string[] =>
     typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(strings) : [];
@@ -714,6 +742,7 @@ describe("wording (F1): user-visible strings say transcription, never record", (
       noticeMessage("CAPTURE_FAILED", { me: true, them: false }),
       ...(["done", "recovered", "failed", "interrupted", "not-started", "running-elsewhere"] as const).map((outcome) => endedMessage({ path: "a", outcome })),
       endedMessage({ path: "a", outcome: "not-started", code: "INTERRUPTED", detail: "x" }),
+      ...["SPAWN_FAILED", "TRANSCRIPTS_TRACKED"].map((code) => endedMessage({ path: "a", outcome: "not-started", code })),
       recoveryText({ sessionId: "s", transcriptPath: "/v/t.md", startedAt: null, untranscribedSeconds: 60, discardOnly: false }).title,
       ...(["interrupted", "failed"] as const).map(
         (ended) => recoveryText({ sessionId: "s", transcriptPath: "/v/t.md", startedAt: null, untranscribedSeconds: 0, discardOnly: false, ended }).title,

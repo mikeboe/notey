@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
-import { fs, transcription } from "./backend";
+import { fs, gitApi, transcription } from "./backend";
 import { outsideBundle, useApp, type Vault } from "./store";
 import * as okf from "./okf";
 import * as T from "./tabs";
@@ -1003,7 +1003,7 @@ describe("review regressions", () => {
       throw { code: "SPAWN_FAILED", detail: "no binary" };
     });
     await useApp.getState().startTranscription(null, NOW);
-    expect(error).toHaveBeenCalledWith("Transcription could not start (SPAWN_FAILED: no binary)");
+    expect(error).toHaveBeenCalledWith("Transcription could not start (SPAWN_FAILED: no binary) — try again; details are in transcription.log");
   });
 
   it("4: the next recovery offer waits until the finish is answered", async () => {
@@ -1033,5 +1033,213 @@ describe("review regressions", () => {
     fail({ code: "NO_SESSION" });
     await first;
     expect(useApp.getState().transcription.notices).toEqual([{ code: "DOWNLOAD_FAILED", detail: "sha" }]);
+  });
+});
+
+// ---------------------------------------------------------------- review findings, round 2
+
+describe("an existing transcripts/ folder that git tracks (no takeover)", () => {
+  async function trackedFolder(over: Partial<Vault> = {}) {
+    await put("transcripts/minutes.md", "# Minutes\n");
+    useApp.setState({ vaults: [vault({ isRepo: true, ...over })] });
+    const tracks = vi.spyOn(gitApi, "tracks").mockResolvedValue(true);
+    const untrack = vi.spyOn(gitApi, "untrack").mockResolvedValue("");
+    return { tracks, untrack };
+  }
+
+  it("changes nothing and fails the start with a rename-or-move message in the source note", async () => {
+    const { tracks, untrack } = await trackedFolder();
+    const start = vi.spyOn(transcription, "start");
+    await useApp.getState().startTranscription(NOTE, NOW);
+    expect(tracks).toHaveBeenCalledWith(ROOT, "transcripts");
+    expect(start).not.toHaveBeenCalled();
+    expect(untrack).not.toHaveBeenCalled();
+    expect(await fs.exists(ROOT, ".gitignore")).toBe(false);
+    expect(await fs.exists(ROOT, ".notey.json")).toBe(false);
+    expect(useApp.getState().vaults[0].excluded).toEqual([]);
+    const t = useApp.getState().transcription;
+    expect(t.ended).toMatchObject({ path: NOTE, outcome: "not-started", code: "TRANSCRIPTS_TRACKED" });
+    expect(t.source).toBeNull();
+    const bar = barFor(t, NOTE);
+    expect(bar).toMatchObject({ kind: "ended", sessionId: null });
+    expect(bar?.kind === "ended" && bar.message).toMatch(/transcripts.*rename or move/i);
+    expect(bar?.kind === "ended" && bar.message).not.toMatch(/record/i);
+  });
+
+  it("prepareTranscript rejects with the code (a no-source start toasts the same message)", async () => {
+    await trackedFolder();
+    await expect(useApp.getState().prepareTranscript(NOTE, NOW)).rejects.toEqual({ code: "TRANSCRIPTS_TRACKED" });
+    await closeAllTabs();
+    const error = vi.spyOn(toast, "error").mockImplementation(() => "t");
+    await useApp.getState().startTranscription(null, NOW);
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/rename or move/));
+  });
+
+  it("goes ahead when git tracks nothing in the folder", async () => {
+    const { tracks, untrack } = await trackedFolder();
+    tracks.mockResolvedValue(false);
+    const plan = await useApp.getState().prepareTranscript(NOTE, NOW);
+    expect(plan.path).toBe("transcripts/2026-12-12 1430 Weekly.md");
+    expect(await fs.read(ROOT, ".gitignore")).toContain("/transcripts/");
+    expect(untrack).not.toHaveBeenCalled();
+  });
+
+  it("goes ahead when the folder does not exist (nothing to ask git)", async () => {
+    useApp.setState({ vaults: [vault({ isRepo: true })] });
+    const tracks = vi.spyOn(gitApi, "tracks").mockResolvedValue(false);
+    await useApp.getState().prepareTranscript(NOTE, NOW);
+    expect(await fs.exists(ROOT, "transcripts")).toBe(true);
+    expect(tracks).toHaveBeenCalledTimes(1); // setIgnored's own check after the entry is added
+  });
+
+  it("goes ahead when the folder is already excluded and ignored (set up before)", async () => {
+    await put(".gitignore", "/transcripts/\n");
+    await put(".notey.json", JSON.stringify({ excluded: ["transcripts"] }));
+    const { untrack } = await trackedFolder({ excluded: ["transcripts"] });
+    const plan = await useApp.getState().prepareTranscript(NOTE, NOW);
+    expect(plan.path).toBe("transcripts/2026-12-12 1430 Weekly.md");
+    expect(untrack).not.toHaveBeenCalled();
+    expect(await fs.read(ROOT, ".gitignore")).toBe("/transcripts/\n");
+  });
+});
+
+/** A promise resolved from outside: the reply of a command that is still in flight. */
+function deferred<T>() {
+  let resolve: (v: T) => void = () => undefined;
+  const promise = new Promise<T>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+describe("a status or pending snapshot older than a later event is dropped", () => {
+  const T_ABS = `${ROOT}/transcripts/2026-12-12 1430 Weekly.md`;
+  const available = () => useApp.setState({ transcription: { ...useApp.getState().transcription, available: true } });
+
+  it("refreshTranscription: a running status computed before `finished` + `state: null` does not resurrect the session", async () => {
+    available();
+    emit({ kind: "state", status: sessionStatus() });
+    const reply = deferred<TranscriptionStatus | null>();
+    vi.spyOn(transcription, "status").mockReturnValue(reply.promise);
+    const refreshing = useApp.getState().refreshTranscription();
+    emit({ kind: "finished", sessionId: "s1", transcriptPath: T_ABS, status: "done" });
+    emit({ kind: "state", status: null });
+    reply.resolve(sessionStatus());
+    await refreshing;
+    expect(useApp.getState().transcription.session).toBeNull();
+  });
+
+  it("refreshTranscription: a status older than a `discarded` event is dropped too", async () => {
+    available();
+    const reply = deferred<TranscriptionStatus | null>();
+    vi.spyOn(transcription, "status").mockReturnValue(reply.promise);
+    const refreshing = useApp.getState().refreshTranscription();
+    emit({ kind: "discarded", sessionId: "s1" });
+    reply.resolve(sessionStatus());
+    await refreshing;
+    expect(useApp.getState().transcription.session).toBeNull();
+  });
+
+  it("refreshTranscription: level and notice events do not make the snapshot stale", async () => {
+    available();
+    const reply = deferred<TranscriptionStatus | null>();
+    vi.spyOn(transcription, "status").mockReturnValue(reply.promise);
+    const refreshing = useApp.getState().refreshTranscription();
+    emit({ kind: "notice", code: "SYSTEM_AUDIO_SILENT" });
+    reply.resolve(sessionStatus());
+    await refreshing;
+    expect(useApp.getState().transcription.session?.sessionId).toBe("s1");
+  });
+
+  it("loadPendingTranscriptions: a session discarded while the list was in flight is not offered", async () => {
+    available();
+    const old = { sessionId: "p1", transcriptPath: `${ROOT}/transcripts/old.md`, startedAt: null, untranscribedSeconds: 3, discardOnly: false };
+    const first = deferred<PendingSession[]>();
+    const list = vi.spyOn(transcription, "pendingSessions").mockReturnValueOnce(first.promise).mockResolvedValue([]);
+    const loading = useApp.getState().loadPendingTranscriptions();
+    emit({ kind: "discarded", sessionId: "p1" });
+    first.resolve([old]);
+    await loading;
+    expect(useApp.getState().transcription.pending).toEqual([]);
+    // The stale list was asked for again: other sessions are still offered at launch.
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("loadPendingTranscriptions: a session recovered (running) meanwhile is not offered", async () => {
+    available();
+    const p = { sessionId: "s1", transcriptPath: T_ABS, startedAt: null, untranscribedSeconds: 3, discardOnly: false };
+    const other = { ...p, sessionId: "p2", transcriptPath: `${ROOT}/transcripts/other.md` };
+    const first = deferred<PendingSession[]>();
+    vi.spyOn(transcription, "pendingSessions").mockReturnValueOnce(first.promise).mockResolvedValue([other]);
+    const loading = useApp.getState().loadPendingTranscriptions();
+    emit({ kind: "state", status: sessionStatus() });
+    first.resolve([p, other]);
+    await loading;
+    expect(useApp.getState().transcription.pending.map((x) => x.sessionId)).toEqual(["p2"]);
+  });
+});
+
+describe("store wiring without dedicated coverage", () => {
+  const T_PATH = "transcripts/2026-12-12 1430 Weekly.md";
+  const T_ABS = `${ROOT}/${T_PATH}`;
+
+  beforeEach(() => {
+    // A session end resets the source lookup memo between tests.
+    emit({ kind: "state", status: null });
+  });
+
+  it("binds the source note from the transcript's `source:` when the session started in another window", async () => {
+    await put(T_PATH, "---\nsource: ../meetings/weekly.md\nstatus: transcribing\n---\n\n");
+    emit({ kind: "state", status: sessionStatus() });
+    await vi.waitFor(() => expect(useApp.getState().transcription.source).toEqual({ transcript: T_PATH, note: NOTE }));
+    expect(barFor(useApp.getState().transcription, NOTE)).toMatchObject({ kind: "running", role: "source" });
+  });
+
+  it("looks the source up again for the next session on the same transcript path", async () => {
+    await put(T_PATH, "---\nsource: ../meetings/weekly.md\nstatus: transcribing\n---\n\n");
+    emit({ kind: "state", status: sessionStatus() });
+    await vi.waitFor(() => expect(useApp.getState().transcription.source?.note).toBe(NOTE));
+    emit({ kind: "state", status: null });
+    await put("meetings/other.md", "# Other\n");
+    await put(T_PATH, "---\nsource: ../meetings/other.md\nstatus: transcribing\n---\n\n");
+    emit({ kind: "state", status: sessionStatus() }); // same id "s1": e.g. finished from the recovery offer
+    await vi.waitFor(() => expect(useApp.getState().transcription.source?.note).toBe("meetings/other.md"));
+  });
+
+  it("`finished` reloads the open transcript's buffer from disk", async () => {
+    await put(T_PATH, "---\nstatus: transcribing\n---\n\nline 1\n");
+    await useApp.getState().openToSide(T_PATH);
+    emit({ kind: "state", status: sessionStatus() });
+    const final = "---\nstatus: done\n---\n\nline 1\nline 2\n";
+    await fs.write(ROOT, T_PATH, final);
+    emit({ kind: "finished", sessionId: "s1", transcriptPath: T_ABS, status: "done" });
+    await vi.waitFor(() => expect(useApp.getState().docs[T_PATH]).toEqual({ content: final, saved: final }));
+  });
+
+  it("offerKept puts this run's offer before the discard-only ones", async () => {
+    useApp.setState({ transcription: { ...useApp.getState().transcription, available: true } });
+    const pend = (sessionId: string, discardOnly: boolean): PendingSession => ({
+      sessionId,
+      transcriptPath: `${ROOT}/transcripts/${sessionId}.md`,
+      startedAt: null,
+      untranscribedSeconds: 1,
+      discardOnly,
+    });
+    vi.spyOn(transcription, "pendingSessions").mockResolvedValueOnce([pend("r0", false), pend("d1", true)]);
+    await useApp.getState().loadPendingTranscriptions();
+    vi.spyOn(transcription, "pendingSessions").mockResolvedValue([pend("r0", false), pend("d1", true), { ...pend("s1", false), transcriptPath: T_ABS }]);
+    emit({ kind: "state", status: sessionStatus() }); // transcript not open in this window
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1" });
+    emit({ kind: "state", status: null });
+    await vi.waitFor(() => expect(useApp.getState().transcription.pending.map((p) => p.sessionId)).toEqual(["r0", "s1", "d1"]));
+    expect(useApp.getState().transcription.pending[1]).toMatchObject({ ended: "interrupted" });
+  });
+
+  it("refreshTranscription re-locates the running transcript after the window's vaults change", async () => {
+    useApp.setState({ transcription: { ...useApp.getState().transcription, available: true }, vaults: [vault({ root: "/other" })] });
+    emit({ kind: "state", status: sessionStatus() });
+    expect(useApp.getState().transcription).toMatchObject({ session: { sessionId: "s1" }, transcriptPath: null });
+    useApp.setState({ vaults: [vault()] });
+    vi.spyOn(transcription, "status").mockResolvedValue(sessionStatus());
+    await useApp.getState().refreshTranscription();
+    expect(useApp.getState().transcription.transcriptPath).toBe(T_PATH);
   });
 });

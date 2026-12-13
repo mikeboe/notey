@@ -270,6 +270,11 @@ export function parsePendingSessions(v: unknown): PendingSession[] {
 
 /** Folder of a vault that holds transcripts (gitignored and outside the OKF bundle). */
 export const TRANSCRIPTS_DIR = "transcripts";
+/**
+ * Start error raised by the frontend itself: the vault already has a `transcripts/` folder with
+ * files in git that Notey did not set up. Taking it over would gitignore and untrack them.
+ */
+export const TRANSCRIPTS_TRACKED = "TRANSCRIPTS_TRACKED";
 const FALLBACK_TITLE = "Transcription";
 const MAX_TITLE = 80;
 
@@ -645,10 +650,18 @@ export function endedMessage(e: TranscriptionEnded): string {
       return TEXT.ended.interrupted;
     case "running-elsewhere":
       return TEXT.ended.runningElsewhere;
-    case "not-started":
-      return e.code === "MIC_DENIED" ? TEXT.ended.micDenied : `${TEXT.ended.notStarted} (${errorText({ code: e.code ?? "UNKNOWN", ...(e.detail ? { detail: e.detail } : {}) })})`;
+    case "not-started": {
+      if (e.code === "MIC_DENIED") return TEXT.ended.micDenied;
+      if (e.code === TRANSCRIPTS_TRACKED) return TEXT.ended.transcriptsTracked;
+      const code = e.code ?? "UNKNOWN";
+      const text = `${TEXT.ended.notStarted} (${errorText({ code, ...(e.detail ? { detail: e.detail } : {}) })})`;
+      return RETRYABLE_START_CODES.has(code) ? `${text} — ${TEXT.ended.tryAgain}` : text;
+    }
   }
 }
+
+/** Start failures with no cause the user can fix in Notey: the next step is another try, then the log. */
+const RETRYABLE_START_CODES: ReadonlySet<string> = new Set(["SPAWN_FAILED", "START_FAILED", "PROTOCOL_MISMATCH", "INTERNAL", "UNKNOWN"]);
 
 /** `CODE: detail` of a command error; INTERRUPTED and QUITTING in words. */
 export function errorText(err: TranscriptionError): string {

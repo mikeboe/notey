@@ -407,6 +407,8 @@ export const gitApi = {
     }
     return [...seen].map(([name, url]) => ({ name, url }));
   },
+  /** Git tracks `path` (a file, or a folder with at least one tracked file in it). */
+  tracks: async (root: string, path: string) => (await gitRaw(root, ["ls-files", "--error-unmatch", "--", path])).code === 0,
   /** Stops tracking `path` without deleting it (`git rm --cached`). */
   untrack: (root: string, path: string) => git(root, ["rm", "-r", "--cached", "-q", "--", path]),
   addRemote: (root: string, name: string, url: string) => git(root, ["remote", "add", name, url]),

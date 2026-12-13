@@ -52,6 +52,10 @@ export const TRANSCRIPTION_TEXT = {
     interrupted: "Transcription was interrupted — audio kept",
     micDenied: "Transcription could not start: allow Notey under System Settings → Privacy & Security → Microphone",
     notStarted: "Transcription could not start",
+    /** Appended to `notStarted` when nothing but another try helps (SPAWN_FAILED, START_FAILED, …). */
+    tryAgain: "try again; details are in transcription.log",
+    transcriptsTracked:
+      "Transcription could not start: this vault already has a transcripts folder with files in Git — rename or move that folder, then start the transcription again",
     runningElsewhere: "A transcription is running in another window",
   },
   /** Restoring a history version of the running transcript (Git history view). */
