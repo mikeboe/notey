@@ -27,6 +27,7 @@ import {
 } from "@codemirror/autocomplete";
 import { encodeLink, isMarkdown } from "@/lib/okf";
 import { relativePath, type NoteSuggestion } from "@/lib/links";
+import type { NoteSuggester } from "@/lib/vault";
 import { cellAt, cellStart, emptyRow, formatTable, isTableRow, NEW_TABLE, splitRow } from "@/lib/table";
 
 // ---------------------------------------------------------------- formatting
@@ -170,16 +171,7 @@ export function insertTable(view: EditorView) {
 // ---------------------------------------------------------------- link completion
 
 /** What link completion may offer for the open note (built per completion request). */
-export interface LinkTargets {
-  /** Workspace path of the note being edited. */
-  from: string;
-  /** Workspace path prefix of the note's vault (`""` in a single-vault window); shown paths drop it. */
-  prefix: string;
-  /** Notes of the note's vault ranked for `terms`, as workspace paths; never `from`. */
-  suggest(terms: string[]): NoteSuggestion[];
-  /** All files (notes and attachments) of the note's vault, as workspace paths. */
-  files: string[];
-}
+export type LinkTargets = NoteSuggester;
 
 /** A recognised link trigger and the document range a pick replaces. */
 export interface LinkTrigger {
@@ -603,7 +595,7 @@ function targetTrigger(ctx: CompletionContext): { kind: "inline-target" | "bare-
   if (m) {
     const [, text = "", typed = ""] = m;
     const terms = [text, typed].filter((term) => term.trim());
-    return { kind: "inline-target", from: ctx.pos - typed.length, typed, terms: terms.length ? terms : [typed] };
+    return { kind: "inline-target", from: ctx.pos - typed.length, typed, terms };
   }
   const bare = ctx.matchBefore(BARE_TARGET);
   const b = bare && BARE_TARGET.exec(bare.text);

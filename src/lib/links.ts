@@ -404,35 +404,48 @@ function relatedNotes(files: Map<string, string>, q: SuggestQuery, records: Reco
   let fromTags = new Set<string>();
   let fromLinks = new Set<string>();
   if (fromText !== undefined) {
-    try {
-      const r = noteRecord(records, q.from, fromText);
-      fromTags = new Set(r.tags.map((t) => t.toLocaleLowerCase()));
-      fromLinks = outgoingLinks(r, q.from, fromText);
-    } catch {
-      // Without its record the current note contributes no tags and excludes no links.
-    }
+    const r = noteRecord(records, q.from, fromText);
+    fromTags = new Set(r.tags.map((t) => t.toLocaleLowerCase()));
+    fromLinks = outgoingLinks(r, q.from, fromText);
   }
   const folder = dirname(q.from);
-  const out: NoteSuggestion[] = [];
+  const out: Ranked[] = [];
   for (const [path, text] of files) {
     if (path === q.from || !isMarkdown(path) || fromLinks.has(path)) continue;
-    try {
-      const r = noteRecord(records, path, text);
-      let score = 0;
-      if (fromTags.size) {
-        const shared = new Set(r.tags.map((t) => t.toLocaleLowerCase()).filter((t) => fromTags.has(t))).size;
-        if (shared) score = RELATED_TAGS + shared;
-      }
-      if (!score && outgoingLinks(r, path, text).has(q.from)) score = RELATED_BACKLINK;
-      if (!score && dirname(path) === folder) score = RELATED_FOLDER;
-      if (score) out.push({ path, title: r.title, context: contextLine(r, []), score });
-    } catch {
-      // A note whose record cannot be built is skipped rather than breaking the list.
+    const r = noteRecord(records, path, text);
+    let score = 0;
+    if (fromTags.size) {
+      const shared = new Set(r.tags.map((t) => t.toLocaleLowerCase()).filter((t) => fromTags.has(t))).size;
+      if (shared) score = RELATED_TAGS + shared;
     }
+    if (!score && outgoingLinks(r, path, text).has(q.from)) score = RELATED_BACKLINK;
+    if (!score && dirname(path) === folder) score = RELATED_FOLDER;
+    if (score) out.push({ path, r, score, matched: 0 });
   }
   pruneRecords(records, files);
-  out.sort((a, b) => b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path));
-  return out.slice(0, q.limit ?? 20);
+  return rankedSuggestions(out, [], q.limit);
+}
+
+/** A matching note before its context line is built. */
+interface Ranked {
+  path: string;
+  r: NoteRecord;
+  score: number;
+  matched: number;
+}
+
+/**
+ * Sorts by matched terms, then score, then shorter and alphabetically earlier path, keeps the
+ * first `limit` and only then builds their context lines (the costly part).
+ */
+function rankedSuggestions(out: Ranked[], query: string[], limit = 20): NoteSuggestion[] {
+  out.sort(
+    (a, b) =>
+      b.matched - a.matched || b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path),
+  );
+  return out
+    .slice(0, limit)
+    .map(({ path, r, score }) => ({ path, title: r.title, context: contextLine(r, query), score }));
 }
 
 /** Best field weight for one word in a note, 0 when it is nowhere. */
@@ -455,42 +468,31 @@ export function suggestNotes(files: Map<string, string>, q: SuggestQuery): NoteS
   if (!terms.length) return relatedNotes(files, q, records);
   const phrases = terms.map((ws) => ws.join(" "));
   const allWords = [...new Set(terms.flat())];
-  const out: { s: NoteSuggestion; matched: number }[] = [];
+  const out: Ranked[] = [];
   for (const [path, text] of files) {
     if (path === q.from || !isMarkdown(path)) continue;
-    try {
-      const r = noteRecord(records, path, text);
-      let score = 0;
-      let matched = 0;
-      for (const ws of terms) {
-        let sum = 0;
-        for (const w of ws) {
-          const s = wordScore(r.fields, w);
-          if (!s) {
-            sum = 0;
-            break;
-          }
-          sum += s;
+    const r = noteRecord(records, path, text);
+    let score = 0;
+    let matched = 0;
+    for (const ws of terms) {
+      let sum = 0;
+      for (const w of ws) {
+        const s = wordScore(r.fields, w);
+        if (!s) {
+          sum = 0;
+          break;
         }
-        if (sum) {
-          score += sum;
-          matched++;
-        }
+        sum += s;
       }
-      if (!score) continue;
-      if (phrases.some((p) => r.titleKey.startsWith(p))) score += TITLE_PREFIX_BONUS;
-      out.push({ s: { path, title: r.title, context: contextLine(r, allWords), score }, matched });
-    } catch {
-      // A note whose record cannot be built is skipped rather than breaking the list.
+      if (sum) {
+        score += sum;
+        matched++;
+      }
     }
+    if (!score) continue;
+    if (phrases.some((p) => r.titleKey.startsWith(p))) score += TITLE_PREFIX_BONUS;
+    out.push({ path, r, score, matched });
   }
   pruneRecords(records, files);
-  out.sort(
-    (a, b) =>
-      b.matched - a.matched ||
-      b.s.score - a.s.score ||
-      a.s.path.length - b.s.path.length ||
-      a.s.path.localeCompare(b.s.path),
-  );
-  return out.slice(0, q.limit ?? 20).map((r) => r.s);
+  return rankedSuggestions(out, allWords, q.limit);
 }

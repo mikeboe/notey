@@ -366,6 +366,23 @@ describe("suggestNotes", () => {
       expect(c).toBe(`…${"İ".repeat(29)} target ${"y".repeat(10)}`);
       expect(ctx(`İİ target\n`, ["target"])).toBe("İİ target");
     });
+
+    it("builds context only for the kept notes, without changing order or text", () => {
+      // 300 notes whose first line lowercases to a different length ("İ"), the slow context path.
+      const id = (i: number) => String(i).padStart(3, "0");
+      const v = new Map<string, string>();
+      for (let i = 0; i < 300; i++) {
+        const head = i % 50 === 0 ? `---\ntitle: Kahve ${id(i)}\n---\n` : "";
+        v.set(`n${id(i)}.md`, `${head}İstanbul notları\nbir kahve daha ${id(i)}\n`);
+      }
+      const got = suggestNotes(v, { from: "x.md", terms: ["kahve"] });
+      const titled = [0, 50, 100, 150, 200, 250];
+      const rest = Array.from({ length: 14 }, (_, k) => k + 1);
+      expect(got).toEqual([
+        ...titled.map((i) => ({ path: `n${id(i)}.md`, title: `Kahve ${id(i)}`, context: `bir kahve daha ${id(i)}`, score: 108 })),
+        ...rest.map((i) => ({ path: `n${id(i)}.md`, title: `N${id(i)}`, context: `bir kahve daha ${id(i)}`, score: 1 })),
+      ]);
+    });
   });
 
   describe("ranking test set", () => {
