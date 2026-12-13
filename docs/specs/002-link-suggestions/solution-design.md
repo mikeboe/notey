@@ -160,7 +160,7 @@ Typecheck + build: npm run build   # tsc && vite build
 
 - **Architecture Pattern:** one pure ranking function and one thin vault-scoped adapter, both used by two UI entry points.
   - The ranking is a pure function over `Map<path, text>`, in the same module as `searchVault`, `backlinks` and `noteTags`.
-  - The adapter is the **vault note suggester**. It scopes the cached vault texts to the current note's vault, overlays unsaved buffers, keeps a per-version index of lowercased fields, and calls the ranking.
+  - The adapter is the **vault note suggester**. It scopes the cached vault texts to the current note's vault, overlays unsaved buffers and calls the ranking; it is built per completion request. The ranking itself caches parsed note records per vault (scope) by path and text.
 - **Integration Approach:**
   - The editor's existing `linkCompletion` stops filtering titles itself and asks the suggester instead. It also gains two new triggers: `[text](` and empty bullets in reference sections.
   - The Sources resource input becomes a Base UI `Autocomplete` fed by the same suggester.
@@ -191,8 +191,8 @@ graph LR
 
 | Seam | Module | Interface (what a caller must know) | Existing / New | In / Out of change | Test seam |
 |------|--------|-------------------------------------|----------------|--------------------|-----------|
-| S1 | **Note ranking** (vault note helpers) | `suggestNotes(files, { from, terms, limit? }) → NoteSuggestion[]`. A pure function. `files` holds vault-relative paths mapped to text, all from one vault. Empty `terms` returns related notes. Never returns `from`. Returns at most `limit` results (default 20). Never throws; a note it cannot parse is skipped. Keeps a module-level cache of parsed note records keyed by path and reused only while the text is identical (bounded by vault size) | New | In | Yes |
-| S2 | **Link completion** (editor editing) | `linkCompletion(targets)`, a CodeMirror extension. `targets()` resolves to `{ from, suggest(terms) → NoteSuggestion[], files }` or `null` (vault not ready, so no popup). It recognises four triggers (see Complex Logic). Picking a note dispatches exactly one change built by `linkInsertion(trigger, suggestion, from)` | Existing (contract changes) | In | Yes: the completion source through `EditorState` and `linkInsertion` as a pure function |
+| S1 | **Note ranking** (vault note helpers) | `suggestNotes(files, { from, terms, limit?, scope? }) → NoteSuggestion[]`. A pure function. `files` holds vault-relative paths mapped to text, all from one vault. Empty `terms` returns related notes. Never returns `from`. Returns at most `limit` results (default 20). Never throws; a note it cannot parse is skipped. Keeps a module-level cache of parsed note records per `scope` (the vault's workspace prefix), keyed by path and reused only while the text is identical (bounded per vault) | New | In | Yes |
+| S2 | **Link completion** (editor editing) | `linkCompletion(targets)`, a CodeMirror extension. `targets()` resolves to `{ from, prefix, suggest(terms) → NoteSuggestion[], files }` (the S4 result) or `null` (vault not ready, so no popup). It recognises four triggers (see Complex Logic). Picking a note dispatches exactly one change built by `linkInsertion(trigger, suggestion, from, state)` (`state` only to look ahead for a closing `]]`) | Existing (contract changes) | In | Yes: the completion source through `EditorState` and `linkInsertion` as a pure function |
 | S3 | **Source pick rule** (properties form helpers) | `pickSource(source, note) → Source`. Sets `resource` to `/<vault-relative path>`, unencoded. Sets `title` only when the source has none. Keeps `id` and any other keys | New | In | Yes |
 | S4 | **Vault note suggester** (vault cache) | `noteSuggester(root, tree, docs, fromPath) → Promise<{ from, suggest(terms), files } \| null>`. Scopes to `splitPath(root, fromPath).prefix`: `files` are all files (notes and attachments) of that vault only, from `tree`. Paths in and out are workspace paths, so callers never see the mount prefix logic. It holds no index of its own (S1 caches parsed records by path and text); it is built per completion request from a snapshot of open buffers (`docs`, including the current note), deliberately unmemoised (O(N) copy is negligible next to ranking), and adds a `prefix` field (the vault's workspace prefix) for display; its `suggest` passes the prefix as `scope` to S1 so cached records of different vaults never evict each other. Open buffers replace their saved entries, so unsaved tags and links count immediately | New | In | No: thin glue over S1 and the existing cache, exercised manually |
 | S5 | **Vault text cache** | `vaultFiles(root, tree, docs)`, `useVault.version` | Existing | Out, held stable | — |
@@ -209,7 +209,9 @@ src/
 ├── lib/
 │   ├── links.ts               # MODIFY: add suggestNotes + NoteSuggestion (S1)
 │   ├── links.test.ts          # MODIFY: ranking, related notes, benchmark tests
-│   └── vault.ts               # MODIFY: add noteSuggester (S4); noteRefs stays for other callers
+│   └── vault.ts               # MODIFY: add noteSuggester (S4); noteRefs removed (no callers left)
+│   ├── okf.ts                 # MODIFY (additions only): conceptMetaOf (meta from parsed frontmatter), allFiles (moved from EditorGroups)
+│   └── links.cache.test.ts    # NEW: per-vault record cache
 ├── components/
 │   ├── editor/
 │   │   ├── editing.ts         # MODIFY: linkCompletion triggers + linkInsertion (S2), LinkTargets shape
@@ -268,10 +270,12 @@ ENTITY: SuggestQuery (NEW, input of S1)
     from: string       # current note, vault-relative
     terms: string[]    # alternatives; each term is split into words (AND inside a term)
     limit?: number     # default 20
+    scope?: string     # cache partition: the vault's workspace prefix ("" for a single vault)
 
 ENTITY: LinkTargets (MODIFIED, S2 contract)
   FIELDS:
     from: string                                   # workspace path of the open note (unchanged)
+    prefix: string                                 # the vault's workspace prefix ("" single vault); to show vault-relative paths
     suggest(terms: string[]): NoteSuggestion[]     # NEW, replaces `notes`
     files: string[]                                # all files of the note's vault only (attachments for `](`), workspace paths; produced by S4
   REMOVED: notes: { path, title }[]
@@ -361,7 +365,7 @@ expect(pickSource({ id: "s1", resource: "" }, { path: "meetings/k.md", title: "K
 #### Primary Flow: Writer completes `[the kickoff with ACME](`
 1. The writer types `(` after `]`. CodeMirror calls the completion source after its typing delay, set to 50 ms (`activateOnTypingDelay: 50`; default is 100).
 2. The source detects the `inline-target` trigger: link text `the kickoff with ACME`, typed target `""`.
-3. `targets()` returns the suggester for the open note. It is loaded and memoised per vault version.
+3. `targets()` builds the suggester for the open note from a snapshot of the vault texts and open buffers (per request; parsed records are cached in the ranking).
 4. `suggest(["the kickoff with ACME"])` returns up to 20 notes. Matching vault files that are not notes are appended after them.
 5. CodeMirror shows rows with the title, the path and the context line, in exactly the given order.
 6. The writer presses Enter. `linkInsertion` replaces only the target part with the encoded relative path and puts the cursor after `)`.
@@ -373,7 +377,7 @@ sequenceDiagram
     participant NS as Vault note suggester
     participant NR as Note ranking
     W->>LC: types "[the kickoff with ACME]("
-    LC->>NS: targets() (cached per vault version)
+    LC->>NS: targets() (built per request)
     LC->>NS: suggest(["the kickoff with ACME"])
     NS->>NR: suggestNotes(scoped files, query)
     NR-->>NS: NoteSuggestion[]
@@ -422,9 +426,9 @@ No change. The feature ships with the next desktop build and in browser dev mode
 - pattern: Pure vault helpers over Map<path,text> (links.ts: searchVault, backlinks)
   relevance: HIGH
   why: "Note ranking follows the same shape and test style"
-- pattern: Version-memoised derived data (vault.ts: noteRefs keyed by useVault.version)
+- pattern: Text-keyed record cache (links.ts: parsed note records reused while the text is identical)
   relevance: HIGH
-  why: "The suggester's lowercased index is rebuilt only when the vault version changes"
+  why: "Only changed notes are re-parsed; no explicit version invalidation needed"
 - pattern: CodeMirror extension factories with callbacks via ref (MarkdownEditor: cb.current)
   relevance: MEDIUM
   why: "linkTargets stays a callback so the editor need not be recreated"
@@ -492,7 +496,7 @@ stateDiagram-v2
 - Security: there is no new attack surface. The feature makes no network calls, reads only notes already in memory, writes only the open buffer, and never interprets queries as regex or HTML. Excerpts are rendered as text nodes, never as HTML.
 - Error Handling: local and silent while typing (see Runtime View).
 - Performance:
-  - An index per vault version (lowercased title, file name, description, tags, body) is built lazily on first use.
+  - Parsed records (lowercased title, file name, description, tags, body) are built lazily and cached per vault by path and text.
   - Each query is a linear scan with early exit when a word is missing.
   - The editor uses CodeMirror's typing delay, lowered to 50 ms; the Sources input debounces by 50 ms.
 - i18n: matching is Unicode-aware through `toLocaleLowerCase()`, with no stemming. UI strings ("Related", "Matches", "No matching notes", "No related notes") are in English, like the rest of the app.
@@ -598,7 +602,7 @@ stateDiagram-v2
 
 ### Out of Scope for Testing
 
-- **S4 Vault note suggester:** thin glue (filter by prefix, strip and re-add it, memoise). It is covered by S1 tests plus a manual check in a two-vault workspace in `npm run dev`.
+- **S4 Vault note suggester:** thin glue (filter by prefix, strip and re-add it, overlay open buffers). It is covered by S1 tests plus a manual check in a two-vault workspace in `npm run dev`.
 - **Rendering of the popup and the Sources Autocomplete:** there is no DOM test setup (CON-3), and adding jsdom is out of scope. Verified manually against the AC list: keyboard navigation, Escape, URL kept on blur.
 - **The T4 Escape-dismissal listener's interaction with real key events:** the `StateField` logic is unit-tested through state transactions, and the key binding is checked manually.
 
@@ -609,7 +613,6 @@ stateDiagram-v2
 - `resolveLink` decodes with `decodeURIComponent`, which throws on a stray `%`. This feature does not change it. Sources written by the picker never add encoding (ADR-4).
 
 ### Technical Debt
-- `noteRefs` (titles only) stays for any other caller. Remove it if nothing uses it after the change.
 - `searchVault` and `suggestNotes` both scan the vault in different ways. Merging them is left out on purpose, because Search reports line hits while suggestions report ranked notes.
 
 ### Implementation Gotchas
@@ -645,7 +648,7 @@ stateDiagram-v2
 | Term | One query alternative; its words must all match | `[text](p` gives two terms |
 | Trigger | The cursor context that decides whether and how completion runs (T1–T4) | Link completion |
 | Workspace path | A path prefixed with the vault's mount name in multi-vault windows | Suggester strips and re-adds it |
-| Boost | CodeMirror option priority; used to keep the ranking order | Gotcha |
+| Boost | CodeMirror option priority; not used — with `filter: false` CodeMirror keeps the array order | Gotcha |
 
 ### API/Interface Terms
 
@@ -653,5 +656,6 @@ stateDiagram-v2
 |------|------------|---------|
 | `suggestNotes` | Pure ranking function (S1) | links module |
 | `noteSuggester` | Vault-scoped adapter (S4) | vault module |
-| `linkInsertion` | Pure builder of the change a pick makes (S2) | editing module |
+| `linkInsertion` | Pure builder of the change a pick makes: `(trigger, suggestion, from, state)` (S2) | editing module |
+| Prefix / scope | The vault's workspace prefix (`splitPath(...).prefix`, `""` with one vault); `prefix` on S4/LinkTargets, `scope` on SuggestQuery | Vault scoping |
 | `pickSource` | Pure rule for what a Sources pick writes (S3) | okfFields module |

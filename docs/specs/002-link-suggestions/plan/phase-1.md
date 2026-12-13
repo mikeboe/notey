@@ -1,6 +1,6 @@
 ---
 title: "Phase 1: Ranked `[[` completion"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 1
 ---
@@ -22,7 +22,7 @@ phase: 1
 **Key Decisions**:
 - ADR-6 scoring, tokenizing and excerpt rules are exact; the walkthrough is the oracle for the first tests.
 - ADR-3: suggestions only from the current note's vault; `[[` stops offering other vaults.
-- CodeMirror must keep the ranking order: `filter: false`, descending `boost`, no `validFor` (Gotchas).
+- CodeMirror must keep the ranking order: `filter: false` (array order is kept), no `validFor` (Gotchas).
 
 **Dependencies**: none (first phase).
 
@@ -41,7 +41,7 @@ Delivers keyword-ranked `[[` completion in the running app: typing `[[acme prici
 
   **Slice**: Given a vault fixture and a non-empty query, the note ranking returns qualifying notes in score order with a context line, never the current note, at most 20 `[ref: requirements/Feature 1; lines: 108-118]`
 
-  **Interfaces**: Consumes `conceptMeta`, `noteTags`, `splitFrontmatter`, `basename` (existing) · Produces `suggestNotes(files, { from, terms, limit? }) → NoteSuggestion[]` (`path`, `title`, `context`, `score`) for non-empty `terms`
+  **Interfaces**: Consumes `conceptMetaOf`, the tags helper behind `noteTags`, `splitFrontmatter`, `basename` (existing) · Produces `suggestNotes(files, { from, terms, limit? }) → NoteSuggestion[]` (`path`, `title`, `context`, `score`) for non-empty `terms`
 
   **Prime**: Ranking walkthrough and ADR-6 `[ref: solution/Example: Ranking walkthrough (S1); lines: 306-339]`; existing tests style in links.test.ts
 
@@ -57,18 +57,18 @@ Delivers keyword-ranked `[[` completion in the running app: typing `[[acme prici
 
   **Slice**: In the app, `[[acme pricing` shows the ranked notes of the current vault with title, path and context line; Enter inserts `[Title](relative.md)` exactly as today `[ref: requirements/Feature 3; lines: 128-137]`
 
-  **Interfaces**: Consumes `suggestNotes` (from T1.1), `vaultFiles(root, tree, docs)`, `useVault.version`, `splitPath`/`join` (existing) · Produces `noteSuggester(root, tree, docs, fromPath) → Promise<{ from, suggest(terms), files } | null>` (S4) and the new `LinkTargets` contract `{ from, suggest(terms), files }` (S2), with `linkInsertion(trigger, suggestion, from)` for the `wiki` trigger
+  **Interfaces**: Consumes `suggestNotes` (from T1.1), `vaultFiles(root, tree, docs)`, `useVault.version`, `splitPath`/`join` (existing) · Produces `noteSuggester(root, tree, docs, fromPath) → Promise<{ from, prefix, suggest(terms), files } | null>` (S4) and the new `LinkTargets` contract (same shape, S2), with `linkInsertion(trigger, suggestion, from, state)` for the `wiki` trigger
 
   **Prime**: S4 row and Gotchas (workspace paths, unsaved buffers) `[ref: solution/Seams; lines: 190-202]` `[ref: solution/Implementation Gotchas; lines: 615-622]`; Complex Logic T1 `[ref: solution/Complex Logic; lines: 395-410]`
 
-  **Test**: completion source tested through `EditorState` + `CompletionContext` with a stub `targets()` over a Map fixture: `[[acme` returns options in the suggester's order with `filter: false` and descending `boost`; `linkInsertion` for `wiki` replaces `[[q` plus a following `]]` with `[Title](encoded relative path)` (F3 AC1); `targets()` resolving to `null` → no result (Error Handling)
+  **Test**: completion source tested through `EditorState` + `CompletionContext` with a stub `targets()` over a Map fixture: `[[acme` returns options in the suggester's order with `filter: false` in array order; `linkInsertion` for `wiki` replaces `[[q` plus a following `]]` with `[Title](encoded relative path)` (F3 AC1); `targets()` resolving to `null` → no result (Error Handling)
 
-  **Implement**: `noteSuggester` in the vault cache module (index of saved texts memoised per `useVault.version` and vault; open `docs` re-read per call; files and notes filtered to the note's vault prefix; prefix stripped before ranking and re-added after); `LinkTargets` changed from `notes` to `suggest`; T1 in `linkCompletion` calls `suggest([q])`; second row line rendered via `addToOptions`; EditorGroups passes the suggester and its vault-scoped `files`; `activateOnTypingDelay: 50`
+  **Implement**: `noteSuggester` in the vault cache module (built per request from a snapshot of vault texts and open `docs`; ranking caches records per vault; files and notes filtered to the note's vault prefix; prefix stripped before ranking and re-added after); `LinkTargets` changed from `notes` to `suggest`; T1 in `linkCompletion` calls `suggest([q])`; second row line rendered via `addToOptions`; EditorGroups passes the suggester and its vault-scoped `files`; `activateOnTypingDelay: 50`
 
   **Validate**: `npm test`; `npm run build`; manual: in `npm run dev`, `[[` + a word found only in a note body lists that note; in a two-vault workspace only the current vault's notes appear (F1 AC7); a tag typed but not saved in the open note counts at once
 
   **Success**: `[[` is ranked and vault-scoped in the running app `[ref: requirements/Feature 1 AC7; Feature 3 AC1]` `[ref: solution/Acceptance Criteria; lines: 544-578]`
 
-- [ ] **T1.3 Phase Validation** `[activity: validate]` `[blocked_by: T1.1, T1.2]`
+- [x] **T1.3 Phase Validation** `[activity: validate]` `[blocked_by: T1.1, T1.2]`
 
   - Run all Phase 1 tests and `npm run build`. Verify against the S1/S2/S4 contracts and F1 / F3 AC1. Confirm no remaining caller needs `noteRefs`; remove it if unused (SDD Technical Debt).

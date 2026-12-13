@@ -74,8 +74,8 @@ Delivers the note picker on OKF Sources and closes the feature with the benchmar
 
   **Interfaces**: Consumes everything above · Produces a benchmark test and a filled acceptance checklist in this phase file
 
-  **Test**: vitest benchmark over a generated 2,000-note fixture (500 words each): `suggest()` median ≤ 20 ms, p95 ≤ 50 ms; first index build ≤ 150 ms
+  **Test**: vitest benchmark over a generated 2,000-note fixture (500 words each): `suggest()` median ≤ 20 ms, p95 ≤ 50 ms; first index build ≤ 300 ms
 
   **Validate**: `npm test`; `npm run build`; manual pass in `npm run dev` and `npm run tauri dev` over F1–F5 (two-vault workspace for F1 AC7; unsaved tags; keyboard only); bundle validation shows no new broken-link warnings after picking links and sources (PRD Quality KPI)
 
-  **Success**: Benchmark green; every PRD acceptance criterion ticked; README feature table mentions link suggestions `[ref: requirements/Success Metrics; lines: 210-226]`
+  **Success**: Benchmark green; every PRD acceptance criterion ticked; README feature table mentions link suggestions `[ref: requirements/Success Metrics; lines: 208-228]`

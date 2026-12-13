@@ -1,6 +1,6 @@
 ---
 title: "Phase 2: Link-text targets `[text](`"
-status: pending
+status: in_progress
 version: "1.0"
 phase: 2
 ---
@@ -44,7 +44,7 @@ Delivers suggestions from the words of the link the writer is typing: `[the kick
 
   **Test**: through `EditorState` + `CompletionContext`: `[some text](` → `suggest` called with `["some text"]`, completion `from` at the target start (F3 AC2); `[some text](part` → terms `["some text", "part"]` (AC3); `linkInsertion` replaces only `part` and leaves the link text (AC4); `[a \] b](` keeps the escaped bracket in the text; files listed after notes, matched against `p` only, relative to the note (AC5); `![alt](` behaves as T2; no notes and no files → `null` (AC6); plain text, `[text]` without `(`, and a cursor after a closed `)` → `null` (AC7); `](p` without recoverable `[text` → T3 with terms `[p]`
 
-  **Implement**: trigger detection for T2/T3 in `linkCompletion` reusing the `INLINE_LINK` bracket rule; ordered options with `filter: false` and `boost`; attachment options after notes with lower boost
+  **Implement**: trigger detection for T2/T3 in `linkCompletion` reusing the `INLINE_LINK` bracket rule; ordered options with `filter: false` (array order); attachment options appended after the notes; note rows show the title as label again (restores the title lost in `](` rows during Phase 1)
 
   **Validate**: `npm test`; `npm run build`; manual: write `[the kickoff](` in a demo note and pick a suggestion
 

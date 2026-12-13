@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-13 |
-| **Current Phase** | Ready for implementation |
+| **Current Phase** | Implementation (Phase 2) |
 | **Last Updated** | 2026-12-13 |
 | **Mode** | run through |
 
@@ -67,6 +67,9 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | T1.1 APPROVED (review round 2) | 91 tests, warm suggest ~9 ms median on 2,000 notes |
 | 2026-12-13 | S4 unmemoised per request (snapshot of `docs`), extra `prefix` field; S1 gets optional `scope` so caches of different vaults don't evict each other; ordering relies on `filter: false` array order, not boost | T1.2 review findings (Class A, SDD updated) |
 | 2026-12-13 | T1.2 APPROVED; follow-ups (per-vault cache scope, boost removed) applied | 102 tests; manual app checks deferred to T4.3 (no browser in this run) |
+| 2026-12-13 | Phase 1 drift check (Drift, Alignment, Consistency validators): no code defects; spec text aligned (memoisation, boost, prefix/scope, linkInsertion `state`, okf.ts additions, noteRefs removed, 300 ms in phase 4) | Consistency FAILs were spec-internal contradictions left by earlier review fixes |
+| 2026-12-13 | Accepted interim gaps: bare `[[` shows nothing until T3.1; `](` note rows lack titles until T2.1 | Closed within this branch before merge |
+| 2026-12-13 | Phase 1 completed | T1.1, T1.2 approved; T1.3 validation done; manual app checks deferred to T4.3 |
 
 ## Context
 
