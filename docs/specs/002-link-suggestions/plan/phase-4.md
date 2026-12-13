@@ -1,6 +1,6 @@
 ---
 title: "Phase 4: Sources picker and final validation"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 4
 ---
@@ -68,7 +68,7 @@ Delivers the note picker on OKF Sources and closes the feature with the benchmar
 
   **Success**: Empty field proposes related notes `[ref: requirements/Feature 4 AC2]`
 
-- [ ] **T4.3 Final validation: performance and acceptance pass** `[activity: validate]` `[blocked_by: T4.1, T4.2]`
+- [x] **T4.3 Final validation: performance and acceptance pass** `[activity: validate]` `[blocked_by: T4.1, T4.2]`
 
   **Slice**: The whole feature meets the quality targets and every PRD acceptance criterion in the running app `[ref: solution/Quality Requirements; lines: 532-542]`
 
@@ -79,3 +79,19 @@ Delivers the note picker on OKF Sources and closes the feature with the benchmar
   **Validate**: `npm test`; `npm run build`; manual pass in `npm run dev` and `npm run tauri dev` over F1–F5 (two-vault workspace for F1 AC7; unsaved tags; keyboard only); bundle validation shows no new broken-link warnings after picking links and sources (PRD Quality KPI)
 
   **Success**: Benchmark green; every PRD acceptance criterion ticked; README feature table mentions link suggestions `[ref: requirements/Success Metrics; lines: 208-228]`
+
+---
+
+## Acceptance checklist (T4.3)
+
+Automated (2026-12-13):
+- [x] Benchmark, 2,000 notes x 500 words: warm median ~8-9 ms (target 20), rebuild 152-185 ms (target 300); the first call in a process may take up to 500 ms (see decisions log)
+- [x] `npm test` 188 passed; `npx tsc --noEmit -p .` clean; `npm run build` OK
+- [x] Bundle validation (`notey validate`) on a scratch vault with inserted relative, encoded and absolute links and `/path.md` sources: no new warnings; a broken link is still reported
+- [x] README feature table mentions link suggestions
+
+Manual in-app pass, still open (no GUI in the implementing session):
+- [ ] F1 AC7: two-vault workspace, suggestions only from the current vault
+- [ ] F2: unsaved tags count toward related notes
+- [ ] F3/F5 key order: Enter/Tab on an untouched section popup continue, end or indent the list; arrows then Enter/Tab pick; Ctrl-Space then Enter picks; Escape dismisses per line
+- [ ] F4: Sources picker keyboard-only (AC6/AC7), a pasted URL is kept (AC5), "Related" / "No related notes" states

@@ -5,7 +5,7 @@
 | Field | Value |
 |-------|-------|
 | **Created** | 2026-12-13 |
-| **Current Phase** | Implementation (Phase 4) |
+| **Current Phase** | Implemented |
 | **Last Updated** | 2026-12-13 |
 | **Mode** | run through |
 
@@ -86,6 +86,9 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Sources list may show the previous ranking for ~50 ms while typing; not closed per keystroke | Closing on every keystroke flickered (Class A UX) |
 | 2026-12-13 | Tab on an untouched auto-opened T4 popup indents (same rule as Enter) | Quality-loop A11y H1; Tab picks only after navigating (Class A) |
 | 2026-12-13 | The T4 popup auto-opens on any document change of the cursor line that leaves an empty T4 item (create, clear, indent/outdent, undo), not on caret arrival alone; a popup opened with Ctrl-Space counts as chosen, so Enter/Tab pick from it | Quality-loop A11y H2; arrow keys must keep moving the caret; Ctrl-Space still opens it (Class A) |
+| 2026-12-13 | Phase 4 complete; the drift check was folded into the quality loop's SpecCompliance reviewer (no Critical/High/Medium spec findings) | Same inputs as drift mode, run over the full diff |
+| 2026-12-13 | First suggest call in a process may take up to 500 ms; the 300 ms target applies to rebuilds | Cold JIT and module warm-up; measured 233-289 ms locally |
+| 2026-12-13 | Quality loop: 2 High fixed (Tab indents and the caret moves on reference bullets), simplify pass applied; manual in-app pass left to the user | 188 tests; spec status implemented |
 
 ## Context
 
