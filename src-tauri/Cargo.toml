@@ -57,7 +57,7 @@ strip = true
 # The recorder sidecar must be built with `--profile release-recorder`
 # (the phase-4 build:recorder script uses it): it relies on unwinding.
 # `panic = "abort"` above would turn the engine-load `catch_unwind` in
-# recorder/src/native_engine/deferred.rs and the capture-thread panic
+# recorder/src/sidecar/model.rs and the capture-thread panic
 # handling (`SessionError::Panicked`, the lost-stream guard) in
 # recorder/src/session.rs into a process abort that loses the session.
 [profile.release-recorder]

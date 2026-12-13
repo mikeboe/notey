@@ -12,7 +12,8 @@
 //!   becomes an `error INVALID_COMMAND` and the loop goes on. End of input
 //!   means Notey is gone (closed the pipe or died): see below.
 //! - A **forwarder** thread per session passes the session's events on.
-//! - A **model** thread per download attempt (see [`model`]).
+//! - A **model** thread per download attempt (see [`model`]): it downloads
+//!   the model if needed, then loads the engine.
 //!
 //! # Session lifecycle
 //!
@@ -55,16 +56,20 @@
 //!
 //! # Model loading
 //!
-//! Once the model is there, the native engine loads in the background
-//! ([`DeferredEngine`](crate::native_engine::DeferredEngine)); the session
-//! sees it as pending meanwhile, just like during the download, so the
-//! session never blocks on the load. A `stop` while it loads finishes after
-//! the load and the backlog. A load that fails twice, or runs past its
-//! 180 s timeout, sends `notice ENGINE_FAILED`; capture goes on, and the
-//! `stop` then ends the session with `error SESSION_FAILED`, kept for
-//! recovery.
+//! Once the model is there, the model thread loads the engine and then
+//! opens the gate with it; the session sees the gated engine as pending
+//! meanwhile, just like during the download, so it never blocks on the
+//! load. A `stop` while it loads finishes after the load and the backlog. A
+//! load that fails twice (see [`model`]), or runs past its timeout
+//! ([`model::LOAD_TIMEOUT`], 180 s; the loop fails the gate on its own
+//! 100 ms tick, so a `stop` during a hung load ends within it), sends
+//! `notice ENGINE_FAILED`; capture goes on, and the `stop` then ends the
+//! session with `error SESSION_FAILED`, kept for recovery. End of input
+//! during a load gives up on it at once.
 
 pub mod factory;
+#[cfg(test)]
+mod loop_tests;
 pub mod model;
 
 use std::io::{self, BufRead, Write};
@@ -111,6 +116,8 @@ pub struct Options {
     /// `--test-stdout-noise`: write garbage to fd 1 at startup and before
     /// the engine opens, as native code may.
     pub stdout_noise: bool,
+    /// How long an engine load may take ([`model::LOAD_TIMEOUT`]).
+    pub load_timeout: Duration,
 }
 
 /// Everything the loop reacts to.
@@ -238,9 +245,12 @@ enum ModelState {
     Downloading,
     /// The download failed; waiting for `retry`.
     Failed,
-    /// Present, the engine is being opened (phase `transcribing` already:
-    /// nothing for the user to wait on but the backlog).
-    Loading,
+    /// Present, the engine is being loaded (phase `transcribing` already:
+    /// nothing for the user to wait on but the backlog). The load timeout
+    /// runs from `since` once the load has begun.
+    Loading {
+        since: Option<Instant>,
+    },
     Ready,
 }
 
@@ -274,7 +284,7 @@ impl Running {
         match self.model {
             _ if self.finishing => Phase::Finishing,
             ModelState::Downloading | ModelState::Failed => Phase::Downloading,
-            ModelState::Loading | ModelState::Ready => Phase::Transcribing,
+            ModelState::Loading { .. } | ModelState::Ready => Phase::Transcribing,
         }
     }
 }
@@ -305,9 +315,37 @@ impl<W: Write> Loop<W> {
             if let Next::Exit(code) = next {
                 return code;
             }
+            self.check_load_timeout();
             self.send_levels();
             self.send_backlog();
         }
+    }
+
+    /// Fails the engine of a load that ran past its timeout: the session
+    /// reports `ENGINE_FAILED` and stops waiting for it. The load itself
+    /// cannot be cancelled; its late result is dropped by the gate.
+    fn check_load_timeout(&mut self) {
+        let timeout = self.options.load_timeout;
+        let Some(running) = &mut self.session else {
+            return;
+        };
+        let ModelState::Loading { since: Some(since) } = running.model else {
+            return;
+        };
+        if since.elapsed() < timeout {
+            return;
+        }
+        let detail = format!(
+            "loading the speech engine timed out after {} s",
+            timeout.as_secs_f64()
+        );
+        if running.gate.fail(detail.clone()) {
+            warn!("{detail}; the load is abandoned");
+        } else {
+            // The load ended just now; the gate is already settled.
+            info!("{detail}, but the gate was already settled");
+        }
+        running.model = ModelState::Ready;
     }
 
     fn handle(&mut self, input: Input) -> Next {
@@ -554,8 +592,14 @@ impl<W: Write> Loop<W> {
         });
         let model = match &job {
             None => {
-                let engine = self.options.engine.engine(PathBuf::new());
-                gate.open(engine);
+                // A test engine without a model: nothing to wait for.
+                match self.options.engine.load(Path::new("")) {
+                    Ok(engine) => gate.open(engine),
+                    // A fresh gate: the failure always applies.
+                    Err(e) => {
+                        gate.fail(e.to_string());
+                    }
+                }
                 ModelState::Ready
             }
             Some(job) => self.spawn_job(job.clone()),
@@ -584,7 +628,7 @@ impl<W: Write> Loop<W> {
         let state = if job.missing() {
             ModelState::Downloading
         } else {
-            ModelState::Loading
+            ModelState::Loading { since: None }
         };
         match job.spawn(self.tx.clone()) {
             Ok(()) => state,
@@ -660,7 +704,20 @@ impl<W: Write> Loop<W> {
                     self.out.emit(&Event::Download { received, total });
                 }
             }
+            ModelUpdate::Loading => {
+                let was = running.phase();
+                running.model = ModelState::Loading {
+                    since: Some(Instant::now()),
+                };
+                if running.started && running.phase() != was {
+                    self.send_phase();
+                }
+            }
             ModelUpdate::Ready => {
+                if running.model == ModelState::Ready {
+                    // Timed out already: the gate failed.
+                    return;
+                }
                 let was = running.phase();
                 running.model = ModelState::Ready;
                 if running.started && running.phase() != was {

@@ -526,6 +526,63 @@ impl SpeechEngine for BrokenEngine {
     }
 }
 
+/// A native-style engine that always fails a run: like the real engine's
+/// `Reloader`, the first failure reloads and runs once more, later failures
+/// are returned without another reload. Counts runs and reloads.
+#[derive(Clone, Default)]
+struct ReloadingEngine {
+    runs: Arc<Mutex<u32>>,
+    reloads: Arc<Mutex<u32>>,
+    reloaded: bool,
+}
+
+impl ReloadingEngine {
+    fn bump(counter: &Mutex<u32>) {
+        *counter.lock().expect("counter") += 1;
+    }
+
+    fn count(counter: &Mutex<u32>) -> u32 {
+        *counter.lock().expect("counter")
+    }
+}
+
+impl SpeechEngine for ReloadingEngine {
+    fn transcribe(&mut self, _: &[f32]) -> Result<Transcription, EngineError> {
+        Self::bump(&self.runs);
+        if self.reloaded {
+            return Err(EngineError::Failed("still broken".to_owned()));
+        }
+        self.reloaded = true;
+        Self::bump(&self.reloads);
+        Self::bump(&self.runs);
+        Err(EngineError::Failed("still broken".to_owned()))
+    }
+}
+
+#[test]
+fn a_failing_chunk_runs_twice_with_one_reload_then_engine_failed() {
+    // SDD: one reload attempt, then ENGINE_FAILED. The engine owns that
+    // rule; the session must not retry on top of it.
+    let mut f = Fixture::new();
+    let me = f.source(Stream::Me, 10.0, &[(1.0, 7.0)]);
+    let engine = ReloadingEngine::default();
+    let (runs, reloads) = (Arc::clone(&engine.runs), Arc::clone(&engine.reloads));
+
+    let (outcome, events) = f.run(vec![Box::new(me)], Box::new(engine));
+
+    assert!(matches!(outcome, Err(SessionError::EngineFailed)));
+    assert!(events.contains(&Event::Notice {
+        code: NoticeCode::EngineFailed,
+        detail: Some("the speech engine failed: still broken".to_owned()),
+    }));
+    assert_eq!(
+        ReloadingEngine::count(&runs),
+        2,
+        "runs of the failing chunk"
+    );
+    assert_eq!(ReloadingEngine::count(&reloads), 1, "reloads");
+}
+
 #[test]
 fn an_engine_failure_keeps_the_spool_for_recovery() {
     let mut f = Fixture::new();
@@ -1213,8 +1270,14 @@ fn a_pending_engine_holds_the_backlog_and_transcribes_it_in_order_once_ready() {
         .start(vec![Box::new(me), Box::new(them)], Box::new(engine))
         .expect("start");
     // The sources end (as fast as they read) while the engine is pending:
-    // the session waits instead of finishing without the backlog.
-    thread::sleep(Duration::from_millis(500));
+    // the session enters finishing, then waits instead of finishing without
+    // the backlog.
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !seen.iter().any(|e| matches!(e, Event::Phase { .. })) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        seen.push(events.recv_timeout(left).expect("finishing within 10 s"));
+    }
     assert!(f.session_dir().exists(), "still waiting for the engine");
     assert!(body(&f.contents()).is_empty());
     // Everything chunked is backlog: Me from its first chunk (0.6 s) on.
@@ -1230,12 +1293,60 @@ fn a_pending_engine_holds_the_backlog_and_transcribes_it_in_order_once_ready() {
          **[14:30:04] Them:** two\n\n\
          **[14:30:08] Me:** three\n"
     );
-    let events: Vec<Event> = events.try_iter().collect();
+    seen.extend(events.try_iter());
     assert!(
-        !events.iter().any(|e| matches!(e, Event::Notice { .. })),
-        "waiting is no engine failure: {events:?}"
+        !seen.iter().any(|e| matches!(e, Event::Notice { .. })),
+        "waiting is no engine failure: {seen:?}"
     );
     assert!(!f.session_dir().exists());
+}
+
+#[test]
+fn a_queued_chunk_whose_spool_cannot_be_read_back_keeps_the_session_for_recovery() {
+    let mut f = Fixture::new();
+    let me = f.source(Stream::Me, 8.0, &[(1.0, 3.0)]);
+    let (gate, engine) = notey_recorder::engine::gate();
+    let (session, events) = f
+        .start(vec![Box::new(me)], Box::new(engine))
+        .expect("start");
+    // The source ends while the engine is pending: its chunk is queued.
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !seen.iter().any(|e| matches!(e, Event::Phase { .. })) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        seen.push(events.recv_timeout(left).expect("finishing within 10 s"));
+    }
+    assert!(session.backlog_seconds() > 1.0, "a chunk is queued");
+    // The spool goes away under the session.
+    fs::remove_file(f.session_dir().join("me.wav")).expect("remove the spool");
+    gate.open(Box::new(ScriptedEngine::new(["never"])));
+    let outcome = wait_session(session);
+
+    assert!(
+        matches!(outcome, Err(SessionError::SpoolUnreadable)),
+        "{outcome:?}"
+    );
+    seen.extend(events.try_iter());
+    let notices: Vec<_> = seen
+        .iter()
+        .filter(|e| matches!(e, Event::Notice { .. }))
+        .collect();
+    assert!(
+        matches!(
+            notices.as_slice(),
+            [Event::Notice { code: NoticeCode::EngineFailed, detail: Some(d) }] if d.contains("read back")
+        ),
+        "one user-visible notice: {seen:?}"
+    );
+    assert!(!seen.iter().any(|e| matches!(e, Event::Finished { .. })));
+    assert!(f.contents().contains("status: transcribing\n"));
+    let record: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(f.session_dir().join("session.json")).expect("checkpoint kept"),
+    )
+    .expect("json");
+    // The checkpoint does not move past the unread chunk (speech at 1.0 s).
+    let me = record["streams"]["me"]["transcribedSamples"].as_u64();
+    assert!(me.expect("number") < 16_000, "{record}");
 }
 
 #[test]

@@ -23,9 +23,14 @@
 //!   is still downloading, or still loading) chunks only queue up, nothing
 //!   counts as an engine failure, and the controller never blocks on it (so
 //!   `stop` and the auto-stop ticks go on); it asks again every 100 ms and
-//!   transcribes the backlog in order once the engine is ready. An engine
-//!   that turns [`Availability::Failed`] (its model did not load) is
-//!   reported with `ENGINE_FAILED` like one whose calls failed.
+//!   transcribes the backlog in order once the engine is ready. Queued
+//!   chunks keep only their span: the capture thread flushes the spool
+//!   before sending a chunk, and the controller reads its samples back from
+//!   the spool WAV when it hands it to the engine (a chunk sent after the
+//!   spool failed is held in memory instead), so a backlog of any length
+//!   keeps no audio in memory. An engine that turns
+//!   [`Availability::Failed`] (its model did not load) is reported with
+//!   `ENGINE_FAILED` like one whose calls failed.
 //!
 //! # What the writer and the checkpoint are told
 //!
@@ -93,11 +98,12 @@ use notey_recorder_protocol::{Event, FinishStatus, NoticeCode, Phase, Stream};
 use crate::autostop::{AutoStop, SILENCE_TIMEOUT, Watch};
 use crate::chunker::Chunker;
 use crate::engine::{Availability, SpeechEngine, Transcription};
-#[cfg(doc)]
-use crate::source::WavSource;
-use crate::source::{AudioSource, Frames, SpeechMark, ZeroAction, ZeroWatch};
+use crate::source::{
+    AudioSource, Frames, SourceError, SpeechMark, WavSource, ZeroAction, ZeroWatch,
+};
 use crate::spool::{
     SessionDir, SessionRecord, SessionState, SpoolError, SpoolWriter, StreamRecord, StreamRecords,
+    wav_file,
 };
 use crate::vad::{SAMPLE_RATE, SpeechScorer, VadError};
 use crate::writer::{Frontmatter, TranscriptLine, TranscriptWriter, WriterError, normalize_text};
@@ -174,6 +180,9 @@ pub enum SessionError {
     Spawn(#[source] io::Error),
     #[error("the speech engine failed; the session is kept for recovery")]
     EngineFailed,
+    /// A queued chunk's audio could not be read back from the spool.
+    #[error("queued audio could not be read back from the spool; the session is kept for recovery")]
+    SpoolUnreadable,
     #[error("capturing the {0:?} stream stopped unexpectedly; the session is kept for recovery")]
     CaptureFailed(Stream),
     #[error("the session's controller panicked; the session is kept for recovery")]
@@ -202,6 +211,9 @@ pub struct Session {
     session_dir: PathBuf,
     /// Published by the controller; see [`Session::backlog_seconds`].
     backlog: Arc<AtomicU64>,
+    /// Most queued audio the controller held in memory at once, in samples.
+    #[cfg(test)]
+    resident_peak: Arc<AtomicU64>,
     controller: JoinHandle<Result<FinishStatus, SessionError>>,
     captures: Vec<JoinHandle<()>>,
 }
@@ -327,11 +339,11 @@ impl Session {
         let session_dir = dir.path().to_owned();
         let id = record.id.clone();
 
-        // shortcut: unbounded channels and in-memory chunk queue (~230 MB per
-        // hour of backlog per stream) in a live session; recovery is bounded
-        // by `QueueGauge`. Upgrade trigger: long model downloads or engines
-        // slower than real time -> re-read queued chunks from the spool
-        // instead of holding them.
+        // Unbounded channels: the controller drains them at least every
+        // `ENGINE_POLL` while it waits for a pending engine, and queued
+        // chunks hold only their span in the spool (`ChunkAudio`), so a long
+        // model download keeps no audio in memory. Only what arrives while
+        // the engine works on one chunk sits in the channel meanwhile.
         let (msgs, inbox) = mpsc::channel();
         let (events, events_rx) = mpsc::channel();
         let stop = StopHandle::default();
@@ -340,13 +352,20 @@ impl Session {
         for plan in plans {
             let stream = plan.source.stream();
             let gauge = Arc::new(QueueGauge::default());
-            streams.push(StreamState::new(stream, plan.origin, Arc::clone(&gauge)));
+            streams.push(StreamState::new(
+                stream,
+                plan.origin,
+                Arc::clone(&gauge),
+                session_dir.join(wav_file(stream)),
+            ));
             let capture = Capture {
                 id: id.clone(),
                 stream,
                 gauge,
                 // Recovery replays the spool unpaced; live audio never waits.
                 bounded: !live,
+                // Recovery reads its audio from the spool it would write.
+                replay: !live,
                 stop: stop.clone(),
                 chunker: Chunker::new(plan.scorer),
                 spool: plan.spool,
@@ -391,8 +410,10 @@ impl Session {
 
         let _ = events.send(Event::Started);
         let backlog = Arc::new(AtomicU64::new(0));
+        let resident_peak = Arc::new(AtomicU64::new(0));
         let controller = Controller {
             backlog: Arc::clone(&backlog),
+            resident_peak: Arc::clone(&resident_peak),
             id,
             started_at: record.started_at,
             dir: Some(dir),
@@ -403,6 +424,8 @@ impl Session {
             events,
             seq: 0,
             engine_failed: false,
+            spool_unreadable: false,
+            resident: 0,
             write_failing: false,
             finishing: false,
             status,
@@ -423,6 +446,8 @@ impl Session {
                 stop,
                 session_dir,
                 backlog,
+                #[cfg(test)]
+                resident_peak,
                 controller,
                 captures,
             },
@@ -571,7 +596,7 @@ enum Msg {
     Chunk {
         stream: Stream,
         t0: u64,
-        samples: Vec<f32>,
+        audio: ChunkAudio,
     },
     /// The stream's chunker watermark: no later chunk starts before `to`.
     Chunked { stream: Stream, to: u64 },
@@ -628,6 +653,8 @@ struct Capture<S> {
     /// Waits before sending a chunk while the queue is over
     /// [`RECOVERY_QUEUE_SAMPLES`] (recovery only).
     bounded: bool,
+    /// Recovery: the audio comes from the spool, which already holds it.
+    replay: bool,
     /// The session's stop: a stopped session's capture no longer waits.
     stop: StopHandle,
     /// Stream position of the chunker's first sample: the chunker counts
@@ -751,14 +778,7 @@ impl<S: SpeechScorer> Capture<S> {
         if let Some(spool) = &mut self.spool
             && let Err(e) = spool.append(samples)
         {
-            // Transcription goes on from memory; only recovery after a
-            // crash would miss what follows.
-            warn!("[{}] {:?} spool failed: {e}", self.id, self.stream);
-            self.spool = None;
-            self.send(Msg::Failed {
-                code: "SPOOL_FAILED",
-                detail: spool_failed_detail(&e),
-            });
+            self.spool_failed(&e);
         }
         let t0 = self.position;
         self.position += samples.len() as u64;
@@ -839,18 +859,43 @@ impl<S: SpeechScorer> Capture<S> {
         });
     }
 
+    /// Transcription goes on from memory; only recovery after a crash would
+    /// miss what follows.
+    fn spool_failed(&mut self, e: &SpoolError) {
+        warn!("[{}] {:?} spool failed: {e}", self.id, self.stream);
+        self.spool = None;
+        self.send(Msg::Failed {
+            code: "SPOOL_FAILED",
+            detail: spool_failed_detail(e),
+        });
+    }
+
     fn send_chunks(&mut self, chunks: Vec<crate::chunker::Chunk>) {
         self.report_degraded();
+        // Every sample of a chunk is readable from the spool before the
+        // chunk is sent, so the controller can drop it from memory.
+        if !chunks.is_empty()
+            && let Some(spool) = &mut self.spool
+            && let Err(e) = spool.flush()
+        {
+            self.spool_failed(&e);
+        }
+        let spooled = self.replay || self.spool.is_some();
         for chunk in chunks {
             if self.bounded {
                 self.gauge
                     .wait_until_below(RECOVERY_QUEUE_SAMPLES, &self.stop);
             }
             self.gauge.add(chunk.samples.len());
+            let audio = if spooled {
+                ChunkAudio::Spooled(chunk.samples.len())
+            } else {
+                ChunkAudio::Held(chunk.samples)
+            };
             self.send(Msg::Chunk {
                 stream: self.stream,
                 t0: self.origin + chunk.t0_samples,
-                samples: chunk.samples,
+                audio,
             });
         }
         // After the chunks, so the controller never sees a watermark past a
@@ -892,7 +937,26 @@ impl<S: SpeechScorer> Capture<S> {
 
 struct Queued {
     t0: u64,
-    samples: Vec<f32>,
+    audio: ChunkAudio,
+}
+
+/// Where a chunk's audio waits for the engine.
+enum ChunkAudio {
+    /// This many samples in the stream's spool WAV from the chunk's start
+    /// on (flushed before the chunk was sent): read back only when the
+    /// chunk goes to the engine, so a backlog costs no memory.
+    Spooled(usize),
+    /// The spool failed, so it may not hold the chunk: kept in memory.
+    Held(Vec<f32>),
+}
+
+impl ChunkAudio {
+    fn len(&self) -> usize {
+        match self {
+            Self::Spooled(len) => *len,
+            Self::Held(samples) => samples.len(),
+        }
+    }
 }
 
 /// One stream's samples sent by its capture thread and not yet handed to
@@ -949,6 +1013,8 @@ struct StreamState {
     queue: VecDeque<Queued>,
     /// Counts `queue` and the chunks on their way to it.
     gauge: Arc<QueueGauge>,
+    /// The stream's spool WAV, where [`ChunkAudio::Spooled`] chunks are.
+    spool: PathBuf,
     /// The chunker's watermark (or, once ended, the stream's length).
     chunked_to: u64,
     ended: bool,
@@ -961,11 +1027,12 @@ struct StreamState {
 
 impl StreamState {
     /// A stream whose audio before `origin` is already transcribed.
-    fn new(stream: Stream, origin: u64, gauge: Arc<QueueGauge>) -> Self {
+    fn new(stream: Stream, origin: u64, gauge: Arc<QueueGauge>, spool: PathBuf) -> Self {
         Self {
             stream,
             queue: VecDeque::new(),
             gauge,
+            spool,
             chunked_to: origin,
             ended: false,
             lost: false,
@@ -997,6 +1064,9 @@ struct Controller {
     id: String,
     /// The backlog in samples, for [`Session::backlog_seconds`].
     backlog: Arc<AtomicU64>,
+    /// Most queued audio held in memory at once, in samples (logged at the
+    /// end; tests read it).
+    resident_peak: Arc<AtomicU64>,
     started_at: DateTime<FixedOffset>,
     /// Taken when the directory is removed.
     dir: Option<SessionDir>,
@@ -1008,6 +1078,11 @@ struct Controller {
     /// Submission counter: ties in start time keep submission order.
     seq: u64,
     engine_failed: bool,
+    /// A queued chunk could not be read back from the spool (see
+    /// [`Self::unreadable`]); implies `engine_failed`.
+    spool_unreadable: bool,
+    /// Samples of [`ChunkAudio::Held`] chunks in the queues.
+    resident: usize,
     /// The last write failed (an error event was sent for it).
     write_failing: bool,
     finishing: bool,
@@ -1127,18 +1202,19 @@ impl Controller {
 
     fn handle(&mut self, msg: Msg) {
         match msg {
-            Msg::Chunk {
-                stream,
-                t0,
-                samples,
-            } => {
+            Msg::Chunk { stream, t0, audio } => {
                 if let Some(i) = self.index(stream) {
                     let state = &mut self.streams[i];
                     // The chunker cut here, so it is chunked up to the end,
                     // even before its watermark message arrives.
-                    let end = t0 + samples.len() as u64;
+                    let end = t0 + audio.len() as u64;
                     state.chunked_to = state.chunked_to.max(end);
-                    state.queue.push_back(Queued { t0, samples });
+                    if let ChunkAudio::Held(samples) = &audio {
+                        self.resident += samples.len();
+                        self.resident_peak
+                            .fetch_max(self.resident as u64, Ordering::Relaxed);
+                    }
+                    state.queue.push_back(Queued { t0, audio });
                 }
             }
             Msg::Chunked { stream, to } => {
@@ -1312,24 +1388,53 @@ impl Controller {
     }
 
     fn transcribe(&mut self, i: usize) {
+        let Some(front) = self.streams[i].queue.front() else {
+            return;
+        };
+        let (t0, len) = (front.t0, front.audio.len());
+        let spooled = matches!(front.audio, ChunkAudio::Spooled(_));
+        // Read before the chunk leaves the queue: if the spool fails it
+        // stays there, and the checkpoint never moves past it.
+        let read = if spooled {
+            match WavSource::read_span(&self.streams[i].spool, t0, len) {
+                Ok(samples) => Some(samples),
+                Err(e) => {
+                    self.unreadable(i, t0, &e);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let Some(chunk) = self.streams[i].queue.pop_front() else {
             return;
         };
-        self.streams[i].gauge.sub(chunk.samples.len());
-        let result = self.engine.transcribe(&chunk.samples).or_else(|e| {
-            warn!("[{}] engine failed, retrying the chunk once: {e}", self.id);
-            self.engine.transcribe(&chunk.samples)
-        });
-        match result {
+        self.streams[i].gauge.sub(len);
+        if !spooled {
+            self.resident -= len;
+        }
+        let samples = match (&read, &chunk.audio) {
+            (Some(read), _) => read.as_slice(),
+            (None, ChunkAudio::Held(held)) => held.as_slice(),
+            // Read above.
+            (None, ChunkAudio::Spooled(_)) => &[],
+        };
+        // No retry here: the engine owns the SDD's "one reload attempt, then
+        // ENGINE_FAILED" (the native engine reloads and runs once more), so
+        // an error is final for this session.
+        match self.engine.transcribe(samples) {
             Ok(transcription) => {
-                let end = chunk.t0 + chunk.samples.len() as u64;
-                self.submit(i, chunk.t0, end, transcription);
+                let end = t0 + len as u64;
+                self.submit(i, t0, end, transcription);
             }
             Err(e) => {
-                error!("[{}] engine failed again; capture continues: {e}", self.id);
+                error!("[{}] engine failed; capture continues: {e}", self.id);
                 // Back in front: the chunk is not lost, the session stays
                 // recoverable from it.
-                self.streams[i].gauge.add(chunk.samples.len());
+                self.streams[i].gauge.add(len);
+                if !spooled {
+                    self.resident += len;
+                }
                 self.streams[i].queue.push_front(chunk);
                 self.mark_engine_failed();
                 self.emit(Event::Notice {
@@ -1338,6 +1443,30 @@ impl Controller {
                 });
             }
         }
+    }
+
+    /// A queued chunk's audio could not be read back from the spool (the
+    /// file was removed or damaged under the session). Like a failed
+    /// engine: the chunk stays queued (the checkpoint does not pass it),
+    /// transcription stops, capture goes on, the user is told with
+    /// `ENGINE_FAILED` (its next step, "stop now and finish later", fits)
+    /// and the session ends with [`SessionError::SpoolUnreadable`], kept
+    /// for recovery (or discard).
+    fn unreadable(&mut self, i: usize, t0: u64, e: &SourceError) {
+        let stream = self.streams[i].stream;
+        error!(
+            "[{}] {stream:?} chunk at sample {t0} could not be read back from the spool; transcription stops: {e}",
+            self.id
+        );
+        self.spool_unreadable = true;
+        self.mark_engine_failed();
+        self.emit(Event::Notice {
+            code: NoticeCode::EngineFailed,
+            detail: Some(format!(
+                "{stream:?} audio from {} could not be read back from the spool for transcription: {e}",
+                at_sample(self.started_at, t0).format("%H:%M:%S")
+            )),
+        });
     }
 
     fn submit(&mut self, i: usize, t0: u64, end: u64, transcription: Transcription) {
@@ -1481,9 +1610,17 @@ impl Controller {
     }
 
     fn finish(mut self) -> Result<FinishStatus, SessionError> {
+        debug!(
+            "[{}] most queued audio held in memory: {:.1} s",
+            self.id,
+            self.resident_peak.load(Ordering::Relaxed) as f64 / SAMPLE_RATE as f64
+        );
         // Reported by `lose` when it happened.
         if let Some(lost) = self.streams.iter().find(|s| s.lost) {
             return Err(SessionError::CaptureFailed(lost.stream));
+        }
+        if self.spool_unreadable {
+            return Err(SessionError::SpoolUnreadable);
         }
         if self.engine_failed {
             return Err(SessionError::EngineFailed);
@@ -1582,6 +1719,9 @@ fn stream_name(stream: Stream) -> &'static str {
         Stream::Them => "them",
     }
 }
+
+#[cfg(test)]
+mod queue_tests;
 
 #[cfg(test)]
 mod gauge_tests {

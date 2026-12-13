@@ -2,6 +2,7 @@
 //! stdin, events on stdout, with the hidden test seams (WAV sources, energy
 //! VAD, scripted engine, fake model server). Every read has a timeout.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -283,6 +284,28 @@ fn backlog_of(e: &Event) -> f64 {
     }
 }
 
+/// Asks for `status` until the phase it reports satisfies `want`, polling
+/// instead of sleeping a guessed time; fails after [`TIMEOUT`]. Returns
+/// every event seen, the matching phase last.
+fn status_until(rec: &mut Recorder, want: impl Fn(&Event) -> bool) -> Vec<Event> {
+    let deadline = Instant::now() + TIMEOUT;
+    let mut events = Vec::new();
+    loop {
+        rec.send(&protocol::Command::Status);
+        let answer = rec.until(|e| phase_of(e).is_some());
+        let done = answer.last().is_some_and(&want);
+        events.extend(answer);
+        if done {
+            return events;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "status never matched within {TIMEOUT:?}: {events:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn error_code(e: &Event) -> Option<&str> {
     match e {
         Event::Error { code, .. } => Some(code),
@@ -469,9 +492,7 @@ fn a_failed_download_keeps_capturing_and_retry_transcribes_the_backlog_in_order(
     ));
     // Capture goes on, nothing is transcribed: the backlog grows (Me's
     // first chunk, 0.1 s on, is queued).
-    thread::sleep(Duration::from_millis(4500));
-    rec.send(&protocol::Command::Status);
-    let gated = rec.until(|e| phase_of(e).is_some());
+    let gated = status_until(&mut rec, |e| backlog_of(e) >= 1.5);
     assert!(texts(&gated).is_empty(), "{gated:?}");
     assert!(
         !gated.iter().any(|e| matches!(e, Event::Notice { .. })),
@@ -479,25 +500,12 @@ fn a_failed_download_keeps_capturing_and_retry_transcribes_the_backlog_in_order(
     );
     let status = gated.last().expect("phase");
     assert_eq!(phase_of(status), Some(Phase::Downloading));
-    assert!(backlog_of(status) >= 1.5, "{status:?}");
 
     server.ok.store(true, Ordering::SeqCst);
     rec.send(&protocol::Command::Retry);
     let mut events = rec.until(|e| matches!(e, Event::Line { text, .. } if text == "second"));
     // The backlog is transcribed: back to (nearly) nothing.
-    let mut drained = false;
-    for _ in 0..10 {
-        rec.send(&protocol::Command::Status);
-        let answer = rec.until(|e| phase_of(e).is_some());
-        let backlog = backlog_of(answer.last().expect("phase"));
-        events.extend(answer);
-        if backlog < 1.0 {
-            drained = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    assert!(drained, "{events:?}");
+    events.extend(status_until(&mut rec, |e| backlog_of(e) < 1.0));
     events.extend(rec.until(is_finished));
 
     assert_eq!(rec.wait_exit(), 0);
@@ -943,8 +951,18 @@ fn stop_during_a_download_lets_it_finish_and_transcribes_the_backlog() {
     assert!(is_hello(&rec.next()));
     rec.send(&f.start("s1", &f.transcript(), "test-model"));
     let mut events = rec.until(|e| matches!(e, Event::Download { received, .. } if *received > 0));
-    // Me's first chunk (0.5–2 s) is queued by then.
-    thread::sleep(Duration::from_millis(2200));
+    // Stop once Me's speech (0.5–2 s) is captured: its level rose and fell
+    // back to silence. Its chunk is still open (a short chunk closes after
+    // 2 s of silence), so the stop cuts it and it is the backlog.
+    let spoke = Cell::new(false);
+    events.extend(rec.until(|e| match e {
+        Event::Level { me, .. } if *me > 0.0 => {
+            spoke.set(true);
+            false
+        }
+        Event::Level { .. } => spoke.get(),
+        _ => false,
+    }));
 
     rec.send(&protocol::Command::Stop);
     events.extend(rec.until(is_finished));
@@ -964,7 +982,7 @@ fn stop_during_a_download_lets_it_finish_and_transcribes_the_backlog() {
         !events.iter().any(|e| matches!(e, Event::Notice { .. })),
         "{events:?}"
     );
-    // Stopped at ~2.2 s: Me's first chunk is the backlog.
+    // Stopped after Me's speech: its chunk is the backlog.
     assert_eq!(texts(&events), vec![(Stream::Me, "first".to_owned())]);
     assert!(f.contents().contains("status: done\n"));
     assert_eq!(fs::read(f.path("models/m.gguf")).expect("model"), content);
@@ -1054,12 +1072,9 @@ fn a_failing_engine_keeps_capturing_and_stop_fails_the_session_and_keeps_it() {
         "{events:?}"
     );
     // Capture goes on: the session still answers and the backlog grows.
-    thread::sleep(Duration::from_millis(2000));
-    rec.send(&protocol::Command::Status);
-    let status = rec.until(|e| phase_of(e).is_some());
+    let status = status_until(&mut rec, |e| backlog_of(e) >= 1.5);
     let phase = status.last().expect("phase");
     assert_eq!(phase_of(phase), Some(Phase::Transcribing));
-    assert!(backlog_of(phase) >= 1.5, "{phase:?}");
     events.extend(status);
 
     rec.send(&protocol::Command::Stop);

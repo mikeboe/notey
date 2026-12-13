@@ -98,6 +98,27 @@ fn an_offset_past_the_end_yields_nothing() {
 }
 
 #[test]
+fn read_span_reads_exactly_the_span_or_fails_past_the_end() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = write_pcm16(&dir, "me.wav", 16_000, 1, &[1, 2, 3, 4, 5]);
+    let span = WavSource::read_span(&path, 1, 3).expect("in the file");
+    let want: Vec<f32> = [2_i16, 3, 4]
+        .iter()
+        .map(|&s| f32::from(s) / 32768.0)
+        .collect();
+    assert_eq!(span, want);
+    assert!(WavSource::read_span(&path, 5, 0).expect("empty").is_empty());
+    assert!(matches!(
+        WavSource::read_span(&path, 3, 3),
+        Err(SourceError::Short { len: 5, end: 6, .. })
+    ));
+    assert!(matches!(
+        WavSource::read_span(&path, 9, 1),
+        Err(SourceError::Short { .. })
+    ));
+}
+
+#[test]
 fn other_formats_are_rejected() {
     let dir = tempfile::tempdir().expect("temp dir");
     let rate = write_pcm16(&dir, "44k.wav", 44_100, 1, &[0; 10]);

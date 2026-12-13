@@ -76,6 +76,35 @@ impl WavSource {
         })
     }
 
+    /// Reads the `len` samples from sample `t0` on, as [`Self::next_frames`]
+    /// delivers them: how the session reads a queued chunk back from its
+    /// spool. Fails if the file (as far as its header says) ends earlier.
+    pub fn read_span(path: &Path, t0: u64, len: usize) -> Result<Vec<f32>, SourceError> {
+        // The stream does not matter for reading.
+        let mut source = Self::open_at(path, Stream::Me, t0)?;
+        let end = t0.saturating_add(len as u64);
+        if source.position != t0 || source.len < end {
+            return Err(SourceError::Short {
+                path: path.to_owned(),
+                len: source.len,
+                end,
+            });
+        }
+        let samples: Result<Vec<f32>, hound::Error> = match source.format {
+            SampleFormat::Int => source
+                .reader
+                .samples::<i16>()
+                .take(len)
+                .map(|s| s.map(|s| f32::from(s) / 32768.0))
+                .collect(),
+            SampleFormat::Float => source.reader.samples::<f32>().take(len).collect(),
+        };
+        samples.map_err(|source| SourceError::Wav {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
     /// Delivers in real time instead of as fast as possible (for manual
     /// testing against the live pipeline).
     #[must_use]

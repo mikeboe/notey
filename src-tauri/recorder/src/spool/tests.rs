@@ -156,6 +156,22 @@ fn a_crashed_spool_is_still_readable_up_to_the_last_tenth_of_a_second() {
 }
 
 #[test]
+fn after_flush_a_reader_sees_every_sample_appended() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    let mut spool = dir.spool(Stream::Me).expect("spool");
+    spool.append(&[0.25; 1600]).expect("append"); // flushed on its own
+    spool.append(&[0.5; 10]).expect("append"); // not yet
+    spool.flush().expect("flush");
+
+    let (_, samples) = read_wav(&dir.path().join("me.wav"));
+    assert_eq!(samples.len(), 1610);
+    assert_eq!(samples[1609], 16384);
+    spool.append(&[0.5; 5]).expect("append after a flush");
+    assert_eq!(spool.finalize().expect("finalize"), 1615);
+}
+
+#[test]
 fn remove_deletes_the_whole_session_dir() {
     let root = tempfile::tempdir().expect("temp dir");
     let dir = SessionDir::create(root.path(), "s1").expect("create");

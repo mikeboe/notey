@@ -27,7 +27,7 @@ use notey_recorder::sidecar::Options;
 use notey_recorder::sidecar::factory::{
     EngineMode, SourceFactory, SystemSources, TestThem, VadMode, WavSources,
 };
-use notey_recorder::sidecar::model::ModelSource;
+use notey_recorder::sidecar::model::{LOAD_TIMEOUT, ModelSource};
 
 pub const USAGE: &str = "usage: notey-recorder                          speak the protocol on stdin/stdout\n       notey-recorder models --dir <modelsDir>  print the model list as JSON";
 
@@ -103,6 +103,7 @@ impl ProtocolArgs {
                 base_url: self.model_base_url,
             },
             stdout_noise: self.stdout_noise,
+            load_timeout: LOAD_TIMEOUT,
         })
     }
 }

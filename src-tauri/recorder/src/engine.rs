@@ -9,10 +9,11 @@
 //! engine at all; while it is [`Availability::Pending`] chunks just queue up
 //! (no call, so no failure counted towards `ENGINE_FAILED`). [`gate`] makes
 //! such an engine: the sidecar hands the [`GatedEngine`] to the session and
-//! [`EngineGate::open`]s it with the real engine once the model is there.
-//! The native engine is pending in turn while its model loads (see
-//! [`DeferredEngine`](crate::native_engine::DeferredEngine)), and
-//! [`Availability::Failed`] when loading failed.
+//! [`EngineGate::open`]s it with the real engine once the model is
+//! downloaded and loaded (the load runs on the sidecar's model thread, so
+//! the gated engine stays pending meanwhile), or [`EngineGate::fail`]s it
+//! when loading failed or timed out: the engine is then
+//! [`Availability::Failed`].
 
 use std::collections::VecDeque;
 use std::mem;
@@ -71,6 +72,8 @@ enum Slot {
     Taken,
     /// Given up on.
     Closed,
+    /// The engine could not be made (its model did not load): this detail.
+    Failed(String),
 }
 
 /// Sets the engine of the [`GatedEngine`] made with it by [`gate`].
@@ -104,12 +107,25 @@ impl EngineGate {
     }
 
     /// Gives up: a still pending engine becomes
-    /// [`Availability::Unavailable`]. Ignored once opened.
+    /// [`Availability::Unavailable`]. Ignored once opened, closed or failed.
     pub fn close(&self) {
         let mut slot = lock(&self.0);
         if matches!(*slot, Slot::Pending) {
             *slot = Slot::Closed;
         }
+    }
+
+    /// The engine could not be made: a still pending engine becomes
+    /// [`Availability::Failed`] with `detail`, which the session reports
+    /// with `ENGINE_FAILED`. Ignored once opened, closed or failed; returns
+    /// whether it applied.
+    pub fn fail(&self, detail: String) -> bool {
+        let mut slot = lock(&self.0);
+        if !matches!(*slot, Slot::Pending) {
+            return false;
+        }
+        *slot = Slot::Failed(detail);
+        true
     }
 }
 
@@ -147,6 +163,10 @@ impl SpeechEngine for GatedEngine {
             Slot::Pending => {
                 *slot = Slot::Pending;
                 Availability::Pending
+            }
+            Slot::Failed(detail) => {
+                *slot = Slot::Failed(detail.clone());
+                Availability::Failed(detail)
             }
             Slot::Closed | Slot::Taken => {
                 *slot = Slot::Closed;
@@ -244,6 +264,28 @@ mod tests {
         gate.open(Box::new(ScriptedEngine::new(["eins"])));
         assert_eq!(engine.availability(), Availability::Unavailable);
         assert!(engine.transcribe(&[]).is_err());
+    }
+
+    #[test]
+    fn a_failed_gate_is_failed_for_good_with_its_detail() {
+        let (gate, mut engine) = gate();
+        assert!(gate.fail("loading timed out".to_owned()), "applied");
+        let failed = Availability::Failed("loading timed out".to_owned());
+        assert_eq!(engine.availability(), failed);
+        // A load that ends late changes nothing.
+        gate.open(Box::new(ScriptedEngine::new(["late"])));
+        gate.close();
+        assert_eq!(engine.availability(), failed);
+        assert!(engine.transcribe(&[]).is_err());
+    }
+
+    #[test]
+    fn failing_an_opened_gate_changes_nothing() {
+        let (gate, mut engine) = gate();
+        gate.open(Box::new(ScriptedEngine::new(["eins"])));
+        assert!(!gate.fail("too late".to_owned()), "ignored");
+        assert_eq!(engine.availability(), Availability::Ready);
+        assert_eq!(engine.transcribe(&[]).expect("text").text, "eins");
     }
 
     #[test]

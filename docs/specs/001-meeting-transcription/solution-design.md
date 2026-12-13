@@ -409,6 +409,8 @@ transcription://error     {code, detail?, sessionId, transcriptPath}   # fatal s
 transcription://discarded {sessionId}                                # after a successful transcription_discard; every window drops that session's ended bar and recovery offer
 ```
 
+The event payloads and the `transcription_start` / `transcription_status` / `transcription_confirm_quit` shapes are pinned by the golden fixture `src-tauri/src/transcription/fixtures/wire.json` (checked by `wire_tests.rs` against the backend's serialization; the frontend reads the same file). Changing a key means regenerating it on purpose and updating both sides.
+
 **Sidecar protocol (Notey backend ↔ notey-recorder, JSON lines)**
 ```yaml
 transport: commands on the sidecar's stdin; events on a dedicated protocol fd (stdout duplicated at startup, then fd 1 redirected to stderr so native ggml output cannot corrupt the protocol); stderr → Notey log
@@ -450,6 +452,7 @@ ENTITY: Session (NEW, sidecar, session.json)
 
 ENTITY: Chunk (NEW, in memory)
   FIELDS: stream: Me|Them; t0: wall-clock time of first sample; samples: Vec<f32> (16 kHz)
+  QUEUED: while it waits for the engine a chunk keeps only its span (t0, length) in the stream's spool WAV, flushed before the chunk is queued; its samples are read back when it goes to the engine (held in memory only if the spool failed). A read-back that fails is handled like an engine failure: the chunk stays queued, transcription stops, `notice ENGINE_FAILED` (detail names the unreadable audio), and the session ends with `error SESSION_FAILED`, kept for recovery or discard
 
 ENTITY: TranscriptLine (NEW)
   FIELDS: stream; t0; text
@@ -603,7 +606,7 @@ sequenceDiagram
 - **Mic permission denied** (AVAudioEngine start fails / authorization status denied): sidecar emits `error MIC_DENIED` before `started`, deletes the session, exits; UI shows how to grant it (System Settings → Privacy & Security → Microphone). The transcript file is not created.
 - **System audio silent**: macOS delivers zeros instead of an error when the permission is missing. If the *Them* stream has delivered only exact-zero samples for 60 s while *Me* has detected speech, the system source is rebuilt once (tap + aggregate); if it is still exact zeros for another 60 s with *Me* speech, emit `notice SYSTEM_AUDIO_SILENT` once per session (a failed rebuild ends *Them* with `SOURCE_FAILED` instead; detection is off in recovery and single-stream sessions): "No system audio received — if others are speaking, allow Notey under Screen & System Audio Recording". Transcription continues with *Me*.
 - **Model missing**: phase `downloading`; capture and spooling continue; the backlog is transcribed after verification. Download failure (network, sha mismatch): the sidecar retries 3× with backoff, then emits `notice DOWNLOAD_FAILED` and waits; the transcription bar offers *Retry* (→ `transcription_retry_download` → sidecar `retry`) and *Stop*. Captured audio is kept either way. *Stop* while the download is still running keeps downloading and finishes after the backlog is transcribed; *Stop* after DOWNLOAD_FAILED ends with `error SESSION_FAILED` and the session stays recoverable. A download makes at most two full passes (a hash mismatch from byte 0 is final); retries reset only when the partial file reaches a new maximum length.
-- **Engine failure** (load error, run error): one reload attempt; then `notice ENGINE_FAILED`; capture continues so the session is recoverable later.
+- **Engine failure** (load error, run error): one reload attempt; then `notice ENGINE_FAILED`; capture continues so the session is recoverable later. For a run error the engine owns this rule (a failing chunk runs twice with one reload in between); the session controller never retries a chunk on top of it. For a load error the sidecar's model thread loads once more, then fails the session's engine gate; a load still running after 180 s fails the gate from the protocol loop's tick, so a `stop` during a hung load ends within that bound.
 - **Sidecar dies** (exit without `finished`): supervisor emits `notice INTERRUPTED` with action *Finish transcription* (→ `transcription_recover`), clears the running state.
 - **Session could not finish** (`error SESSION_FAILED`, exit 1 — stop after DOWNLOAD_FAILED, after ENGINE_FAILED, or a capture/write failure at finish): not shown as a crash; the bar says "Transcription ended before it could finish — audio kept" with *Finish transcription* (→ `transcription_recover`) and *Discard*; state cleared. The session stays in the pending list.
 - **Device change**: mic: AVAudioEngineConfigurationChange → rebuild engine with voice processing; system: default-output change → rebuild tap + aggregate. Gap produces no line.
@@ -759,7 +762,7 @@ stateDiagram-v2
 
 - [x] ADR-7 New dependencies
   - Sidecar: `transcribe-cpp` 0.6 (feature `metal`; CPU on other platforms for tests), `objc2`, `objc2-core-audio`, `objc2-core-audio-types`, `objc2-avf-audio`, `objc2-foundation`, `block2`, `hound` (WAV), `rubato` (resample 48 kHz → 16 kHz), `reqwest` (blocking, rustls) + `sha2` (download), `serde`/`serde_json`, `uuid`, `chrono`, `anyhow`, `log`/`env_logger`, `libc` (fd duplication, `_exit`, flock, sleep clocks — already named by the plan). As built: `thiserror` instead of `anyhow`, no `uuid`/`env_logger` (ids from Notey, tiny stderr logger); reqwest's `rustls` feature brings the aws-lc-rs provider. Silero VAD GGUF (≈1.2 MB, MIT) vendored as a resource.
-  - Notey: only the internal `notey-recorder-protocol` crate (spawns with `std::process`); frontend: none.
+  - Notey: the internal `notey-recorder-protocol` crate (spawns with `std::process`), plus direct `uuid` (v4 session ids) and `chrono` (`startedAt` with the local offset), both already in the lockfile (`uuid` through tauri-utils, `chrono` through the protocol crate), so no new crate enters the build; `hound` as a dev-dependency (spool WAV fixtures in tests); frontend: none.
   - Rationale: objc2 crates cover every needed Apple API (verified on docs.rs); `cidre` is the alternative (used by Hyprnote) but is a large single-author crate
   - Trade-offs: objc2 tap APIs are less battle-tested than Swift; fallback is a Swift capture helper behind seam S2
   - User confirmed: Yes (2026-12-12)
@@ -855,7 +858,7 @@ stateDiagram-v2
 - ggml writes to stdout: duplicate stdout to the protocol fd first, then redirect fd 1 to stderr, before any engine call.
 - Set `GGML_METAL_NO_RESIDENCY=1` before Metal initialises; exit the sidecar with `_exit` after `finished` to avoid ggml-metal teardown asserts.
 - Metal weights are memory-mapped: never write to a model file while loaded; download to `.part` and rename.
-- First Metal open compiles shaders (~15 s); load the model in parallel with capture start, never on the protocol thread.
+- First Metal open compiles shaders (~15 s); load the model in parallel with capture start, never on the protocol thread (it loads on the sidecar's model thread, after the download; the session's gated engine stays pending until then).
 - Process tap teardown order: stop IO proc → destroy IO proc → destroy aggregate device → destroy tap. Exclude both Notey's and the sidecar's process objects from the tap.
 - Voice-processing input has an unusual channel layout: tap with the input node's own output format and downmix.
 - AVAudioEngine needs a run loop / its own thread; Core Audio IO procs run on real-time threads — no allocation or locks there; hand frames to a ring buffer.

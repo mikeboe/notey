@@ -18,6 +18,8 @@ mod quit;
 mod supervisor;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_tests;
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -50,6 +52,11 @@ const MIN_MACOS: (u32, u32) = (14, 4);
 
 /// Sent to the window that shows the quit dialog.
 const QUIT_REQUESTED: &str = "transcription://quit-requested";
+
+/// The [`QUIT_REQUESTED`] payload: nothing to say but the request itself.
+fn quit_requested_payload() -> serde_json::Value {
+    serde_json::json!({})
+}
 
 /// Broadcasts to all windows.
 struct TauriSink(AppHandle);
@@ -159,7 +166,7 @@ fn handle_quit_request(app: &AppHandle, windows: &[&str]) -> bool {
             // `Ok` only means the event was queued: a window whose listener
             // is not mounted (yet, or after a reload) misses it. The next ⌘Q
             // re-sends it to the same window (see `QuitGate::request`).
-            if let Err(e) = app.emit_to(window.as_str(), QUIT_REQUESTED, serde_json::json!({})) {
+            if let Err(e) = app.emit_to(window.as_str(), QUIT_REQUESTED, quit_requested_payload()) {
                 // Nobody will answer: quit the safe way instead.
                 eprintln!("notey: cannot ask {window} about quitting: {e}");
                 state.quit().window_destroyed(&window);

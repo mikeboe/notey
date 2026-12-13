@@ -350,6 +350,19 @@ impl SpoolWriter {
         Ok(())
     }
 
+    /// Brings the header up to date and hands everything appended so far to
+    /// the OS, so a reader of the file sees all of it (the session reads
+    /// queued chunks back from the spool).
+    pub fn flush(&mut self) -> Result<(), SpoolError> {
+        if self.unflushed > 0 {
+            self.writer
+                .flush()
+                .map_err(|source| self.wav_error(source))?;
+            self.unflushed = 0;
+        }
+        Ok(())
+    }
+
     /// Writes the final header and closes the file. Returns the samples
     /// written.
     pub fn finalize(self) -> Result<u64, SpoolError> {

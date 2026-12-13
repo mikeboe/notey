@@ -175,17 +175,38 @@ pub enum EngineMode {
     Scripted(Option<Vec<String>>),
     /// `--test-engine failing`: every call fails.
     Failing,
+    /// Unit tests: loading never ends, like a native load hung in Metal
+    /// setup; the model path is recorded in [`HUNG_LOADS`].
+    #[cfg(test)]
+    HangingLoad,
 }
 
+/// The model paths of the loads [`EngineMode::HangingLoad`] hangs in.
+#[cfg(test)]
+pub(super) static HUNG_LOADS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 impl EngineMode {
-    /// The engine for the model at `model` (ignored by the fakes).
-    pub(super) fn engine(&self, model: PathBuf) -> Box<dyn SpeechEngine> {
-        match self {
-            Self::Native => Box::new(TranscribeCppEngine::spawn_load(model)),
+    /// Loads the engine for the model at `model` (ignored by the fakes).
+    /// Blocks: the native model may take up to the load timeout (SDD S3:
+    /// 180 s on the first Metal use), so the sidecar calls it on the model
+    /// thread.
+    pub(super) fn load(&self, model: &Path) -> Result<Box<dyn SpeechEngine>, EngineError> {
+        Ok(match self {
+            Self::Native => Box::new(TranscribeCppEngine::load(model)?),
             Self::Scripted(Some(texts)) => Box::new(ScriptedEngine::new(texts.clone())),
             Self::Scripted(None) => Box::new(CountingEngine(0)),
             Self::Failing => Box::new(FailingEngine),
-        }
+            #[cfg(test)]
+            Self::HangingLoad => {
+                HUNG_LOADS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(model.to_owned());
+                loop {
+                    std::thread::park();
+                }
+            }
+        })
     }
 }
 

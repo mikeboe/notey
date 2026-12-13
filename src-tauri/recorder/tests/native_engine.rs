@@ -41,10 +41,10 @@ fn real_model_transcribes_german_and_english_without_a_hint() {
         .expect("set NOTEY_TEST_MODEL to a transcribe-cpp GGUF (e.g. Cohere Transcribe 2 Nano)");
     let scratch = tempfile::tempdir().expect("tempdir");
 
-    // Loads in the background, like a session would.
+    // Loads like the sidecar's model thread does.
     let start = Instant::now();
-    let mut engine = TranscribeCppEngine::spawn_load(model);
-    println!("spawn_load returned after {:?}", start.elapsed());
+    let mut engine = TranscribeCppEngine::load(model).expect("the model loads");
+    println!("load took {:?}", start.elapsed());
 
     let silence = vec![0.0_f32; SAMPLE_RATE * 2];
     let out = engine.transcribe(&silence).expect("silence run");

@@ -44,6 +44,10 @@ pub enum SourceError {
     },
     #[error("{} is {detail}; expected 16 kHz mono PCM16 or f32", path.display())]
     Format { path: PathBuf, detail: String },
+    /// A span read back from a spool ([`WavSource::read_span`]) runs past
+    /// the end of the file.
+    #[error("{} holds {len} samples, short of the span ending at {end}", path.display())]
+    Short { path: PathBuf, len: u64, end: u64 },
     /// The device or tap is gone or never started (real sources, T2.x).
     #[error("audio source unavailable: {0}")]
     Unavailable(#[source] io::Error),

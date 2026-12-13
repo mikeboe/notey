@@ -1,6 +1,7 @@
 //! The real speech engine (seam S3): a transcribe-cpp model such as Cohere
-//! Transcribe 2 or its Nano variant, plus [`DeferredEngine`] to load it in the
-//! background while the session already captures.
+//! Transcribe 2 or its Nano variant. [`TranscribeCppEngine::load`] blocks;
+//! the sidecar calls it on its model thread while the session already
+//! captures (see [`crate::sidecar::model`]).
 //!
 //! # Device
 //!
@@ -23,15 +24,15 @@
 //!
 //! # Failure policy
 //!
-//! A failed run reloads the model once and retries the chunk; if that fails
-//! too the error is returned. Further engine errors are returned without
-//! another reload until a run succeeds, so the session's own retry of the
-//! chunk costs one more run, not another (possibly minutes-long Metal)
-//! reload; then the session reports `ENGINE_FAILED`. Errors about the input itself (empty, too
-//! long, invalid) are returned without a reload, since a reload cannot fix
-//! them; audio too short to transcribe yields an empty transcription.
-
-mod deferred;
+//! This engine is the one owner of the SDD's "one reload attempt, then
+//! `ENGINE_FAILED`": a failed run reloads the model once and retries the
+//! chunk; if that fails too the error is returned and the session reports
+//! `ENGINE_FAILED` without retrying (so a failing chunk runs exactly twice,
+//! with one reload). Further engine errors are returned without another
+//! (possibly minutes-long Metal) reload until a run succeeds. Errors about
+//! the input itself (empty, too long, invalid) are returned without a
+//! reload, since a reload cannot fix them; audio too short to transcribe
+//! yields an empty transcription.
 
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -39,8 +40,6 @@ use std::time::Instant;
 
 use log::{info, warn};
 use transcribe_cpp::{Backend, ErrorKind, Model, ModelOptions, RunOptions, Session};
-
-pub use deferred::DeferredEngine;
 
 use crate::engine::{EngineError, SpeechEngine, Transcription};
 
@@ -90,19 +89,11 @@ impl std::fmt::Debug for TranscribeCppEngine {
 
 impl TranscribeCppEngine {
     /// Loads the model at `path` and opens a session. Blocks: up to a few
-    /// seconds on the CPU, longer on the first Metal use (shader compile); use
-    /// [`TranscribeCppEngine::spawn_load`] to load in the background.
+    /// seconds on the CPU, longer on the first Metal use (shader compile).
     pub fn load(path: impl AsRef<Path>) -> Result<Self, EngineError> {
         let path = path.as_ref().to_path_buf();
         let session = Reloader::new(open(&path)?);
         Ok(Self { path, session })
-    }
-
-    /// Loads the model on a background thread; the returned engine's first
-    /// `transcribe` waits for it. See [`DeferredEngine`].
-    pub fn spawn_load(path: impl Into<PathBuf>) -> DeferredEngine<Self> {
-        let path = path.into();
-        DeferredEngine::spawn(move || Self::load(&path))
     }
 }
 
@@ -245,8 +236,6 @@ impl SpeechEngine for TranscribeCppEngine {
 mod tests {
     use std::cell::Cell;
     use std::fs;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -317,7 +306,7 @@ mod tests {
 
     #[test]
     fn two_consecutive_failing_calls_reload_exactly_once() {
-        // The session retries a failed chunk once: that second call must not
+        // A caller calling again after a failed reload episode must not
         // reload again (SDD: one reload attempt per failure).
         let opens = Cell::new(0);
         let mut r = Reloader::new(Fake(0));
@@ -373,20 +362,5 @@ mod tests {
         let path = dir.path().join("broken.gguf");
         fs::write(&path, b"not a gguf file").expect("write");
         assert!(TranscribeCppEngine::load(&path).is_err());
-    }
-
-    #[test]
-    fn deferred_load_of_a_missing_file_loads_once_in_the_background_and_once_more() {
-        // What `spawn_load` does, with the loads counted: the background
-        // load fails the first call, the session's retry reloads once.
-        let loads = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&loads);
-        let mut engine = DeferredEngine::spawn(move || {
-            counter.fetch_add(1, Ordering::SeqCst);
-            TranscribeCppEngine::load("/nonexistent/notey/model.gguf")
-        });
-        assert!(engine.transcribe(&[0.0; 1600]).is_err());
-        assert!(engine.transcribe(&[0.0; 1600]).is_err());
-        assert_eq!(loads.load(Ordering::SeqCst), 2);
     }
 }
