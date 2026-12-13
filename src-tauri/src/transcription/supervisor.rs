@@ -41,6 +41,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use notey_recorder_protocol::spool::{self, read_record};
+use notey_recorder_protocol::time::OffsetTime;
 use notey_recorder_protocol::{
     Command, Event, FinishStatus, NoticeCode, PROTOCOL_VERSION, Phase, decode_line, encode_line,
     is_fatal,
@@ -387,7 +388,7 @@ impl<S: EventSink> Supervisor<S> {
     /// sidecar died before `started` (also broadcast as a notice).
     pub fn start(&self, request: StartRequest) -> Result<StartResponse> {
         let session_id = uuid::Uuid::new_v4().to_string();
-        let started_at = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+        let started_at = OffsetTime::now_local().to_rfc3339_secs();
         let config = &self.inner.config;
         let command = Command::Start {
             session_id: session_id.clone(),

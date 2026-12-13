@@ -9,13 +9,13 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
 use notey_recorder::autostop::{AutoStop, FakeClock, SILENCE_TIMEOUT};
 use notey_recorder::engine::{ScriptedEngine, SpeechEngine, gate};
 use notey_recorder::protocol::{Event, FinishStatus, NoticeCode, Stream};
 use notey_recorder::session::{Session, SessionConfig, SessionError};
 use notey_recorder::source::{AudioSource, Frames, SourceError};
 use notey_recorder::vad::{SpeechScorer, VadError};
+use notey_recorder_protocol::time::OffsetTime;
 use tempfile::TempDir;
 
 const RATE: usize = 16_000;
@@ -175,7 +175,7 @@ impl Fixture {
             id: "s1".to_owned(),
             transcript_path: self.transcript(),
             source: None,
-            started_at: DateTime::parse_from_rfc3339(STARTED).expect("valid start"),
+            started_at: OffsetTime::parse_rfc3339(STARTED).expect("valid start"),
             model: "cohere-transcribe-2.0".to_owned(),
             echo_cancellation: false,
             sessions_dir: self.dir.path().join("sessions"),

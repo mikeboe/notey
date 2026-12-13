@@ -15,7 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use chrono::{DateTime, FixedOffset};
+use crate::time::OffsetTime;
 use serde::{Deserialize, Serialize};
 
 use crate::Stream;
@@ -38,7 +38,7 @@ pub struct SessionRecord {
     pub transcript_path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    pub started_at: DateTime<FixedOffset>,
+    pub started_at: OffsetTime,
     pub model: String,
     pub echo_cancellation: bool,
     pub streams: StreamRecords,
@@ -188,7 +188,7 @@ pub struct PendingSession {
     /// The session directory's name, which `recover`/`discard` address.
     pub id: String,
     pub transcript_path: PathBuf,
-    pub started_at: DateTime<FixedOffset>,
+    pub started_at: OffsetTime,
     /// Meeting time still to transcribe: the spooled audio not yet
     /// transcribed of the stream furthest behind (streams run in parallel,
     /// so they are not summed).

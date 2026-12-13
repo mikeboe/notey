@@ -51,7 +51,7 @@
 //! keeping the file's permissions), keeping the body byte for byte. A failed
 //! finish loses nothing and can be called again.
 
-use chrono::{DateTime, FixedOffset, SecondsFormat};
+use notey_recorder_protocol::time::OffsetTime;
 use notey_recorder_protocol::{FinishStatus, Stream};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -62,7 +62,7 @@ use std::path::{Path, PathBuf};
 pub struct Frontmatter {
     /// Relative link to the source note, if transcription started from one.
     pub source: Option<String>,
-    pub started: DateTime<FixedOffset>,
+    pub started: OffsetTime,
     /// Model id, e.g. `cohere-transcribe-2.0`.
     pub model: String,
 }
@@ -71,7 +71,7 @@ pub struct Frontmatter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptLine {
     pub stream: Stream,
-    pub t0: DateTime<FixedOffset>,
+    pub t0: OffsetTime,
     pub text: String,
 }
 
@@ -96,7 +96,7 @@ pub struct TranscriptWriter {
     path: PathBuf,
     frontmatter: Frontmatter,
     /// Present streams and their watermarks; a stream starts at `started`.
-    watermarks: Vec<(Stream, DateTime<FixedOffset>)>,
+    watermarks: Vec<(Stream, OffsetTime)>,
     /// Lines not yet written, sorted by `t0` (stable: ties keep arrival order).
     pending: Vec<TranscriptLine>,
     /// Set once `finish` has succeeded.
@@ -191,11 +191,7 @@ impl TranscriptWriter {
     /// the engine), or the chunker's watermark when none is outstanding —
     /// never just "audio chunked up to `t`". Watermarks never move back; a
     /// stream that is not present is ignored.
-    pub fn watermark(
-        &mut self,
-        stream: Stream,
-        t: DateTime<FixedOffset>,
-    ) -> Result<(), WriterError> {
+    pub fn watermark(&mut self, stream: Stream, t: OffsetTime) -> Result<(), WriterError> {
         self.ensure_running()?;
         if let Some((_, w)) = self.watermarks.iter_mut().find(|(s, _)| *s == stream) {
             *w = (*w).max(t);
@@ -216,11 +212,7 @@ impl TranscriptWriter {
     /// On error nothing pending is lost: call `finish` again (e.g. once the
     /// disk has space). After a successful finish, `finish` is a no-op and
     /// every other call fails with [`WriterError::Finished`].
-    pub fn finish(
-        &mut self,
-        status: FinishStatus,
-        ended: DateTime<FixedOffset>,
-    ) -> Result<(), WriterError> {
+    pub fn finish(&mut self, status: FinishStatus, ended: OffsetTime) -> Result<(), WriterError> {
         if self.finished {
             return Ok(());
         }
@@ -236,7 +228,7 @@ impl TranscriptWriter {
     /// for another stream, or for a failed append to be retried). Lines leave
     /// in start order, so every line of `stream` before it is in the file,
     /// or was dropped as empty.
-    pub fn oldest_pending(&self, stream: Stream) -> Option<DateTime<FixedOffset>> {
+    pub fn oldest_pending(&self, stream: Stream) -> Option<OffsetTime> {
         self.pending
             .iter()
             .find(|line| line.stream == stream)
@@ -316,7 +308,7 @@ impl TranscriptWriter {
     fn rewrite_frontmatter(
         &self,
         status: FinishStatus,
-        ended: DateTime<FixedOffset>,
+        ended: OffsetTime,
     ) -> Result<(), WriterError> {
         let path = &self.path;
         let current = match fs::read_to_string(path) {
@@ -421,10 +413,7 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn render_frontmatter(
-    fm: &Frontmatter,
-    finished: Option<(FinishStatus, DateTime<FixedOffset>)>,
-) -> String {
+fn render_frontmatter(fm: &Frontmatter, finished: Option<(FinishStatus, OffsetTime)>) -> String {
     let mut out = String::from("---\n");
     if let Some(source) = &fm.source {
         out.push_str(&format!("source: {}\n", yaml_quote(source)));
@@ -443,8 +432,8 @@ fn render_frontmatter(
     out
 }
 
-fn rfc3339(t: DateTime<FixedOffset>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Secs, false)
+fn rfc3339(t: OffsetTime) -> String {
+    t.to_rfc3339_secs()
 }
 
 /// `\n**[hh:mm:ss] Me:** text\n`, or `None` when the text is only whitespace.
@@ -454,10 +443,7 @@ fn render_line(line: &TranscriptLine) -> Option<String> {
         Stream::Me => "Me",
         Stream::Them => "Them",
     };
-    Some(format!(
-        "\n**[{}] {who}:** {text}\n",
-        line.t0.format("%H:%M:%S")
-    ))
+    Some(format!("\n**[{}] {who}:** {text}\n", line.t0.hms()))
 }
 
 /// A line's text as written: trimmed, whitespace runs (line breaks included)

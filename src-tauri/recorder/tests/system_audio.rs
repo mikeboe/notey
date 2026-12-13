@@ -14,12 +14,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use chrono::DateTime;
 use notey_recorder::engine::{EngineError, SpeechEngine, Transcription};
 use notey_recorder::protocol::{Event, FinishStatus, NoticeCode, Stream};
 use notey_recorder::session::{Session, SessionConfig, SessionError};
 use notey_recorder::source::{AudioSource, Frames, Rebuilds, SourceError, WavSource, ZeroSource};
 use notey_recorder::vad::{SpeechScorer, VadError};
+use notey_recorder_protocol::time::OffsetTime;
 use tempfile::TempDir;
 
 const RATE: u64 = 16_000;
@@ -208,13 +208,13 @@ impl Run {
 
     /// Start of each line of `stream`, in samples since the session start.
     fn lines(&self, stream: Stream) -> Vec<u64> {
-        let started = DateTime::parse_from_rfc3339(STARTED).expect("start");
+        let started = OffsetTime::parse_rfc3339(STARTED).expect("start");
         self.events
             .iter()
             .filter_map(|e| match e {
                 Event::Line { stream: s, t0, .. } if *s == stream => {
-                    let t0 = DateTime::parse_from_rfc3339(t0).expect("line t0");
-                    let ns = (t0 - started).num_nanoseconds().expect("in range");
+                    let t0 = OffsetTime::parse_rfc3339(t0).expect("line t0");
+                    let ns = t0.duration_since(started).as_nanos();
                     Some(u64::try_from(ns).expect("after start") * RATE / 1_000_000_000)
                 }
                 _ => None,
@@ -278,7 +278,7 @@ fn run_sources(
         id: "s1".to_owned(),
         transcript_path: dir.path().join("vault/transcripts/t.md"),
         source: None,
-        started_at: DateTime::parse_from_rfc3339(STARTED).expect("start"),
+        started_at: OffsetTime::parse_rfc3339(STARTED).expect("start"),
         model: "cohere-transcribe-2.0".to_owned(),
         echo_cancellation: true,
         sessions_dir: dir.path().join("app/sessions"),

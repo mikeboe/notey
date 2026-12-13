@@ -110,7 +110,7 @@ fn run(dir: &Path, clip: &Path, pending: bool, spool: bool) -> Run {
         id: "s1".to_owned(),
         transcript_path: transcript.clone(),
         source: None,
-        started_at: DateTime::parse_from_rfc3339("2026-12-12T14:30:00+01:00").expect("time"),
+        started_at: OffsetTime::parse_rfc3339("2026-12-12T14:30:00+01:00").expect("time"),
         model: "test".to_owned(),
         echo_cancellation: false,
         sessions_dir: dir.join("sessions"),

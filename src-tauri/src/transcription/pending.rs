@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use notey_recorder_protocol::spool::{self, Pending};
+use notey_recorder_protocol::time::OffsetTime;
 use serde::Serialize;
 
 /// One entry for the frontend. Recoverable sessions offer *Finish
@@ -56,6 +57,6 @@ pub fn list_pending(sessions_dir: &Path, running: Option<&str>) -> Vec<PendingSe
 }
 
 /// RFC 3339 with the recorded offset, as the sidecar writes it.
-pub fn rfc3339(time: &chrono::DateTime<chrono::FixedOffset>) -> String {
-    time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false)
+pub fn rfc3339(time: &OffsetTime) -> String {
+    time.to_rfc3339()
 }

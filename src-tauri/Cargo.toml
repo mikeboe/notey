@@ -32,11 +32,10 @@ tauri-plugin-dialog = "2"
 notify-debouncer-mini = "0.6"
 portable-pty = "0.9"
 # Transcription supervisor (src/transcription*): the sidecar protocol types,
-# session ids and startedAt with the local offset. All already in the
-# lockfile.
+# session ids, and startedAt with the local offset (the protocol's
+# `time::OffsetTime`). All already in the lockfile.
 notey-recorder-protocol = { path = "recorder-protocol", features = ["spool"] }
 uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 [dev-dependencies]
 tempfile = "3"

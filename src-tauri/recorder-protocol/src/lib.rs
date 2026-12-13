@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "spool")]
 pub mod spool;
+#[cfg(feature = "spool")]
+pub mod time;
 
 /// Protocol version announced in [`Event::Hello`]; Notey kills a sidecar
 /// that reports a different one.

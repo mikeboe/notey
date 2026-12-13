@@ -4,12 +4,12 @@ use tempfile::TempDir;
 
 const BOTH: &[Stream] = &[Stream::Me, Stream::Them];
 
-fn at(rfc3339: &str) -> DateTime<FixedOffset> {
-    DateTime::parse_from_rfc3339(rfc3339).expect("valid test timestamp")
+fn at(rfc3339: &str) -> OffsetTime {
+    OffsetTime::parse_rfc3339(rfc3339).expect("valid test timestamp")
 }
 
 /// 2026-12-12 at hh:mm:ss, Berlin winter time (the SDD walkthrough's clock).
-fn t(hms: &str) -> DateTime<FixedOffset> {
+fn t(hms: &str) -> OffsetTime {
     at(&format!("2026-12-12T{hms}+01:00"))
 }
 
@@ -182,8 +182,13 @@ fn a_silent_stream_never_blocks() {
         w.submit(result(Stream::Me, hms, &format!("Satz {i}")))
             .expect("submit");
         // Them stays silent; the chunker still advances its watermark.
-        w.watermark(Stream::Them, t(hms) + chrono::Duration::seconds(1))
-            .expect("watermark");
+        w.watermark(
+            Stream::Them,
+            t(hms)
+                .checked_add(jiff::SignedDuration::from_secs(1))
+                .expect("in range"),
+        )
+        .expect("watermark");
     }
     assert_eq!(
         f.contents(),

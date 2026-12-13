@@ -89,10 +89,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use chrono::{DateTime, FixedOffset, SecondsFormat, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
 use log::{debug, error, info, warn};
+use notey_recorder_protocol::time::OffsetTime;
 use notey_recorder_protocol::{Event, FinishStatus, NoticeCode, Phase, Stream};
 
 use crate::autostop::{AutoStop, SILENCE_TIMEOUT, Watch};
@@ -145,7 +146,7 @@ pub struct SessionConfig {
     /// Relative link to the source note, for the frontmatter.
     pub source: Option<String>,
     /// Wall-clock time of sample 0 of every stream.
-    pub started_at: DateTime<FixedOffset>,
+    pub started_at: OffsetTime,
     pub model: String,
     pub echo_cancellation: bool,
     /// The app's sessions directory; the session lives in `<id>/` below it.
@@ -1067,7 +1068,7 @@ struct Controller {
     /// Most queued audio held in memory at once, in samples (logged at the
     /// end; tests read it).
     resident_peak: Arc<AtomicU64>,
-    started_at: DateTime<FixedOffset>,
+    started_at: OffsetTime,
     /// Taken when the directory is removed.
     dir: Option<SessionDir>,
     record: SessionRecord,
@@ -1464,7 +1465,7 @@ impl Controller {
             code: NoticeCode::EngineFailed,
             detail: Some(format!(
                 "{stream:?} audio from {} could not be read back from the spool for transcription: {e}",
-                at_sample(self.started_at, t0).format("%H:%M:%S")
+                at_sample(self.started_at, t0).hms()
             )),
         });
     }
@@ -1530,8 +1531,7 @@ impl Controller {
         self.checkpoint();
         for (stream, line) in left {
             if let Some(text) = normalize_text(&line.text) {
-                let t0 = at_sample(self.started_at, line.t0)
-                    .to_rfc3339_opts(SecondsFormat::AutoSi, false);
+                let t0 = at_sample(self.started_at, line.t0).to_rfc3339();
                 log_line_latency(
                     &self.id,
                     stream,
@@ -1688,15 +1688,10 @@ fn spool_failed_detail(e: &SpoolError) -> String {
 /// audio (wall clock) its line was written. Logs the stream and `t0`, never
 /// the text. In a recovery the audio is old, so the delay is large: those
 /// lines carry a `recovery` tag so latency statistics can leave them out.
-fn log_line_latency(
-    id: &str,
-    stream: Stream,
-    t0: &str,
-    audio_end: DateTime<FixedOffset>,
-    recovery: bool,
-) {
-    let now = DateTime::<Utc>::from(SystemTime::now());
-    let latency = now.signed_duration_since(audio_end).num_milliseconds();
+fn log_line_latency(id: &str, stream: Stream, t0: &str, audio_end: OffsetTime, recovery: bool) {
+    let latency = Timestamp::now()
+        .duration_since(audio_end.timestamp())
+        .as_millis();
     let tag = if recovery { " (recovery)" } else { "" };
     info!(
         "[{id}] line written{tag}: stream {}, t0 {t0}, {latency} ms after the chunk's audio ended",
@@ -1705,11 +1700,11 @@ fn log_line_latency(
 }
 
 /// Wall-clock time of stream sample `samples`: `started + samples / 16 kHz`.
-fn at_sample(started: DateTime<FixedOffset>, samples: u64) -> DateTime<FixedOffset> {
+fn at_sample(started: OffsetTime, samples: u64) -> OffsetTime {
     let nanos = i64::try_from(samples.saturating_mul(NANOS_PER_SAMPLE)).unwrap_or(i64::MAX);
     // Overflows only ~292 years into a session.
     started
-        .checked_add_signed(TimeDelta::nanoseconds(nanos))
+        .checked_add(SignedDuration::from_nanos(nanos))
         .unwrap_or(started)
 }
 

@@ -80,8 +80,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
 use log::{info, warn};
+use notey_recorder_protocol::time::OffsetTime;
 use notey_recorder_protocol::{
     Command, Event, NoticeCode, PROTOCOL_VERSION, Phase, decode_line, encode_line,
 };
@@ -479,7 +479,7 @@ impl<W: Write> Loop<W> {
     fn start(&mut self, request: StartRequest) -> Result<(), (&'static str, String)> {
         check_transcript_path(&request.transcript_path)
             .map_err(|detail| ("INVALID_TRANSCRIPT_PATH", detail))?;
-        let started_at = DateTime::parse_from_rfc3339(&request.started_at)
+        let started_at = OffsetTime::parse_rfc3339(&request.started_at)
             .map_err(|e| ("INVALID_START", format!("startedAt: {e}")))?;
         let job = self.model_job(&request.models_dir, &request.model)?;
         let levels = Levels::default();

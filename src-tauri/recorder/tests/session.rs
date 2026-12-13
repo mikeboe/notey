@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, FixedOffset};
 use notey_recorder::engine::{EngineError, ScriptedEngine, SpeechEngine, Transcription};
 use notey_recorder::protocol::{Event, FinishStatus, NoticeCode, Stream};
 use notey_recorder::session::{
@@ -16,14 +15,15 @@ use notey_recorder::session::{
 };
 use notey_recorder::source::{AudioSource, Frames, SourceError, WavSource};
 use notey_recorder::vad::{SpeechScorer, VadError};
+use notey_recorder_protocol::time::OffsetTime;
 use tempfile::TempDir;
 
 const RATE: f64 = 16_000.0;
 const FRAME: usize = 512;
 const STARTED: &str = "2026-12-12T14:30:00+01:00";
 
-fn started() -> DateTime<FixedOffset> {
-    DateTime::parse_from_rfc3339(STARTED).expect("valid start")
+fn started() -> OffsetTime {
+    OffsetTime::parse_rfc3339(STARTED).expect("valid start")
 }
 
 /// Marks frames whose middle falls in a known span as speech, so chunk
@@ -197,7 +197,7 @@ fn body(contents: &str) -> &str {
     body.strip_prefix('\n').unwrap_or(body)
 }
 
-fn line_events(events: &[Event]) -> Vec<(Stream, DateTime<FixedOffset>, String)> {
+fn line_events(events: &[Event]) -> Vec<(Stream, OffsetTime, String)> {
     events
         .iter()
         .filter_map(|e| match e {
@@ -205,7 +205,7 @@ fn line_events(events: &[Event]) -> Vec<(Stream, DateTime<FixedOffset>, String)>
                 stream, t0, text, ..
             } => Some((
                 *stream,
-                DateTime::parse_from_rfc3339(t0).expect("line t0 is RFC 3339"),
+                OffsetTime::parse_rfc3339(t0).expect("line t0 is RFC 3339"),
                 text.clone(),
             )),
             _ => None,
@@ -237,8 +237,8 @@ fn wait_session(session: Session) -> Result<FinishStatus, SessionError> {
         .expect("session did not end within 10 s")
 }
 
-fn samples_since_start(t: DateTime<FixedOffset>) -> u64 {
-    let ns = (t - started()).num_nanoseconds().expect("in range");
+fn samples_since_start(t: OffsetTime) -> u64 {
+    let ns = t.duration_since(started()).as_nanos();
     u64::try_from(ns / 62_500).expect("after start")
 }
 

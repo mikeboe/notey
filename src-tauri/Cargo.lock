@@ -2330,7 +2330,6 @@ name = "notey"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "chrono",
  "hound",
  "notey-recorder-protocol",
  "notify-debouncer-mini",
@@ -2349,8 +2348,8 @@ dependencies = [
 name = "notey-recorder"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "hound",
+ "jiff",
  "libc",
  "log",
  "notey-recorder-protocol",
@@ -2367,8 +2366,8 @@ dependencies = [
 name = "notey-recorder-protocol"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "hound",
+ "jiff",
  "serde",
  "serde_json",
 ]

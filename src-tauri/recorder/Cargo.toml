@@ -16,7 +16,9 @@ name = "notey-recorder"
 path = "src/main.rs"
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+# Durations and "now" for line times; the same jiff as
+# notey-recorder-protocol's `time::OffsetTime`.
+jiff = "0.2.38"
 log = "0.4"
 thiserror = "2"
 notey-recorder-protocol = { path = "../recorder-protocol", features = ["spool"] }

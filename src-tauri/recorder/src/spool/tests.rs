@@ -1,5 +1,5 @@
 use super::*;
-use chrono::DateTime;
+use notey_recorder_protocol::time::OffsetTime;
 use std::os::unix::fs::PermissionsExt;
 
 fn mode(path: &Path) -> u32 {
@@ -11,7 +11,7 @@ fn record() -> SessionRecord {
         id: "s1".to_owned(),
         transcript_path: PathBuf::from("/vault/transcripts/t.md"),
         source: Some("../meetings/weekly.md".to_owned()),
-        started_at: DateTime::parse_from_rfc3339("2026-12-12T14:30:00+01:00").expect("time"),
+        started_at: OffsetTime::parse_rfc3339("2026-12-12T14:30:00+01:00").expect("time"),
         model: "cohere-transcribe-2.0".to_owned(),
         echo_cancellation: true,
         streams: StreamRecords {
