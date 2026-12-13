@@ -20,6 +20,7 @@ import { HistoryView } from "./HistoryView";
 import { DiffViewer } from "./DiffViewer";
 import { ConflictResolver } from "./ConflictResolver";
 import { AttachmentView } from "./AttachmentView";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { startTabDrag, useTabDrag } from "./tabDrag";
 
 function tabTitle(t: Tab) {
@@ -328,6 +329,7 @@ function GroupView({ group }: { group: Group }) {
       onFocusCapture={() => !focused && st().activateTab(group.id)}
     >
       <TabBar group={group} focused={focused} />
+      {tab?.path && (tab.kind === "note" || tab.kind === "attachment") && <Breadcrumbs path={tab.path} />}
       <div className="relative min-h-0 flex-1" data-drop-pane={group.id}>
         <ErrorBoundary key={tab?.id} label="the editor">
           {!tab ? (

@@ -2,7 +2,7 @@
 import { toast } from "sonner";
 import { fs, isTauri } from "./backend";
 import { isImagePath } from "./attachments";
-import { isMarkdown } from "./okf";
+import { findDir, isMarkdown, joinPath } from "./okf";
 import { resolveVaultLink } from "./workspace";
 import { useApp } from "./store";
 import type { OpenOptions } from "./tabs";
@@ -38,6 +38,20 @@ export async function openVaultFile(path: string, opts: OpenOptions = {}) {
   return openWithDefaultApp(path);
 }
 
+/** The folder's index.md path, when the folder has one. */
+export function folderIndex(dir: string): string | null {
+  const level = findDir(useApp.getState().tree, dir);
+  return level?.some((n) => !n.is_dir && n.name === "index.md") ? joinPath(dir, "index.md") : null;
+}
+
+/** A folder opens as its index.md (the bundle's listing of its notes and subfolders). */
+export async function openFolder(dir: string, opts: OpenOptions = {}): Promise<boolean> {
+  const index = folderIndex(dir);
+  if (!index) return false;
+  await useApp.getState().openFile(index, undefined, opts);
+  return true;
+}
+
 /** Follows a link written in `fromPath`. */
 export async function followLink(fromPath: string, href: string) {
   try {
@@ -47,6 +61,11 @@ export async function followLink(fromPath: string, href: string) {
     const root = useApp.getState().root;
     const target = root ? resolveVaultLink(root, fromPath, href) : null;
     if (!target) return;
+    // `[x](folder)` without the trailing slash: the folder's index, as for `folder/`.
+    if (findDir(useApp.getState().tree, target)) {
+      if (!(await openFolder(target))) toast.info(`/${target} has no index.md`);
+      return;
+    }
     if (root && !(await fs.exists(root, target))) return toast.info(`/${target} does not exist`);
     await openVaultFile(target);
   } catch (e) {
