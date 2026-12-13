@@ -16,6 +16,7 @@ import { isTranscriptionModel, modelChoices, transcriptionOptions, type ModelCho
 import { TRANSCRIPTION_TEXT } from "@/lib/transcriptionStrings";
 import { COMMANDS } from "./CommandPalette";
 import { TranscriptionModels } from "./TranscriptionModels";
+import { ThemeGallery } from "./ThemeGallery";
 import {
   addImportedTheme,
   allThemes,
@@ -160,7 +161,8 @@ function AppearanceSection() {
             <Label className="block font-normal leading-snug">
               VS Code themes
               <span className="mt-0.5 block text-xs text-muted-foreground">
-                Import a colour theme <code>.json</code>, e.g. from <code>~/.vscode/extensions/&lt;theme&gt;/themes/</code>.
+                Install one from Open VSX below, or import a colour theme <code>.json</code>, e.g. from{" "}
+                <code>~/.vscode/extensions/&lt;theme&gt;/themes/</code>.
               </span>
             </Label>
             <Button size="sm" variant="outline" onClick={() => file.current?.click()}>
@@ -178,6 +180,8 @@ function AppearanceSection() {
               }}
             />
           </div>
+          <ThemeGallery />
+          {imported.length > 0 && <p className="pt-1 text-xs font-medium text-muted-foreground">Installed</p>}
           {imported.map((t) => (
             <div key={t.id} className="flex items-center gap-2 text-sm">
               <span className="flex-1 truncate">{t.name}</span>
