@@ -36,7 +36,8 @@ use notey_recorder_protocol::Stream;
 use notey_recorder_protocol::spool as shared;
 // The record and its reading are shared with Notey's supervisor.
 pub use notey_recorder_protocol::spool::{
-    ReadError, SESSION_FILE, SessionRecord, SessionState, StreamRecord, StreamRecords, wav_file,
+    LOCK_FILE, ReadError, SESSION_FILE, SessionRecord, SessionState, StreamRecord, StreamRecords,
+    wav_file,
 };
 
 use crate::vad::SAMPLE_RATE;
@@ -57,8 +58,9 @@ pub const SESSION_ENTRIES: [&str; 5] = [
     LOCK_FILE,
 ];
 
-/// The lock file; see the module docs.
-pub const LOCK_FILE: &str = ".lock";
+/// Tries at taking a session's lock, [`LOCK_RETRY`] apart (~50 ms in all).
+const LOCK_ATTEMPTS: u32 = 6;
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The WAV header is updated after at most this many samples (0.1 s).
 pub const FLUSH_SAMPLES: usize = SAMPLE_RATE / 10;
@@ -119,12 +121,14 @@ impl SessionDir {
     /// `session.json` before the lock file): while the record exists the
     /// lock is held, so this is [`SpoolError::Busy`]; once the record is
     /// gone this fails reading it, before or (re-read under the lock) after
-    /// locking, with [`SpoolError::NotASession`] in the latter case. It
-    /// never opens a session whose audio is being deleted.
+    /// locking, with [`SpoolError::NotASession`] in the latter case. The
+    /// lock file is never created here (a missing one means the removal is
+    /// past the record and is [`SpoolError::NotASession`]), so a removal's
+    /// `remove_dir` never finds a fresh `.lock`. It never opens a session
+    /// whose audio is being deleted.
     pub fn open(path: &Path) -> Result<(Self, SessionRecord), SpoolError> {
-        // Only a directory with a record gets a lock file created in it.
         read_record(path)?;
-        let lock = lock(path)?;
+        let lock = lock_existing(path)?;
         let record = reread_locked(path)?;
         Ok((
             Self {
@@ -204,8 +208,10 @@ pub(crate) fn reread_locked(dir: &Path) -> Result<SessionRecord, SpoolError> {
     }
 }
 
-/// Takes the exclusive lock of the session directory `dir`; the lock lasts
-/// as long as the returned file is open.
+/// Takes the exclusive lock of the session directory `dir`, creating its
+/// lock file if it is missing (a new session, or discarding a directory
+/// whose lock file is gone); the lock lasts as long as the returned file is
+/// open. See [`lock_open_file`] for a lock file unlinked meanwhile.
 pub fn lock(dir: &Path) -> Result<File, SpoolError> {
     let path = dir.join(LOCK_FILE);
     let file = OpenOptions::new()
@@ -214,23 +220,66 @@ pub fn lock(dir: &Path) -> Result<File, SpoolError> {
         .write(true)
         .open(&path)
         .map_err(|e| io_error(&path, e))?;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        // SAFETY: `file` is open for the whole call; flock only takes the
-        // descriptor number and flags.
-        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if locked != 0 {
-            let e = io::Error::last_os_error();
-            return Err(if e.kind() == io::ErrorKind::WouldBlock {
-                SpoolError::Busy(dir.to_owned())
-            } else {
-                io_error(&path, e)
-            });
+    lock_open_file(dir, file)
+}
+
+/// Locks an existing session's lock file, never creating one: a directory
+/// with a record but without its lock file is being removed right now (the
+/// lock file goes last, under the lock), and a fresh `.lock` would make that
+/// removal's `remove_dir` fail. That is [`SpoolError::NotASession`].
+fn lock_existing(dir: &Path) -> Result<File, SpoolError> {
+    let path = dir.join(LOCK_FILE);
+    let file = OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => SpoolError::NotASession(dir.to_owned()),
+            _ => io_error(&path, e),
+        })?;
+    lock_open_file(dir, file)
+}
+
+/// Takes the exclusive lock on `file`, the opened lock file of `dir`
+/// ([`SpoolError::Busy`] if another process holds it), then checks that
+/// `file` is still the one at `dir/.lock`: a removal may have unlinked it
+/// between the open and the lock and released its lock since. A lock on a
+/// file nobody else can find excludes nobody, so that is
+/// [`SpoolError::NotASession`] (the removal deleted the session).
+pub(crate) fn lock_open_file(dir: &Path, file: File) -> Result<File, SpoolError> {
+    let path = dir.join(LOCK_FILE);
+    // `flock` on unix, so it excludes every other process taking it here.
+    // A pending listing probes with a brief shared lock: retried for up to
+    // ~50 ms before it counts as another process's session.
+    let mut attempts = LOCK_ATTEMPTS;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if attempts > 1 => {
+                attempts -= 1;
+                std::thread::sleep(LOCK_RETRY);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(SpoolError::Busy(dir.to_owned()));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(io_error(&path, e)),
         }
     }
-    // shortcut: no lock on non-unix targets; upgrade trigger: the sidecar
-    // ships for a non-unix platform -> LockFileEx.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let held = file.metadata().map_err(|e| io_error(&path, e))?;
+        match fs::symlink_metadata(&path) {
+            Ok(current) if (current.dev(), current.ino()) == (held.dev(), held.ino()) => {}
+            Ok(_) => return Err(SpoolError::NotASession(dir.to_owned())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(SpoolError::NotASession(dir.to_owned()));
+            }
+            Err(e) => return Err(io_error(&path, e)),
+        }
+    }
+    // shortcut: no identity check on non-unix targets (an open file cannot
+    // be deleted on Windows); upgrade trigger: the sidecar ships for a
+    // non-unix platform.
     Ok(file)
 }
 

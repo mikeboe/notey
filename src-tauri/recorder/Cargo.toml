@@ -5,6 +5,7 @@ description = "Notey's meeting transcription sidecar"
 authors = ["mikeboe"]
 license = "MIT"
 edition = "2024"
+rust-version = "1.89"
 publish = false
 
 [lib]

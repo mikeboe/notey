@@ -23,6 +23,10 @@ use crate::Stream;
 /// The checkpoint's file name inside the session directory.
 pub const SESSION_FILE: &str = "session.json";
 
+/// A session directory's lock file, `flock`ed by the process running,
+/// recovering or discarding the session.
+pub const LOCK_FILE: &str = ".lock";
+
 /// The spool's sample rate (16 kHz mono).
 pub const SAMPLE_RATE: u32 = 16_000;
 
@@ -249,7 +253,22 @@ pub fn list_pending(sessions_dir: &Path, mut warn: impl FnMut(String)) -> Vec<Pe
             warn(format!("skipping {}: not a session id", path.display()));
             continue;
         };
+        // Running, recovering or being discarded by a live process (an
+        // orphaned sidecar finishing on its own, a discard): not pending.
+        if is_held(&path) {
+            continue;
+        }
         match read_record(&path) {
+            // A record without its lock file: a removal was under way (the
+            // lock file goes last), and the sidecar refuses to open it.
+            Ok(_) if !path.join(LOCK_FILE).exists() => {
+                let reason = format!("{LOCK_FILE} is missing (a removal was under way)");
+                warn(format!(
+                    "session {} can only be discarded: {reason}",
+                    path.display()
+                ));
+                discard_only.push((id, reason, audio_bytes(&path)));
+            }
             Ok(record) => recoverable.push(PendingSession {
                 untranscribed_seconds: untranscribed_seconds(&path, &record, &mut warn),
                 id,
@@ -280,6 +299,19 @@ pub fn list_pending(sessions_dir: &Path, mut warn: impl FnMut(String)) -> Vec<Pe
                 }),
         )
         .collect()
+}
+
+/// Whether a live process holds the session directory's lock: its lock
+/// file is opened (never created) and probed with a non-blocking *shared*
+/// lock, released at once: only an exclusive holder (the sidecar) blocks
+/// it, never another lister's probe. No lock file, or a probe that fails
+/// otherwise, counts as free, so the directory stays listed.
+fn is_held(session_dir: &Path) -> bool {
+    let Ok(file) = fs::File::open(session_dir.join(LOCK_FILE)) else {
+        return false;
+    };
+    // `flock` on unix, as the sidecar's lock; dropping `file` releases it.
+    matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
 }
 
 /// Bytes of the WAVs in a session directory.

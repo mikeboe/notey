@@ -665,6 +665,8 @@ fn pending_sessions_are_read_from_the_sessions_dir() {
         ),
     )
     .expect("session.json");
+    // Every session the sidecar creates has its lock file.
+    fs::write(dir.join(".lock"), "").expect("lock file");
     write_wav(&dir.join("me.wav"), 4.0, &[]);
     write_wav(&dir.join("them.wav"), 2.5, &[]);
     // Broken ones are offered for discarding only, after the recoverable.
@@ -918,4 +920,136 @@ fn transcription_needs_macos_14_4() {
     ] {
         assert_eq!(super::macos_supported(version), supported, "{version:?}");
     }
+}
+
+/// *Stop & finish* closes the supervisor under the slot's lock: a launch
+/// that passed the quit gate before it cannot reserve a session after the
+/// stop found none (the quit would then wait out its whole timeout).
+#[test]
+fn no_session_starts_once_the_supervisor_is_closed() {
+    let f = Fixture::new();
+    let sink = Recording::default();
+    // Never spawned: a reservation would fail with `SPAWN_FAILED`.
+    let sup = Supervisor::new(f.config(f.path("does-not-exist"), &[]), sink.clone());
+
+    sup.close_and_stop().expect("close without a session");
+    assert_eq!(code(sup.start(f.request())), "QUITTING");
+    assert!(sup.status().is_none());
+    assert!(sink.events().is_empty(), "{:?}", sink.events());
+}
+
+#[test]
+#[cfg(unix)]
+fn close_and_stop_stops_the_running_session() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"started\"}}'\n\
+         read cmd\necho '{{\"event\":\"finished\",\"status\":\"done\"}}'\nexit 0\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    sup.start(f.request()).expect("start");
+    sup.close_and_stop().expect("close");
+    assert!(sup.wait_idle(TIMEOUT));
+    sink.wait_for(|e| matches!(e, SupervisorEvent::Finished(_)));
+    assert_eq!(code(sup.start(f.request())), "QUITTING");
+}
+
+/// A sink that blocks on `finished` until released, so a broadcast can be
+/// caught half way.
+#[derive(Clone, Default)]
+struct Gated {
+    recording: Recording,
+    /// (blocked in `emit`, released)
+    gate: Arc<(Mutex<(bool, bool)>, Condvar)>,
+}
+
+impl EventSink for Gated {
+    fn emit(&self, event: &SupervisorEvent) {
+        if matches!(event, SupervisorEvent::Finished(_)) {
+            let (state, changed) = &*self.gate;
+            let mut state = state.lock().expect("gate");
+            state.0 = true;
+            changed.notify_all();
+            while !state.1 {
+                state = changed.wait(state).expect("gate");
+            }
+        }
+        self.recording.emit(event);
+    }
+}
+
+impl Gated {
+    fn wait_blocked(&self) {
+        let (state, changed) = &*self.gate;
+        let guard = state.lock().expect("gate");
+        let (guard, timeout) = changed
+            .wait_timeout_while(guard, TIMEOUT, |s| !s.0)
+            .expect("gate");
+        assert!(!timeout.timed_out(), "never blocked");
+        drop(guard);
+    }
+
+    fn release(&self) {
+        let (state, changed) = &*self.gate;
+        state.lock().expect("gate").1 = true;
+        changed.notify_all();
+    }
+}
+
+/// The end of session A and the start of session B are broadcast in the
+/// order they happened: a window never sees B's state overwritten by A's
+/// late `state: null`.
+#[test]
+#[cfg(unix)]
+fn broadcasts_of_consecutive_sessions_stay_in_order() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"started\"}}'\n\
+         read cmd\necho '{{\"event\":\"finished\",\"status\":\"done\"}}'\nexit 0\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Gated::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    let a = sup.start(f.request()).expect("start A").session_id;
+    sup.stop().expect("stop A");
+    // A's slot is free, its `finished` and `state: null` not out yet.
+    sink.wait_blocked();
+    let starting = std::thread::spawn({
+        let sup = sup.clone();
+        let request = f.request();
+        move || sup.start(request)
+    });
+    // Without the ordering B's state goes out while A's broadcast is held:
+    // poll for it (at most a moment; with the ordering it never comes).
+    let b_broadcast =
+        |e: &SupervisorEvent| matches!(e, SupervisorEvent::State(Some(s)) if s.session_id != a);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline && !sink.recording.events().iter().any(b_broadcast) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    sink.release();
+    let b = starting
+        .join()
+        .expect("start thread")
+        .expect("start B")
+        .session_id;
+    assert_ne!(a, b);
+
+    let events = sink.recording.events();
+    let a_ended = events
+        .iter()
+        .position(is_state_none)
+        .expect("A's state: null");
+    let b_began = events
+        .iter()
+        .position(|e| matches!(e, SupervisorEvent::State(Some(s)) if s.session_id == b))
+        .expect("B's state");
+    assert!(a_ended < b_began, "{events:?}");
+
+    sup.stop().expect("stop B");
+    assert!(sup.wait_idle(TIMEOUT));
 }

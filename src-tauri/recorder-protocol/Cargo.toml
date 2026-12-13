@@ -5,6 +5,7 @@ description = "JSON-lines protocol between Notey and the notey-recorder sidecar"
 authors = ["mikeboe"]
 license = "MIT"
 edition = "2024"
+rust-version = "1.89"
 publish = false
 
 [features]

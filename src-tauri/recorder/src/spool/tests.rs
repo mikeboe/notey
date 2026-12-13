@@ -259,3 +259,112 @@ fn a_record_that_vanished_before_the_lock_is_not_a_session() {
     ));
     drop(lock);
 }
+
+#[test]
+fn open_never_recreates_a_lock_file_unlinked_by_a_removal() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    dir.checkpoint(&record()).expect("checkpoint");
+    let path = dir.path().to_owned();
+    // A removal holds the lock and has just unlinked `.lock`; its
+    // `remove_dir` must not find a fresh `.lock` from another process.
+    fs::remove_file(path.join(LOCK_FILE)).expect("unlink lock file");
+    assert!(matches!(
+        SessionDir::open(&path),
+        Err(SpoolError::NotASession(_))
+    ));
+    assert!(!path.join(LOCK_FILE).exists(), "no lock file re-created");
+    drop(dir);
+}
+
+#[test]
+fn a_lock_taken_on_an_unlinked_lock_file_is_refused() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    let path = dir.path().to_owned();
+    // Opened before a removal unlinked it, locked after: a lock on a file
+    // nobody else can find any more is no lock.
+    let file = File::open(path.join(LOCK_FILE)).expect("open lock file");
+    drop(dir);
+    fs::remove_file(path.join(LOCK_FILE)).expect("unlink lock file");
+    assert!(matches!(
+        lock_open_file(&path, file),
+        Err(SpoolError::NotASession(_))
+    ));
+}
+
+#[test]
+fn a_session_held_by_a_live_process_is_not_pending() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let held = SessionDir::create(root.path(), "held").expect("create");
+    held.checkpoint(&record()).expect("checkpoint");
+    let free = SessionDir::create(root.path(), "free").expect("create");
+    free.checkpoint(&record()).expect("checkpoint");
+    drop(free);
+    // A directory without `.lock` (a half-done removal) is still listed.
+    fs::create_dir(root.path().join("bare")).expect("bare dir");
+
+    let ids = |root: &Path| -> Vec<String> {
+        shared::list_pending(root, |_| {})
+            .iter()
+            .map(|p| p.id().to_owned())
+            .collect()
+    };
+    assert_eq!(ids(root.path()), ["free", "bare"]);
+    // Listing did not keep the free session's lock.
+    drop(SessionDir::open(&root.path().join("free")).expect("free to open"));
+    drop(held);
+    assert_eq!(ids(root.path()).len(), 3);
+}
+
+#[test]
+fn a_lister_probing_never_hides_a_session_from_another() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    dir.checkpoint(&record()).expect("checkpoint");
+    drop(dir);
+    // Another lister's probe, caught while it holds its lock.
+    let probe = File::open(root.path().join("s1").join(LOCK_FILE)).expect("open");
+    probe.lock_shared().expect("shared lock");
+    let pending = shared::list_pending(root.path(), |_| {});
+    assert!(
+        matches!(pending.as_slice(), [shared::Pending::Recoverable(s)] if s.id == "s1"),
+        "{pending:?}"
+    );
+}
+
+#[test]
+fn open_waits_out_a_listers_brief_probe() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    dir.checkpoint(&record()).expect("checkpoint");
+    let path = dir.path().to_owned();
+    drop(dir);
+    let probe = File::open(path.join(LOCK_FILE)).expect("open");
+    probe.lock_shared().expect("shared lock");
+    let released = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        drop(probe);
+    });
+    SessionDir::open(&path).expect("not busy after a brief probe");
+    released.join().expect("probe thread");
+}
+
+#[test]
+fn a_record_without_its_lock_file_is_discard_only_and_discardable() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let dir = SessionDir::create(root.path(), "s1").expect("create");
+    dir.checkpoint(&record()).expect("checkpoint");
+    let path = dir.path().to_owned();
+    drop(dir);
+    fs::remove_file(path.join(LOCK_FILE)).expect("unlink lock file");
+
+    // `open` refuses it (see above), so it cannot be offered for recovery.
+    let pending = shared::list_pending(root.path(), |_| {});
+    assert!(
+        matches!(pending.as_slice(), [shared::Pending::DiscardOnly { id, .. }] if id == "s1"),
+        "{pending:?}"
+    );
+    crate::session::discard(root.path(), "s1").expect("discard");
+    assert!(!path.exists());
+}

@@ -5,6 +5,7 @@
 //! recovered is still listed, for discarding: audio never lingers.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
@@ -180,7 +181,16 @@ pub fn discard(sessions_dir: &Path, id: &str) -> Result<(), SpoolError> {
     }
     // Not while another process runs or recovers it.
     let _lock = lock(&dir)?;
-    remove_session_dir(&dir)
+    match remove_session_dir(&dir) {
+        // Removed meanwhile by another process (its lock was on an unlinked
+        // file): gone is what was asked for.
+        Err(_)
+            if fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 /// Every session directory under `sessions_dir`: the recoverable ones

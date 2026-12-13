@@ -20,8 +20,15 @@
 //!
 //! One slot behind a mutex holds the running session (or none). Each
 //! session gets a generation number, so the threads of an old sidecar can
-//! never touch a newer session. The lock is never held while emitting or
-//! waiting; writes to the sidecar's stdin under it are single short lines.
+//! never touch a newer session. The slot's lock is never held while
+//! emitting or waiting; writes to the sidecar's stdin under it are single
+//! short lines.
+//!
+//! Every change of the slot that is broadcast (reserve, the events, the
+//! exit, a failed launch's release) runs under a second lock, the *emit
+//! order*, taken before the slot's and held through the emit: broadcasts go
+//! out in the order of the changes, so the end of one session is never
+//! broadcast after the start of the next. Lock order: emit order, then slot.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -230,6 +237,9 @@ impl SupervisorEvent {
 }
 
 /// Where broadcasts go: every window in the app, a recorder in tests.
+///
+/// `emit` runs under the supervisor's emit-order lock: it must never call
+/// back into the supervisor (that would deadlock) and should return soon.
 pub trait EventSink: Send + Sync + 'static {
     fn emit(&self, event: &SupervisorEvent);
 }
@@ -293,6 +303,9 @@ struct Inner<S> {
     config: SidecarConfig,
     sink: S,
     log: Arc<SidecarLog>,
+    /// Taken before `slot` and held through the emit wherever a slot
+    /// change is broadcast; see the module docs.
+    emit_order: Mutex<()>,
     slot: Mutex<Slot>,
 }
 
@@ -300,6 +313,9 @@ struct Inner<S> {
 struct Slot {
     generation: u64,
     running: Option<Running>,
+    /// Notey quits once the running session ended (*Stop & finish*): no
+    /// new session may be reserved (`QUITTING`). Never reset.
+    closing: bool,
 }
 
 struct Running {
@@ -355,6 +371,7 @@ impl<S: EventSink> Supervisor<S> {
                 config,
                 sink,
                 log,
+                emit_order: Mutex::new(()),
                 slot: Mutex::new(Slot::default()),
             }),
         }
@@ -363,6 +380,7 @@ impl<S: EventSink> Supervisor<S> {
     /// Starts a session; returns once the sidecar answered `started`.
     ///
     /// # Errors
+    /// `QUITTING` once [`close_and_stop`](Self::close_and_stop) ran,
     /// `ALREADY_RUNNING` (with the running transcript), `SPAWN_FAILED`,
     /// `PROTOCOL_MISMATCH`, any fatal sidecar code before `started` (e.g.
     /// `MIC_DENIED`), `START_FAILED` on timeout, or `INTERRUPTED` when the
@@ -438,7 +456,20 @@ impl<S: EventSink> Supervisor<S> {
     /// session this does nothing. Resolves once the command is written: the
     /// protocol has no separate acknowledgement of `stop`.
     pub fn stop(&self) -> Result<()> {
+        self.stop_locked(lock(&self.inner.slot))
+    }
+
+    /// *Stop & finish* before quitting: closes the supervisor for new
+    /// sessions (`QUITTING`) and stops the running one, both under the
+    /// slot's lock, so no launch can reserve a session between the two.
+    /// Errors as [`stop`](Self::stop).
+    pub fn close_and_stop(&self) -> Result<()> {
         let mut slot = lock(&self.inner.slot);
+        slot.closing = true;
+        self.stop_locked(slot)
+    }
+
+    fn stop_locked(&self, mut slot: MutexGuard<'_, Slot>) -> Result<()> {
         let Some(running) = slot.running.as_mut() else {
             return Ok(());
         };
@@ -666,8 +697,12 @@ impl<S: EventSink> Supervisor<S> {
     }
 
     fn reserve(&self, status: Status, model_id: String) -> Result<u64> {
+        let _order = lock(&self.inner.emit_order);
         let generation = {
             let mut slot = lock(&self.inner.slot);
+            if slot.closing {
+                return Err(TranscriptionError::new("QUITTING", None));
+            }
             if let Some(running) = &slot.running {
                 return Err(TranscriptionError::already_running(
                     &running.status.transcript_path,
@@ -794,6 +829,7 @@ impl<S: EventSink> Inner<S> {
 
     /// Frees the slot after a failed launch.
     fn release(&self, generation: u64) {
+        let _order = lock(&self.emit_order);
         if self.take(generation).is_some() {
             self.emit(&SupervisorEvent::State(None));
         }
@@ -815,6 +851,7 @@ impl<S: EventSink> Inner<S> {
     /// `started`: which streams the session captures comes from its
     /// `session.json`, written before `started`.
     fn on_started(&self, generation: u64) {
+        let _order = lock(&self.emit_order);
         let mut note = None;
         let status = {
             let mut slot = lock(&self.slot);
@@ -840,6 +877,7 @@ impl<S: EventSink> Inner<S> {
     }
 
     fn on_event(&self, generation: u64, event: Event) {
+        let _order = lock(&self.emit_order);
         let mut out = Vec::new();
         let mut note = None;
         {
@@ -934,6 +972,7 @@ impl<S: EventSink> Inner<S> {
     /// The sidecar exited; without `finished` or a fatal error first, the
     /// session was interrupted.
     fn on_exit(&self, generation: u64, exit: Exit) {
+        let _order = lock(&self.emit_order);
         let Some(running) = self.take(generation) else {
             return;
         };

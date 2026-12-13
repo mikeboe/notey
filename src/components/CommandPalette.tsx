@@ -129,15 +129,13 @@ export const COMMANDS: Command[] = [
       s.updateSettings({ showBundleFiles: !s.settings.showBundleFiles });
     },
   },
-  // Meeting transcription (desktop with the sidecar). Start with a note open uses it as the source,
-  // without one it starts in the current vault; while a session runs it shows the running transcript.
+  // Meeting transcription (desktop with the sidecar). ⌘K is the spontaneous-call path: it always starts
+  // without a source note, in the current vault (the note's *Transcribe* button links the note);
+  // while a session runs it shows the running transcript.
   {
     id: "transcription.start",
     label: TRANSCRIPTION_TEXT.start,
-    run: () => {
-      const s = useApp.getState();
-      return s.startTranscription(s.openPath);
-    },
+    run: () => useApp.getState().startTranscription(null),
     when: () => useApp.getState().transcription.available,
   },
   {

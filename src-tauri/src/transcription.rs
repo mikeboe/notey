@@ -215,7 +215,10 @@ fn finish_then_exit(app: &AppHandle) {
             move || {
                 let state = app.state::<TranscriptionState>();
                 if let Some(supervisor) = &state.supervisor {
-                    if let Err(e) = supervisor.stop() {
+                    // Closed under the slot's lock with the stop: a launch
+                    // that passed `launcher` before the quit cannot reserve
+                    // a session the wait would then sit out.
+                    if let Err(e) = supervisor.close_and_stop() {
                         eprintln!("notey: stop before quitting failed: {e}");
                     }
                     if !supervisor.wait_idle(QUIT_FINISH_TIMEOUT) {
