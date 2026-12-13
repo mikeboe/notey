@@ -64,7 +64,13 @@ function rewriteTarget(raw: string, oldSelf: string, newSelf: string, move: (p: 
   return spelled === raw ? null : spelled;
 }
 
-const INLINE_LINK = /(!?\[(?:[^\]\\]|\\.)*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'))?\))/g;
+/**
+ * An inline link or image: group 1 is `[text](` (the text may contain escaped brackets), group 2 the target,
+ * group 3 an optional title and the `)`. Global: use with `matchAll` or `replace`, not `test` or `exec`.
+ *
+ * @internal exported for tests
+ */
+export const INLINE_LINK = /(!?\[(?:[^\]\\]|\\.)*\]\()(<[^>\n]*>|[^)\s]+)((?:\s+(?:"[^"]*"|'[^']*'))?\))/g;
 const REF_DEF = /^(\s{0,3}\[[^\]]+\]:\s*)(<[^>\n]*>|\S+)(.*)$/;
 
 /**

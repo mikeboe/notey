@@ -25,7 +25,7 @@ import {
   type CompletionContext,
   type CompletionResult,
 } from "@codemirror/autocomplete";
-import { encodeLink, isMarkdown } from "@/lib/okf";
+import { encodeLink, escapeLinkText, isMarkdown } from "@/lib/okf";
 import { relativePath, type NoteSuggestion } from "@/lib/links";
 import type { NoteSuggester } from "@/lib/vault";
 import { cellAt, cellStart, emptyRow, formatTable, isTableRow, NEW_TABLE, splitRow } from "@/lib/table";
@@ -206,14 +206,14 @@ function shortenLeft(path: string): string {
 
 /**
  * The single change a pick dispatches, cursor after the inserted text:
- * - `wiki`: `[Title](relative/path.md)` over `[[q` and a following `]]`;
+ * - `wiki`: `[Title](relative/path.md)` over `[[q` and a following `]]` (the title escaped by `escapeLinkText`);
  * - `inline-target` / `bare-target`: the encoded relative path over `p`, plus a closing `)` unless one
  *   already follows (the editor does not auto-close brackets); the cursor goes after the `)`;
  * - `section-item`: `[Title](relative/path.md)` over the item content up to the end of the line.
  */
 export function linkInsertion(trigger: LinkTrigger, note: Pick<NoteSuggestion, "path" | "title">, from: string, state: EditorState): TransactionSpec {
   const target = encodeLink(relativePath(from, note.path));
-  const link = `[${note.title}](${target})`;
+  const link = `[${escapeLinkText(note.title)}](${target})`;
   const replace = (to: number, insert: string, cursor = trigger.from + insert.length): TransactionSpec => ({
     changes: { from: trigger.from, to, insert },
     selection: { anchor: cursor },
@@ -337,21 +337,29 @@ export const sectionDismissal = StateField.define<number | null>({
   create: () => null,
   update(value, tr) {
     for (const e of tr.effects) if (e.is(dismissSectionItem)) return e.value;
-    if (value === null) return null;
-    if (tr.docChanged) {
-      const line = tr.startState.doc.lineAt(value);
-      let elsewhere = false;
-      tr.changes.iterChangedRanges((fromA, toA) => {
-        if (fromA < line.from || toA > line.to) elsewhere = true;
-      });
-      if (elsewhere) return null;
-      // Map to the line, not the position: an insertion at the line start (Enter's list continuation
-      // inserts `\n` there on a tight list) moves the item down a line.
-      value = tr.newDoc.lineAt(tr.changes.mapPos(value, 1)).from;
-    }
-    return cursorLine(tr) === value ? value : null;
+    return mapItemLine(value, tr);
   },
 });
+
+/**
+ * A line start recorded for one T4 item, carried through `tr`: kept (and mapped) while changes stay on that
+ * line and the cursor stays on it, else `null`.
+ */
+function mapItemLine(value: number | null, tr: Transaction): number | null {
+  if (value === null) return null;
+  if (tr.docChanged) {
+    const line = tr.startState.doc.lineAt(value);
+    let elsewhere = false;
+    tr.changes.iterChangedRanges((fromA, toA) => {
+      if (fromA < line.from || toA > line.to) elsewhere = true;
+    });
+    if (elsewhere) return null;
+    // Map to the line, not the position: an insertion at the line start (Enter's list continuation
+    // inserts `\n` there on a tight list) moves the item down a line.
+    value = tr.newDoc.lineAt(tr.changes.mapPos(value, 1)).from;
+  }
+  return cursorLine(tr) === value ? value : null;
+}
 
 function isDismissed(state: EditorState, pos: number): boolean {
   const line = state.field(sectionDismissal, false);
@@ -359,15 +367,37 @@ function isDismissed(state: EditorState, pos: number): boolean {
 }
 
 /**
- * Records (line start) or clears (`null`) that the user moved through an open T4 popup or requested it with Ctrl-Space.
+ * Records (line start) or clears (`null`) that the user moved through an open T4 popup.
  *
  * @internal exported for tests
  */
 export const markSectionNavigation = StateEffect.define<number | null>();
 
 /**
- * Line start of the T4 item whose popup the user navigated with the arrow or page keys or opened with Ctrl-Space,
- * or `null`.
+ * Records (line start) or clears (`null`) that the user requested the T4 popup with Ctrl-Space.
+ *
+ * @internal exported for tests
+ */
+export const markSectionExplicitOpen = StateEffect.define<number | null>();
+
+/**
+ * Line start of the T4 item whose popup the user opened with Ctrl-Space, or `null`. Unlike
+ * `sectionNavigation` it survives typing on that item (the user chose the popup, not a row), mapped like
+ * `sectionDismissal`; cleared when the cursor leaves the line, the document changes on another line, or the
+ * popup closes (`clearExplicitOpenOnClose`).
+ *
+ * @internal exported for tests
+ */
+export const sectionExplicitOpen = StateField.define<number | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(markSectionExplicitOpen)) return e.value;
+    return mapItemLine(value, tr);
+  },
+});
+
+/**
+ * Line start of the T4 item whose popup the user navigated with the arrow or page keys, or `null`.
  * Cleared by any document change (new results start at the first option again), when the cursor leaves
  * the line, or by `markSectionNavigation.of(null)` when the popup is opened anew.
  *
@@ -383,15 +413,15 @@ export const sectionNavigation = StateField.define<number | null>({
 });
 
 /**
- * The T4 item at a single empty cursor when it has no content at all and is not dismissed, else `null`.
- * Cheap checks first; the heading scan runs last.
+ * The T4 item at a single empty cursor when it is not dismissed, else `null`; with `empty`, only an item
+ * with no content at all. Cheap checks first; the heading scan runs last.
  */
-function emptySectionItem(state: EditorState): ListItem | null {
+function cursorSectionItem(state: EditorState, empty = false): ListItem | null {
   const sel = state.selection;
   if (sel.ranges.length !== 1 || !sel.main.empty) return null;
   const pos = sel.main.head;
   const item = listItemAt(state, pos);
-  if (!item || state.sliceDoc(item.from, item.lineTo).trim() || isDismissed(state, pos)) return null;
+  if (!item || (empty && state.sliceDoc(item.from, item.lineTo).trim()) || isDismissed(state, pos)) return null;
   return underReferenceHeading(state, item) ? item : null;
 }
 
@@ -402,7 +432,7 @@ function emptySectionItem(state: EditorState): ListItem | null {
  * @internal exported for tests
  */
 export function shouldOpenSectionCompletion(state: EditorState): boolean {
-  return completionStatus(state) === null && emptySectionItem(state) !== null;
+  return completionStatus(state) === null && cursorSectionItem(state, true) !== null;
 }
 
 /** The part of a `ViewUpdate` (or `Transaction`) that `autoOpensSectionCompletion` reads. */
@@ -441,10 +471,12 @@ export interface PopupState {
 }
 
 /**
- * Whether the popup is an untouched, auto-opened T4 popup: open on an empty T4 item, its first option
- * highlighted, neither navigated by the user nor requested with Ctrl-Space (both set `sectionNavigation`). Then Enter and Tab close it and fall through to the Markdown
- * keymap (Enter continues or ends the list, Tab indents) instead of accepting. Otherwise both accept the
- * highlighted option as usual.
+ * Whether the popup is an untouched T4 popup: open on a T4 item (empty or typed), its first option
+ * highlighted, neither navigated by the user (`sectionNavigation`) nor requested with Ctrl-Space
+ * (`sectionExplicitOpen`, kept while the user types on the item).
+ * Then Enter and Tab close it and fall through to the Markdown keymap (Enter continues or ends the list,
+ * Tab indents) instead of accepting, so a typed reference is never silently replaced by a link. Otherwise
+ * both accept the highlighted option as usual.
  *
  * @internal exported for tests
  */
@@ -453,8 +485,12 @@ export function untouchedSectionPopup(
   popup: PopupState = { active: completionStatus(state) === "active", selected: selectedCompletionIndex(state) },
 ): boolean {
   if (!popup.active || popup.selected !== 0) return false;
-  const item = emptySectionItem(state);
-  return item !== null && state.field(sectionNavigation, false) !== item.lineFrom;
+  const item = cursorSectionItem(state);
+  return (
+    item !== null &&
+    state.field(sectionNavigation, false) !== item.lineFrom &&
+    state.field(sectionExplicitOpen, false) !== item.lineFrom
+  );
 }
 
 /** The T4 item at the cursor while a completion popup is open, else `null`. */
@@ -478,7 +514,7 @@ function recordSectionNavigation(view: EditorView): boolean {
 }
 
 /**
- * Enter on an untouched T4 popup of an empty item: dismiss and close it, then return false so the
+ * Enter on an untouched T4 popup (empty or typed item): dismiss and close it, then return false so the
  * Markdown keymap's Enter continues or ends the list.
  */
 function endSectionList(view: EditorView): boolean {
@@ -499,7 +535,7 @@ export interface CommandView {
 }
 
 /**
- * Tab: on an untouched T4 popup `close` it and return false so `indentWithTab` nests the bullet; otherwise
+ * Tab: on an untouched T4 popup (empty or typed item) `close` it and return false so `indentWithTab` nests the bullet; otherwise
  * `accept` the highlighted option (without a popup `acceptCompletion` returns false and Tab indents as before).
  * `accept` and `close` are `acceptCompletion` and `closeCompletion` in the keymap.
  *
@@ -517,18 +553,29 @@ export function tabInSectionPopup<V extends CommandView>(
 }
 
 /**
- * Ctrl-Space (and Alt-` / Alt-i on macOS, as in `completionKeymap`) on an empty T4 item: mark the item as
- * navigated, because an explicitly requested popup is not untouched, so Enter and Tab pick from it. Returns
- * false so `startCompletion` still runs.
+ * Ctrl-Space (and Alt-` / Alt-i on macOS, as in `completionKeymap`) on a T4 item, empty or typed: mark the
+ * item as explicitly opened (`sectionExplicitOpen`), because a requested popup is not untouched, so Enter and
+ * Tab pick from it, also after typing more. Returns false so `startCompletion` still runs.
  *
  * @internal exported for tests
  */
 export function markExplicitSectionOpen(view: CommandView): boolean {
-  const item = emptySectionItem(view.state);
-  if (item && view.state.field(sectionNavigation, false) !== item.lineFrom)
-    view.dispatch({ effects: markSectionNavigation.of(item.lineFrom) });
+  const item = cursorSectionItem(view.state);
+  if (item && view.state.field(sectionExplicitOpen, false) !== item.lineFrom)
+    view.dispatch({ effects: markSectionExplicitOpen.of(item.lineFrom) });
   return false;
 }
+
+/** Drops the Ctrl-Space mark once completion closes (Escape, a pick, no matches), after the update completes. */
+const clearExplicitOpenOnClose = EditorView.updateListener.of((u) => {
+  if (u.state.field(sectionExplicitOpen, false) == null) return;
+  if (completionStatus(u.startState) === null || completionStatus(u.state) !== null) return;
+  queueMicrotask(() => {
+    const { view } = u;
+    if (view.dom.isConnected && view.state.field(sectionExplicitOpen, false) != null && completionStatus(view.state) === null)
+      view.dispatch({ effects: markSectionExplicitOpen.of(null) });
+  });
+});
 
 /** Opens the T4 popup when an empty reference-section item was just created or cleared (after the update completes). */
 const openSectionCompletion = EditorView.updateListener.of((u) => {
@@ -648,7 +695,9 @@ export function linkCompletion(targets: () => Promise<LinkTargets | null>): Exte
   return [
     sectionDismissal,
     sectionNavigation,
+    sectionExplicitOpen,
     openSectionCompletion,
+    clearExplicitOpenOnClose,
     // Before the completion keymap (same precedence, earlier wins), so the popup is still open here. Every
     // binding but an accepting Tab returns false, so the completion keymap (or, once Enter or Tab closed the
     // popup, the Markdown list continuation or indentWithTab) still runs.

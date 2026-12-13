@@ -240,7 +240,8 @@ export function PropertiesPanel() {
         {sources.map((src, i) => {
           const upd = (p: Source) => patch({ sources: sources.map((x, j) => (j === i ? { ...x, ...p } : x)) });
           return (
-            <div key={i} className="space-y-1 rounded-lg border p-2">
+            // Keyed per note: switching notes remounts the row, so the picker never keeps the last note's list.
+            <div key={`${path}#${i}`} className="space-y-1 rounded-lg border p-2">
               <div className="flex gap-1">
                 <Input className="h-7 w-16" value={src.id ?? ""} placeholder="id" onChange={(e) => upd({ id: e.target.value || undefined })} />
                 <Input className="h-7" value={src.title ?? ""} placeholder="title" onChange={(e) => upd({ title: e.target.value || undefined })} />

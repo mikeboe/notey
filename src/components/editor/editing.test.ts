@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { insertNewlineContinueMarkup, markdown } from "@codemirror/lang-markdown";
 import { CompletionContext, type Completion, type CompletionResult } from "@codemirror/autocomplete";
-import type { NoteSuggestion } from "@/lib/links";
+import type { EditorView } from "@codemirror/view";
+import { INLINE_LINK, type NoteSuggestion } from "@/lib/links";
+import { localLinks } from "@/lib/okf";
 import {
   autoOpensSectionCompletion,
   dismissSectionItem,
@@ -11,6 +13,7 @@ import {
   markExplicitSectionOpen,
   markSectionNavigation,
   sectionDismissal,
+  sectionExplicitOpen,
   sectionNavigation,
   shouldOpenSectionCompletion,
   tabInSectionPopup,
@@ -39,7 +42,7 @@ function stateAt(doc: string): EditorState {
   return EditorState.create({
     doc: doc.slice(0, pos) + doc.slice(pos + 1),
     selection: { anchor: pos },
-    extensions: [sectionDismissal, sectionNavigation],
+    extensions: [sectionDismissal, sectionNavigation, sectionExplicitOpen],
   });
 }
 
@@ -140,6 +143,28 @@ describe("linkInsertion", () => {
     const next = state.update(spec).state;
     expect(next.doc.toString()).toBe("See [Pricing Model](../concepts/pricing%20model.md) now");
     expect(next.selection.main.head).toBe(next.doc.toString().indexOf(" now"));
+  });
+});
+
+describe("linkInsertion: link text escaping", () => {
+  it("escapes brackets in the title so it cannot disguise an external link", () => {
+    const doc = "[[x";
+    const state = EditorState.create({ doc });
+    const note = suggestion("a.md", "x](https://e) [", 1);
+    const next = state.update(linkInsertion({ kind: "wiki", from: 0, to: doc.length }, note, "b.md", state)).state;
+    const text = next.doc.toString();
+    expect(text).toBe("[x\\](https://e) \\[](a.md)");
+    // Every inline link, external ones included: unescaped, the title would add a link to https://e.
+    expect([...text.matchAll(INLINE_LINK)].map((m) => m[2])).toEqual(["a.md"]);
+    expect(localLinks(text)).toEqual(["a.md"]);
+  });
+
+  it("collapses line breaks in the title to a space", () => {
+    const doc = "- ";
+    const state = EditorState.create({ doc });
+    const note = suggestion("a.md", "one\r\ntwo\nthree", 1);
+    const next = state.update(linkInsertion({ kind: "section-item", from: 2, to: 2 }, note, "b.md", state)).state;
+    expect(next.doc.toString()).toBe("- [one two three](a.md)");
   });
 });
 
@@ -594,6 +619,12 @@ describe("section items: Tab on an untouched popup indents (A11y H1)", () => {
     }
   });
 
+  it("closes an untouched popup on a typed T4 item too", () => {
+    const { view, calls, accept, close } = harness(stateAt("## Links\n- pri|"));
+    expect(tabInSectionPopup(view, accept, close, open)).toBe(false);
+    expect(calls).toEqual(["close"]);
+  });
+
   it("delegates to accept outside T4 items", () => {
     const { view, calls, accept, close } = harness(stateAt("## Notes\n- |"));
     expect(tabInSectionPopup(view, accept, close, open)).toBe(true);
@@ -616,15 +647,48 @@ describe("section items: Ctrl-Space counts as an explicit choice", () => {
   it("marks the empty T4 item, so Enter and Tab then pick, and returns false so startCompletion runs", () => {
     const view = stub(stateAt("## Links\n- a\n- |"));
     expect(markExplicitSectionOpen(view)).toBe(false);
-    expect(view.state.field(sectionNavigation)).toBe(view.state.doc.lineAt(view.state.selection.main.head).from);
+    expect(view.state.field(sectionExplicitOpen)).toBe(view.state.doc.lineAt(view.state.selection.main.head).from);
     expect(untouchedSectionPopup(view.state, open)).toBe(false);
   });
 
+  it("also marks a typed T4 item, so Enter and Tab pick from an explicitly requested popup", () => {
+    const view = stub(stateAt("## Links\n- pri|"));
+    expect(markExplicitSectionOpen(view)).toBe(false);
+    expect(view.state.field(sectionExplicitOpen)).toBe(view.state.doc.lineAt(view.state.selection.main.head).from);
+    expect(untouchedSectionPopup(view.state, open)).toBe(false);
+  });
+
+  it("keeps the mark while the user types on that item, so Enter still picks", () => {
+    const view = stub(stateAt("## Links\n- a\n- |\nafter"));
+    markExplicitSectionOpen(view);
+    for (const ch of "pri") {
+      const at = view.state.selection.main.head;
+      view.dispatch({ changes: { from: at, insert: ch }, selection: { anchor: at + 1 } });
+    }
+    expect(view.state.doc.toString()).toBe("## Links\n- a\n- pri\nafter");
+    expect(untouchedSectionPopup(view.state, open)).toBe(false);
+  });
+
+  it("clears the mark when the cursor leaves the line or the document changes on another line", () => {
+    const marked = () => {
+      const view = stub(stateAt("## Links\n- a\n- |\nafter"));
+      markExplicitSectionOpen(view);
+      return view;
+    };
+    let view = marked();
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+    expect(view.state.field(sectionExplicitOpen)).toBeNull();
+    view = marked();
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "x" } });
+    expect(view.state.field(sectionExplicitOpen)).toBeNull();
+    expect(untouchedSectionPopup(view.state, open)).toBe(true);
+  });
+
   it("leaves other lines unmarked", () => {
-    for (const doc of ["## Notes\n- |", "## Links\n- pri|", "plain|"]) {
+    for (const doc of ["## Notes\n- |", "## Notes\n- pri|", "plain|"]) {
       const view = stub(stateAt(doc));
       expect(markExplicitSectionOpen(view), doc).toBe(false);
-      expect(view.state.field(sectionNavigation), doc).toBeNull();
+      expect(view.state.field(sectionExplicitOpen), doc).toBeNull();
     }
   });
 });
@@ -640,9 +704,16 @@ describe("section items: Enter on an untouched popup ends the list", () => {
   it("accepts normally otherwise", () => {
     expect(untouchedSectionPopup(stateAt("## Links\n- a\n- |"), { active: false, selected: null })).toBe(false);
     expect(untouchedSectionPopup(stateAt("## Links\n- a\n- |"), { active: true, selected: 1 })).toBe(false);
-    expect(untouchedSectionPopup(stateAt("## Links\n- pri|"), open)).toBe(false);
     expect(untouchedSectionPopup(stateAt("## Notes\n- |"), open)).toBe(false);
     expect(untouchedSectionPopup(stateAt("## Links\n- [[|"), open)).toBe(false);
+  });
+
+  it("lets Enter continue the list on a typed T4 item too, so a typed reference is never silently replaced", () => {
+    const state = stateAt("## Links\n- pri|");
+    expect(untouchedSectionPopup(state, open)).toBe(true);
+    expect(untouchedSectionPopup(stateAt("## References\n- Interview notes|"), open)).toBe(true);
+    const navigated = state.update({ effects: markSectionNavigation.of(lineOf(state)) }).state;
+    expect(untouchedSectionPopup(navigated, open)).toBe(false);
   });
 
   it("accepts after the user navigated the popup on that item, even back to the first option", () => {
@@ -692,4 +763,45 @@ describe("section items: Enter after closing the popup (Markdown list continuati
       expect(shouldOpenSectionCompletion(enterAfterDismiss(doc))).toBe(false);
     },
   );
+});
+
+describe("link completion: an option's apply dispatches the insertion", () => {
+  /** Runs the source on `doc`, applies the option labelled `label` through a view stub, returns the result state. */
+  const pick = async (doc: string, label: string, list: NoteSuggestion[] = ranked) => {
+    const { targets } = stubTargets(list);
+    const { state: initial, result } = await complete(doc, async () => targets);
+    const option = result?.options.find((o) => o.label === label);
+    expect(option, doc).toBeDefined();
+    const apply = option!.apply;
+    expect(typeof apply, doc).toBe("function");
+    let state = initial;
+    const view = {
+      get state() {
+        return state;
+      },
+      // `apply` dispatches a spec, as `EditorView.dispatch` accepts.
+      dispatch(spec: TransactionSpec) {
+        state = state.update(spec).state;
+      },
+    };
+    if (typeof apply === "function") apply(view as unknown as EditorView, option!, result!.from, initial.selection.main.head);
+    return { text: state.doc.toString(), head: state.selection.main.head };
+  };
+
+  it.each([
+    ["See [[pri|", "Pricing Model", "See [Pricing Model](../concepts/pricing.md)"],
+    ["[t](pri|", "Pricing Model", "[t](../concepts/pricing.md)"],
+    ["text](pri|", "Pricing Model", "text](../concepts/pricing.md)"],
+    ["## Links\n- pri|", "Pricing Model", "## Links\n- [Pricing Model](../concepts/pricing.md)"],
+  ])("%j: picking %j", async (doc, label, expected) => {
+    const { text, head } = await pick(doc, label);
+    expect(text).toBe(expected);
+    expect(head).toBe(expected.length);
+  });
+
+  it("a file option fills the target with the relative file path", async () => {
+    const { text, head } = await pick("[t](lo|", "../img/logo.png", []);
+    expect(text).toBe("[t](../img/logo.png)");
+    expect(head).toBe(text.length);
+  });
 });

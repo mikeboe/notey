@@ -116,11 +116,11 @@ export function SourceResourceInput({
                 <AutocompleteItem key={n.path} value={n} index={i}>
                   <div className="flex min-w-0 items-baseline gap-2">
                     <span className="min-w-0 truncate">{n.title}</span>
-                    <span className="ml-auto max-w-[55%] shrink-0 truncate text-[11px] text-muted-foreground">
+                    <span className="ml-auto max-w-[55%] shrink-0 truncate text-[11px] text-muted-foreground in-data-highlighted:text-accent-foreground">
                       {n.path.slice(listed?.prefix.length ?? 0)}
                     </span>
                   </div>
-                  {n.context && <div className="truncate text-[11px] text-muted-foreground">{n.context}</div>}
+                  {n.context && <div className="truncate text-[11px] text-muted-foreground in-data-highlighted:text-accent-foreground">{n.context}</div>}
                 </AutocompleteItem>
               ))}
             </AutocompleteGroup>

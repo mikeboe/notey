@@ -158,6 +158,14 @@ export function encodeLink(name: string) {
 }
 
 /**
+ * Link text safe inside `[...]`: backslashes and brackets are escaped, so a title cannot close the text
+ * early (and so disguise another link), and line breaks become a space, so the link stays on one line.
+ */
+export function escapeLinkText(text: string): string {
+  return text.replace(/[\\[\]]/g, "\\$&").replace(/\r?\n/g, " ");
+}
+
+/**
  * Merges a freshly generated block into an existing index.md. Content outside the
  * `okf:index` markers (hand-written intro etc.) is preserved. Only the bundle root
  * index carries frontmatter (`okf_version`).
@@ -284,7 +292,7 @@ export function validateBundle(tree: TreeNode[], files: Map<string, string>, now
 
 export function localLinks(text: string): string[] {
   const out: string[] = [];
-  for (const m of text.matchAll(/(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g)) {
+  for (const m of text.matchAll(/(?<!!)\[(?:[^\]\\]|\\.)*\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g)) {
     const t = m[1];
     if (/^[a-z][a-z0-9+.-]*:/i.test(t) || t.startsWith("#")) continue;
     out.push(t);

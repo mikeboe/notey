@@ -89,6 +89,9 @@ For Direct tier, no decomposition artifacts are produced — implement-direct re
 | 2026-12-13 | Phase 4 complete; the drift check was folded into the quality loop's SpecCompliance reviewer (no Critical/High/Medium spec findings) | Same inputs as drift mode, run over the full diff |
 | 2026-12-13 | First suggest call in a process may take up to 500 ms; the 300 ms target applies to rebuilds | Cold JIT and module warm-up; measured 233-289 ms locally |
 | 2026-12-13 | Quality loop: 2 High fixed (Tab indents and the caret moves on reference bullets), simplify pass applied; manual in-app pass left to the user | 188 tests; spec status implemented |
+| 2026-12-13 | The untouched-popup rule (Enter/Tab continue the list or indent) now applies to typed T4 items too, not only empty ones; arrow navigation or Ctrl-Space still lets Enter/Tab pick, and the Ctrl-Space mark survives typing on that item until the cursor leaves it or completion closes | A typed reference must not be silently replaced (Class A, quality-loop open item) |
+| 2026-12-13 | Link text inserted by completion is escaped (`escapeLinkText` in `okf.ts`: `\`, `[`, `]` backslash-escaped, line breaks collapsed to a space) | A title like `x](https://e) [` produced a disguised external link; a newline split the link |
+| 2026-12-13 | Sources rows are keyed per note (`${path}#${i}`) | Switching notes with the keyboard kept the previous note's picker list, and a pick wrote it into the new note |
 
 ## Context
 
