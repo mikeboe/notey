@@ -25,7 +25,10 @@ export type NoticeCode =
   | "AUTO_STOPPED"
   | "SLEEP_STOPPED"
   | "ENGINE_FAILED"
-  | "INTERRUPTED";
+  | "INTERRUPTED"
+  /** Non-fatal sidecar errors the backend forwards (with `sessionId`); the session goes on. */
+  | "WRITE_FAILED"
+  | "CAPTURE_FAILED";
 
 /** `transcription_start` request. */
 export interface StartRequest {
@@ -59,10 +62,12 @@ export interface TranscriptionError {
 export type TranscriptionEvent =
   | { kind: "state"; status: TranscriptionStatus | null }
   | { kind: "level"; me: number; them: number }
-  | { kind: "notice"; code: NoticeCode; detail?: string; /** The session it concerns (sent with INTERRUPTED). */ sessionId?: string }
+  | { kind: "notice"; code: NoticeCode; detail?: string; /** The session it concerns (sent with INTERRUPTED, WRITE_FAILED, CAPTURE_FAILED). */ sessionId?: string }
   | { kind: "download"; modelId: string; received: number; total: number }
   | { kind: "finished"; sessionId: string; transcriptPath: string; status: "done" | "recovered" }
-  | { kind: "error"; code: string; detail?: string; sessionId: string; transcriptPath: string };
+  | { kind: "error"; code: string; detail?: string; sessionId: string; transcriptPath: string }
+  /** A kept session's audio was discarded (from any window). */
+  | { kind: "discarded"; sessionId: string };
 
 export const TRANSCRIPTION_EVENTS = [
   "transcription://state",
@@ -71,6 +76,7 @@ export const TRANSCRIPTION_EVENTS = [
   "transcription://download",
   "transcription://finished",
   "transcription://error",
+  "transcription://discarded",
 ] as const;
 
 export interface ModelInfo {
@@ -148,7 +154,8 @@ const optStr = (v: unknown): v is string | undefined => v === undefined || v ===
 const withDetail = (v: unknown): { detail?: string } => (isStr(v) ? { detail: v } : {});
 
 const PHASES: readonly string[] = ["starting", "downloading", "transcribing", "finishing"] satisfies TranscriptionPhase[];
-const NOTICES: readonly string[] = [
+/** Every notice code, in no particular order. */
+export const NOTICE_CODES: readonly NoticeCode[] = [
   "MIC_DENIED",
   "SYSTEM_AUDIO_SILENT",
   "DOWNLOAD_FAILED",
@@ -156,9 +163,11 @@ const NOTICES: readonly string[] = [
   "SLEEP_STOPPED",
   "ENGINE_FAILED",
   "INTERRUPTED",
-] satisfies NoticeCode[];
+  "WRITE_FAILED",
+  "CAPTURE_FAILED",
+];
 const isPhase = (v: unknown): v is TranscriptionPhase => isStr(v) && PHASES.includes(v);
-const isNotice = (v: unknown): v is NoticeCode => isStr(v) && NOTICES.includes(v);
+const isNotice = (v: unknown): v is NoticeCode => NOTICE_CODES.some((c) => c === v);
 
 /** A running session, `null` for none, `undefined` when the payload is malformed. */
 export function parseTranscriptionStatus(v: unknown): TranscriptionStatus | null | undefined {
@@ -195,6 +204,8 @@ export function parseTranscriptionEvent({ event, payload: p }: { event: string; 
       return isRec(p) && isStr(p.code) && optStr(p.detail) && isStr(p.sessionId) && isStr(p.transcriptPath)
         ? { kind: "error", code: p.code, ...withDetail(p.detail), sessionId: p.sessionId, transcriptPath: p.transcriptPath }
         : null;
+    case "transcription://discarded":
+      return isRec(p) && isStr(p.sessionId) ? { kind: "discarded", sessionId: p.sessionId } : null;
     default:
       return null;
   }
@@ -371,8 +382,16 @@ export interface TranscriptionState {
    * and the rejection travel on different channels and may arrive in either order.
    */
   starting: { transcript: string; failed: boolean } | null;
-  /** Interrupted sessions found at launch, offered once each (recoverable first). */
-  pending: PendingSession[];
+  /**
+   * Sessions with kept audio offered by the recovery toast, once each (recoverable first): found at
+   * launch, or ended in this run while their transcript was not open here (see `endedElsewhere`).
+   */
+  pending: PendingOffer[];
+  /**
+   * This window offers kept audio as a toast: the launch window, which loads the pending list
+   * (`loadPendingTranscriptions`). No other window does, so one session is never offered twice.
+   */
+  offersRecovery: boolean;
   /** A finish or discard is in flight for this session: no launch offer meanwhile. */
   answering: string | null;
 }
@@ -389,6 +408,7 @@ export const EMPTY_TRANSCRIPTION: TranscriptionState = {
   stopReason: null,
   starting: null,
   pending: [],
+  offersRecovery: false,
   answering: null,
 };
 
@@ -415,6 +435,8 @@ export function reduceTranscription(s: TranscriptionState, e: TranscriptionEvent
       const base = same ? s : { ...s, ...NO_SESSION_EXTRAS };
       return {
         ...base,
+        // Finished from another window or its bar: no longer to offer.
+        pending: withoutPending(s.pending, e.status.sessionId),
         session: e.status,
         transcriptPath,
         source: s.source && s.source.transcript === transcriptPath ? s.source : null,
@@ -430,10 +452,11 @@ export function reduceTranscription(s: TranscriptionState, e: TranscriptionEvent
     case "level":
       return s.session ? { ...s, levels: { me: clamp01(e.me), them: clamp01(e.them) } } : s;
     case "finished": {
+      const pending = withoutPending(s.pending, e.sessionId);
       const path = locate(e.transcriptPath);
-      if (!path) return s;
+      if (!path) return pending === s.pending ? s : { ...s, pending };
       const reason = s.session?.sessionId === e.sessionId ? s.stopReason : null;
-      return { ...s, ended: { path, outcome: e.status, sessionId: e.sessionId, ...(reason ? { reason } : {}) } };
+      return { ...s, pending, ended: { path, outcome: e.status, sessionId: e.sessionId, ...(reason ? { reason } : {}) } };
     }
     case "error": {
       const path = locate(e.transcriptPath);
@@ -443,6 +466,12 @@ export function reduceTranscription(s: TranscriptionState, e: TranscriptionEvent
     }
     case "notice":
       return reduceNotice(s, e.code, e.detail, e.sessionId);
+    case "discarded": {
+      // Gone for good: no bar or toast may offer it any more (another window may have discarded it).
+      const pending = withoutPending(s.pending, e.sessionId);
+      const ended = s.ended?.sessionId === e.sessionId ? null : s.ended;
+      return pending === s.pending && ended === s.ended ? s : { ...s, pending, ended };
+    }
   }
 }
 
@@ -457,12 +486,49 @@ function reduceNotice(s: TranscriptionState, code: NoticeCode, detail: string | 
     // The notice names its session; the running one is the fallback (sent before `state: null`).
     return { ...s, ended: { path: s.transcriptPath, outcome: "interrupted", sessionId: sessionId ?? s.session.sessionId, ...d } };
   }
-  if (!s.session) return s;
+  if (!s.session || (sessionId !== undefined && sessionId !== s.session.sessionId)) return s;
   const notices = [...s.notices.filter((n) => n.code !== code), { code, ...d }];
   return { ...s, notices, ...(isStopReason(code) ? { stopReason: code } : {}) };
 }
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+/** `pending` without `sessionId` (the same array when it is not there). */
+function withoutPending(pending: PendingOffer[], sessionId: string): PendingOffer[] {
+  return pending.some((p) => p.sessionId === sessionId) ? pending.filter((p) => p.sessionId !== sessionId) : pending;
+}
+
+/** How a session offered in this run ended (`PendingOffer.ended`). */
+export type KeptOutcome = "interrupted" | "failed";
+
+/**
+ * Where an ended state goes when its note is not open in this window (it arrived for a closed
+ * transcript, or its tab was closed). `source`: the open-or-not source note of the transcript,
+ * when known.
+ *
+ * - Its note is open: it stays.
+ * - Kept audio (interrupted, failed, a failed start that kept it), no finish or discard in flight:
+ *   dropped here and offered by the recovery toast (`offer`; no session runs, so a toast is allowed).
+ * - Finished on its own (AUTO_STOPPED, SLEEP_STOPPED) with the source note open: shown there.
+ * - Anything else is dropped: the transcript's frontmatter carries the status.
+ */
+export function endedElsewhere(
+  e: TranscriptionEnded,
+  source: string | null,
+  isOpen: (path: string) => boolean,
+): { ended: TranscriptionEnded | null; offer: { sessionId: string; ended: KeptOutcome | null } | null } {
+  if (isOpen(e.path)) return { ended: e, offer: null };
+  if (e.outcome === "failed" || e.outcome === "interrupted" || e.outcome === "not-started") {
+    if (!e.sessionId || e.busy) return { ended: null, offer: null };
+    // A failed start that kept audio gets the plain recovery title.
+    const how = e.outcome === "failed" ? "failed" : e.outcome === "interrupted" ? "interrupted" : null;
+    return { ended: null, offer: { sessionId: e.sessionId, ended: how } };
+  }
+  if (e.outcome === "done" && e.reason && source && source !== e.path && isOpen(source)) {
+    return { ended: { ...e, path: source, transcript: e.path }, offer: null };
+  }
+  return { ended: null, offer: null };
+}
 
 /** Removes a notice (dismissed, or a retried download). */
 export function withoutNotice(s: TranscriptionState, code: NoticeCode): TranscriptionState {
@@ -517,7 +583,7 @@ export function barFor(s: TranscriptionState, path: string): TranscriptionBarVie
       const levels = { me: streams.me ? (s.levels?.me ?? 0) : null, them: streams.them ? (s.levels?.them ?? 0) : null };
       const notices = s.notices.map((n) => ({
         code: n.code,
-        message: noticeMessage(n.code),
+        message: noticeMessage(n.code, streams),
         retry: n.code === "DOWNLOAD_FAILED",
         dismissible: !isStopReason(n.code) && n.code !== "DOWNLOAD_FAILED",
       }));
@@ -548,7 +614,9 @@ export function phaseLabel(phase: TranscriptionPhase): string {
 
 const NOTICE_TEXT: Record<NoticeCode, string> = TEXT.notice;
 
-export function noticeMessage(code: NoticeCode): string {
+/** The bar text of a notice; CAPTURE_FAILED depends on how many sources the session captures. */
+export function noticeMessage(code: NoticeCode, streams?: { me: boolean; them: boolean }): string {
+  if (code === "CAPTURE_FAILED" && streams && !(streams.me && streams.them)) return TEXT.captureFailedOneSource;
   return NOTICE_TEXT[code];
 }
 
@@ -619,23 +687,30 @@ export function throttleLatest<T>(fn: (v: T) => void, ms: number, now: () => num
   };
 }
 
-// ---------------------------------------------------------------- recovery at launch
+// ---------------------------------------------------------------- recovery offer (launch, and kept audio ended elsewhere)
+
+/** An entry of the recovery toast: a pending session, and how it ended when that was in this run. */
+export interface PendingOffer extends PendingSession {
+  /** Ended in this run while its transcript was not open here; absent for sessions found at launch. */
+  ended?: KeptOutcome;
+}
 
 /** The pending session to offer now: no toast while a session runs or a start is in flight (D18). */
-export function recoveryOffer(s: TranscriptionState): PendingSession | null {
+export function recoveryOffer(s: TranscriptionState): PendingOffer | null {
   if (!s.available || s.session || s.answering || (s.starting && !s.starting.failed)) return null;
   return s.pending[0] ?? null;
 }
 
 /** Title and description of the recovery toast for `p`. */
-export function recoveryText(p: PendingSession): { title: string; description: string } {
+export function recoveryText(p: PendingOffer): { title: string; description: string } {
   if (p.discardOnly || !p.transcriptPath) {
     const size = p.audioBytes !== undefined ? ` (${formatBytes(p.audioBytes)})` : "";
     return { title: TEXT.discardOnlyTitle, description: `${TEXT.discardOnly}${size}` };
   }
   const name = p.transcriptPath.split("/").pop() ?? p.transcriptPath;
   const left = p.untranscribedSeconds >= 1 ? ` · ${formatDuration(p.untranscribedSeconds)} ${TEXT.recoveryUntranscribed}` : "";
-  return { title: TEXT.recoveryTitle, description: `${name.replace(/\.md$/, "")}${left}` };
+  const title = p.ended === "failed" ? TEXT.ended.failed : p.ended === "interrupted" ? TEXT.ended.interrupted : TEXT.recoveryTitle;
+  return { title, description: `${name.replace(/\.md$/, "")}${left}` };
 }
 
 /** The discard confirmation's description, with the audio size when known. */

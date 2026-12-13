@@ -1,6 +1,6 @@
 ---
 title: "Phase 3: Notey integration"
-status: in_progress
+status: completed
 version: "1.0"
 phase: 3
 ---
@@ -120,6 +120,6 @@ Connects the sidecar to Notey: start from a note, live read-only transcript, tra
 
   **Success**: An interrupted meeting is finished without data loss `[ref: requirements/F9]`
 
-- [ ] **T3.6 Phase Validation** `[activity: validate]` `[blocked_by: T3.1, T3.2, T3.3, T3.4, T3.5]`
+- [x] **T3.6 Phase Validation** `[activity: validate]` `[blocked_by: T3.1, T3.2, T3.3, T3.4, T3.5]`
 
   - Run `npm test`, `npm run build`, `cargo test --workspace`. In browser dev mode (`npm run dev`) and on Linux without `NOTEY_RECORDER_PATH`, no transcription entry point is visible. Walk F1/F4/F5 acceptance criteria manually with the test sidecar.

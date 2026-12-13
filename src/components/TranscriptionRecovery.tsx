@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { confirmDiscard } from "@/components/confirmDiscard";
 import { useApp } from "@/lib/store";
-import { actionErrorText, recoveryOffer, recoveryText, type PendingSession, type TranscriptionError } from "@/lib/transcription";
+import { actionErrorText, recoveryOffer, recoveryText, type PendingOffer, type TranscriptionError } from "@/lib/transcription";
 import { TRANSCRIPTION_TEXT as TEXT } from "@/lib/transcriptionStrings";
 
 /** A failed answer to the offer, as a toast only while no session runs (D18). */
@@ -13,10 +13,12 @@ function reportFailure(action: "finish" | "discard", err: TranscriptionError | n
 }
 
 /**
- * The launch-time offer to finish or discard interrupted transcriptions (T3.5), the launch toast of
- * the feature (the others are failed actions, only when no session runs): one session at a time, recoverable ones first, never while a session runs (it is
- * hidden when one starts and offered again after it). Closing the toast skips the session until
- * the next launch; discarding asks first.
+ * The offer to finish or discard transcriptions whose audio is kept (T3.5), the launch toast of
+ * the feature (the others are failed actions, only when no session runs): the sessions found at
+ * launch, and those that ended interrupted or failed in this run while their transcript was not
+ * open here. Only the launch window offers them (`offersRecovery`). One session at a time,
+ * recoverable ones first, never while a session runs (it is hidden when one starts and offered
+ * again after it). Closing the toast skips the session until the next launch; discarding asks first.
  */
 export function TranscriptionRecovery() {
   const offer = useApp((s) => recoveryOffer(s.transcription));
@@ -33,7 +35,7 @@ export function TranscriptionRecovery() {
     }
     if (!offer) return;
 
-    const p: PendingSession = offer;
+    const p: PendingOffer = offer;
     const answered = () => {
       if (shown.current?.sessionId === p.sessionId) shown.current = null;
     };

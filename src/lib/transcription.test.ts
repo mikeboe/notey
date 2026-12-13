@@ -23,7 +23,10 @@ import {
   noticeMessage,
   endedMessage,
   parsePendingSessions,
+  endedElsewhere,
+  NOTICE_CODES,
   type PendingSession,
+  type TranscriptionEnded,
   type TranscriptionState,
   type TranscriptionStatus,
 } from "./transcription";
@@ -405,6 +408,155 @@ describe("INTERRUPTED names its session", () => {
   });
 });
 
+describe("non-fatal sidecar errors as notices (every failure has a notice)", () => {
+  const T = "transcripts/t.md";
+  const running = () =>
+    run(
+      { ...EMPTY_TRANSCRIPTION, source: { transcript: T, note: "meetings/weekly.md" } },
+      { event: "transcription://state", payload: status({ phase: "transcribing" }) },
+    );
+
+  it("parses WRITE_FAILED and CAPTURE_FAILED with their session", () => {
+    expect(parseTranscriptionEvent({ event: "transcription://notice", payload: { code: "WRITE_FAILED", detail: "disk full", sessionId: "s1" } })).toEqual({
+      kind: "notice",
+      code: "WRITE_FAILED",
+      detail: "disk full",
+      sessionId: "s1",
+    });
+    expect(parseTranscriptionEvent({ event: "transcription://notice", payload: { code: "CAPTURE_FAILED", sessionId: "s1" } })).toEqual({
+      kind: "notice",
+      code: "CAPTURE_FAILED",
+      sessionId: "s1",
+    });
+    // Log-only codes are not notices.
+    expect(parseTranscriptionEvent({ event: "transcription://notice", payload: { code: "SPOOL_FAILED", sessionId: "s1" } })).toBeNull();
+  });
+
+  it("words CAPTURE_FAILED by the number of captured sources", () => {
+    const one = run(
+      { ...EMPTY_TRANSCRIPTION, source: { transcript: T, note: "meetings/weekly.md" } },
+      { event: "transcription://state", payload: status({ phase: "transcribing", streams: { me: true, them: false } }) },
+      { event: "transcription://notice", payload: { code: "CAPTURE_FAILED", sessionId: "s1" } },
+    );
+    const two = run(
+      { ...EMPTY_TRANSCRIPTION },
+      { event: "transcription://state", payload: status({ phase: "transcribing", streams: { me: true, them: true } }) },
+      { event: "transcription://notice", payload: { code: "CAPTURE_FAILED", sessionId: "s1" } },
+    );
+    const message = (s: TranscriptionState) => {
+      const v = barFor(s, T);
+      return v?.kind === "running" ? v.notices[0]?.message : undefined;
+    };
+    expect(message(two)).toBe("Audio capture of one source stopped — transcription goes on with the other; the audio is kept to finish later");
+    expect(message(one)).toBe("Audio capture stopped — the audio so far is kept to finish later");
+  });
+
+  it("shows them as dismissible notices in both bars", () => {
+    const s = run(
+      running(),
+      { event: "transcription://notice", payload: { code: "WRITE_FAILED", detail: "disk full", sessionId: "s1" } },
+      { event: "transcription://notice", payload: { code: "CAPTURE_FAILED", sessionId: "s1" } },
+    );
+    for (const path of [T, "meetings/weekly.md"]) {
+      const v = barFor(s, path);
+      expect(v?.kind === "running" && v.notices).toEqual([
+        { code: "WRITE_FAILED", message: TRANSCRIPTION_TEXT.notice.WRITE_FAILED, retry: false, dismissible: true },
+        { code: "CAPTURE_FAILED", message: TRANSCRIPTION_TEXT.captureFailedOneSource, retry: false, dismissible: true },
+      ]);
+    }
+    expect(withoutNotice(s, "WRITE_FAILED").notices.map((n) => n.code)).toEqual(["CAPTURE_FAILED"]);
+  });
+
+  it("ignores a notice that names another session", () => {
+    const s = running();
+    expect(run(s, { event: "transcription://notice", payload: { code: "WRITE_FAILED", sessionId: "old" } })).toEqual(s);
+  });
+});
+
+describe("an ended state whose note is not open in this window (endedElsewhere)", () => {
+  const T = "transcripts/t.md";
+  const SRC = "meetings/weekly.md";
+  const open = (...paths: string[]) => (p: string) => paths.includes(p);
+  const ended = (over: Partial<TranscriptionEnded>): TranscriptionEnded => ({ path: T, outcome: "done", ...over });
+
+  it("stays where its note is open", () => {
+    const e = ended({ outcome: "interrupted", sessionId: "s1" });
+    expect(endedElsewhere(e, SRC, open(T))).toEqual({ ended: e, offer: null });
+  });
+
+  it.each(["interrupted", "failed"] as const)("%s with kept audio becomes a recovery offer", (outcome) => {
+    expect(endedElsewhere(ended({ outcome, sessionId: "s1" }), SRC, open(SRC))).toEqual({ ended: null, offer: { sessionId: "s1", ended: outcome } });
+  });
+
+  it("a failed start's kept audio is offered too when its note closes, with the plain recovery title", () => {
+    const e = ended({ path: SRC, outcome: "not-started", code: "INTERRUPTED", sessionId: "s1", transcript: T });
+    expect(endedElsewhere(e, null, open())).toEqual({ ended: null, offer: { sessionId: "s1", ended: null } });
+  });
+
+  it("no offer while a finish or discard of it is in flight", () => {
+    expect(endedElsewhere(ended({ outcome: "failed", sessionId: "s1", busy: true }), null, open())).toEqual({ ended: null, offer: null });
+  });
+
+  it.each(["AUTO_STOPPED", "SLEEP_STOPPED"] as const)("finished with %s moves to the open source note", (reason) => {
+    expect(endedElsewhere(ended({ sessionId: "s1", reason }), SRC, open(SRC))).toEqual({
+      ended: { path: SRC, outcome: "done", sessionId: "s1", reason, transcript: T },
+      offer: null,
+    });
+  });
+
+  it("anything else is dropped: the transcript file carries the status", () => {
+    expect(endedElsewhere(ended({ sessionId: "s1", reason: "AUTO_STOPPED" }), SRC, open())).toEqual({ ended: null, offer: null });
+    expect(endedElsewhere(ended({ sessionId: "s1", reason: "AUTO_STOPPED" }), null, open(SRC))).toEqual({ ended: null, offer: null });
+    expect(endedElsewhere(ended({ sessionId: "s1" }), SRC, open(SRC))).toEqual({ ended: null, offer: null });
+    expect(endedElsewhere(ended({ outcome: "recovered", sessionId: "s1" }), SRC, open(SRC))).toEqual({ ended: null, offer: null });
+    expect(endedElsewhere(ended({ outcome: "interrupted" }), SRC, open(SRC))).toEqual({ ended: null, offer: null });
+  });
+
+  it("the finished bar on the source note says why it stopped", () => {
+    const s: TranscriptionState = { ...EMPTY_TRANSCRIPTION, ended: { path: SRC, outcome: "done", sessionId: "s1", reason: "AUTO_STOPPED", transcript: T } };
+    expect(barFor(s, SRC)).toMatchObject({ kind: "ended", message: TRANSCRIPTION_TEXT.ended.doneAutoStopped, sessionId: null });
+  });
+});
+
+describe("transcription://discarded", () => {
+  const p = (sessionId: string): PendingSession => ({ sessionId, transcriptPath: "/v/transcripts/t.md", startedAt: null, untranscribedSeconds: 3, discardOnly: false });
+
+  it("parses the session id", () => {
+    expect(parseTranscriptionEvent({ event: "transcription://discarded", payload: { sessionId: "s1" } })).toEqual({ kind: "discarded", sessionId: "s1" });
+    expect(parseTranscriptionEvent({ event: "transcription://discarded", payload: {} })).toBeNull();
+  });
+
+  it("drops the bar and the offer of that session only", () => {
+    const s: TranscriptionState = {
+      ...EMPTY_TRANSCRIPTION,
+      available: true,
+      ended: { path: "transcripts/t.md", outcome: "interrupted", sessionId: "s1" },
+      pending: [p("s1"), p("s2")],
+    };
+    const after = run(s, { event: "transcription://discarded", payload: { sessionId: "s1" } });
+    expect(after.ended).toBeNull();
+    expect(after.pending.map((x) => x.sessionId)).toEqual(["s2"]);
+    expect(run(s, { event: "transcription://discarded", payload: { sessionId: "other" } })).toEqual(s);
+  });
+});
+
+describe("pending offers follow the running session", () => {
+  const p = (sessionId: string): PendingSession => ({ sessionId, transcriptPath: "/v/transcripts/t.md", startedAt: null, untranscribedSeconds: 3, discardOnly: false });
+
+  it("a pending session that runs (finished from another window) or finishes leaves the list", () => {
+    const s: TranscriptionState = { ...EMPTY_TRANSCRIPTION, available: true, pending: [p("s1"), p("s2")] };
+    expect(run(s, { event: "transcription://state", payload: status({ sessionId: "s1" }) }).pending.map((x) => x.sessionId)).toEqual(["s2"]);
+    expect(
+      run(s, { event: "transcription://finished", payload: { sessionId: "s2", transcriptPath: "/v/transcripts/t.md", status: "recovered" } }).pending.map((x) => x.sessionId),
+    ).toEqual(["s1"]);
+  });
+
+  it("describes an offer that ended in this run by how it ended", () => {
+    expect(recoveryText({ ...p("s1"), ended: "interrupted" })).toEqual({ title: TRANSCRIPTION_TEXT.ended.interrupted, description: "t · 3 s not transcribed yet" });
+    expect(recoveryText({ ...p("s1"), ended: "failed" }).title).toBe(TRANSCRIPTION_TEXT.ended.failed);
+  });
+});
+
 describe("barViewKey", () => {
   it("ignores level values (meters subscribe on their own) but not what the bar shows", () => {
     const base = run(EMPTY_TRANSCRIPTION, { event: "transcription://state", payload: status({ phase: "transcribing", streams: { me: true, them: true } }) });
@@ -530,10 +682,14 @@ describe("wording (F1): user-visible strings say transcription, never record", (
 
   it("holds for composed messages", () => {
     const composed = [
-      ...(["MIC_DENIED", "SYSTEM_AUDIO_SILENT", "DOWNLOAD_FAILED", "AUTO_STOPPED", "SLEEP_STOPPED", "ENGINE_FAILED", "INTERRUPTED"] as const).map(noticeMessage),
+      ...NOTICE_CODES.map((code) => noticeMessage(code)),
+      noticeMessage("CAPTURE_FAILED", { me: true, them: false }),
       ...(["done", "recovered", "failed", "interrupted", "not-started", "running-elsewhere"] as const).map((outcome) => endedMessage({ path: "a", outcome })),
       endedMessage({ path: "a", outcome: "not-started", code: "INTERRUPTED", detail: "x" }),
       recoveryText({ sessionId: "s", transcriptPath: "/v/t.md", startedAt: null, untranscribedSeconds: 60, discardOnly: false }).title,
+      ...(["interrupted", "failed"] as const).map(
+        (ended) => recoveryText({ sessionId: "s", transcriptPath: "/v/t.md", startedAt: null, untranscribedSeconds: 0, discardOnly: false, ended }).title,
+      ),
     ];
     for (const text of composed) expect(text.replaceAll(MACOS_SYSTEM_AUDIO_SETTING, "")).not.toMatch(/record/i);
   });

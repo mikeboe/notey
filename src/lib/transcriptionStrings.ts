@@ -34,7 +34,11 @@ export const TRANSCRIPTION_TEXT = {
     AUTO_STOPPED: "Stopping: no one spoke for 15 minutes",
     SLEEP_STOPPED: "Stopping: the Mac went to sleep",
     INTERRUPTED: "The transcription process ended unexpectedly",
+    WRITE_FAILED: "The transcript could not be written — Notey keeps trying, and the audio is kept",
+    CAPTURE_FAILED: "Audio capture of one source stopped — transcription goes on with the other; the audio is kept to finish later",
   },
+  /** CAPTURE_FAILED when the session captures one source only. */
+  captureFailedOneSource: "Audio capture stopped — the audio so far is kept to finish later",
   retryDownload: "Retry download",
   dismiss: "Dismiss",
 

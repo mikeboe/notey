@@ -401,11 +401,12 @@ transcription_retry_download: () -> ()                  # resolves once `retry` 
 ```yaml
 transcription://state     {status as above | null}
 transcription://level     {me: 0..1, them: 0..1}          # ≤ 10 Hz
-transcription://notice    {code: "MIC_DENIED"|"SYSTEM_AUDIO_SILENT"|"DOWNLOAD_FAILED"|"AUTO_STOPPED"|"SLEEP_STOPPED"|"ENGINE_FAILED"|"INTERRUPTED", detail?, sessionId?}   # sessionId always set for INTERRUPTED
+transcription://notice    {code: "MIC_DENIED"|"SYSTEM_AUDIO_SILENT"|"DOWNLOAD_FAILED"|"AUTO_STOPPED"|"SLEEP_STOPPED"|"ENGINE_FAILED"|"INTERRUPTED"|"WRITE_FAILED"|"CAPTURE_FAILED", detail?, sessionId?}   # sessionId always set for INTERRUPTED, WRITE_FAILED, CAPTURE_FAILED (the last two are non-fatal sidecar errors forwarded as notices)
 transcription://download  {modelId, received, total}
 transcription://quit-requested {}                          # frontend shows the Stop & finish / Cancel dialog
 transcription://finished  {sessionId, transcriptPath, status: "done"|"recovered"}
 transcription://error     {code, detail?, sessionId, transcriptPath}   # fatal sidecar error after `started` (e.g. SESSION_FAILED); state cleared, no INTERRUPTED
+transcription://discarded {sessionId}                                # after a successful transcription_discard; every window drops that session's ended bar and recovery offer
 ```
 
 **Sidecar protocol (Notey backend ↔ notey-recorder, JSON lines)**
@@ -625,7 +626,7 @@ ALGORITHM: Auto-stop and sleep detection (Session controller, ticks every 5 s)
 ```
 ALGORITHM: Recovery
 1. At Notey launch the supervisor lists sessions/*/session.json (no sidecar needed).
-2. UI toast: "An interrupted transcription was found: <transcript>. Finish transcription / Discard".
+2. UI toast: "An interrupted transcription was found: <transcript>. Finish transcription / Discard". The same toast (in the launch window only) also offers a session that ended during this run with audio kept (interrupted/failed) when its transcript is not open, titled by how it ended.
 3. Finish: spawn sidecar with `recover` → WAV sources from transcribedSamples → same pipeline → status recovered → delete session.
 4. Discard (after confirm): sidecar `discard` deletes the session dir; transcript untouched.
 ```
@@ -675,7 +676,7 @@ ALGORITHM: Recovery
 
 **Interaction Design:**
 - State: `transcription` slice in the store fed by `transcription://state`; on webview reload the frontend calls `transcription_status` to rehydrate.
-- After a session ends, the transcript's transcription bar stays visible in a finished state until dismissed (×) or the tab is closed: "Transcription finished", or the reason (`AUTO_STOPPED`, `SLEEP_STOPPED`) or, for `INTERRUPTED`, *Finish transcription* / *Discard*. The source note's bar disappears at the end. There is no finished toast. Toasts are used only when no session runs: the recovery offer at launch, a failed start with no note open (⌘K), and a failed recovery action.
+- After a session ends, the transcript's transcription bar stays visible in a finished state until dismissed (×) or the tab is closed: "Transcription finished", or the reason (`AUTO_STOPPED`, `SLEEP_STOPPED`) or, for `INTERRUPTED`, *Finish transcription* / *Discard*. The source note's bar disappears at the end — except that a finished state with a reason (`AUTO_STOPPED`, `SLEEP_STOPPED`) moves to the source note's bar when the transcript is not open; kept audio (interrupted/failed) of a transcript that is not open goes to the recovery toast, shown by the launch window only (also for a session outside its vaults). With several windows, the same session may show as the toast in the launch window and as a bar in another window where its transcript is open; this overlap is accepted — Finish in either runs the session (both drop it), Discard in either sends `transcription://discarded` (both drop it). There is no finished toast. Toasts are used only when no session runs: the recovery offer at launch, a failed start with no note open (⌘K), and a failed recovery action.
 - Feedback (transcription bar): small muted dot + "Transcribing 00:12:31" + two small level bars (Me/Them) + stop button; phase text "Downloading model 43 %" / "Finishing…"; notices with their actions (Retry, Stop) inline.
 - Accessibility: buttons have labels ("Start transcription", "Stop transcription"); the transcription bar has `aria-live="polite"` for phase changes only.
 

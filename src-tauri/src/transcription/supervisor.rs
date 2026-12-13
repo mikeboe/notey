@@ -126,12 +126,44 @@ pub struct LevelPayload {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticePayload {
-    pub code: NoticeCode,
+    pub code: NoticeKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// The session that died; always set for `INTERRUPTED`.
+    /// The session it concerns; always set for `INTERRUPTED` and the
+    /// [`ErrorNotice`]s.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+}
+
+/// The `code` of `transcription://notice`: a notice of the sidecar, or one
+/// of its non-fatal errors the user is told about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum NoticeKind {
+    Notice(NoticeCode),
+    Error(ErrorNotice),
+}
+
+/// Non-fatal sidecar `error`s forwarded as notices (every failure has a
+/// notice). The others (`SOURCE_FAILED`, `SPOOL_FAILED`, `VAD_FAILED`,
+/// `CLEANUP_FAILED`) only go to the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorNotice {
+    /// Writing the transcript failed; the line is retried, the audio kept.
+    WriteFailed,
+    /// One stream's capture died; the others go on, the session is kept.
+    CaptureFailed,
+}
+
+impl ErrorNotice {
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "WRITE_FAILED" => Some(Self::WriteFailed),
+            "CAPTURE_FAILED" => Some(Self::CaptureFailed),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -162,6 +194,13 @@ pub struct ErrorPayload {
     pub transcript_path: String,
 }
 
+/// A kept session's audio was discarded: no window offers it any more.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscardedPayload {
+    pub session_id: String,
+}
+
 /// A broadcast; [`name`](Self::name) is the Tauri event name, the
 /// serialized value its payload.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -173,6 +212,7 @@ pub enum SupervisorEvent {
     Download(DownloadPayload),
     Finished(FinishedPayload),
     Error(ErrorPayload),
+    Discarded(DiscardedPayload),
 }
 
 impl SupervisorEvent {
@@ -184,6 +224,7 @@ impl SupervisorEvent {
             Self::Download(_) => "transcription://download",
             Self::Finished(_) => "transcription://finished",
             Self::Error(_) => "transcription://error",
+            Self::Discarded(_) => "transcription://discarded",
         }
     }
 }
@@ -465,12 +506,24 @@ impl<S: EventSink> Supervisor<S> {
     }
 
     /// Deletes an interrupted session's audio through a one-shot sidecar;
-    /// the transcript stays.
+    /// the transcript stays. On success every window gets
+    /// `transcription://discarded`.
     ///
     /// # Errors
     /// `SPAWN_FAILED`, `PROTOCOL_MISMATCH`, or the sidecar's code
     /// (`DISCARD_FAILED`, `SESSION_BUSY`).
     pub fn discard(&self, session_id: &str) -> Result<()> {
+        self.discard_audio(session_id)?;
+        // Other windows may still offer it (a bar, the recovery toast).
+        self.inner
+            .emit(&SupervisorEvent::Discarded(DiscardedPayload {
+                session_id: session_id.to_owned(),
+            }));
+        Ok(())
+    }
+
+    /// Runs `discard` in a sidecar of its own; see [`discard`](Self::discard).
+    fn discard_audio(&self, session_id: &str) -> Result<()> {
         let config = &self.inner.config;
         if session_dir(&config.sessions_dir, session_id).is_none() {
             return Err(TranscriptionError::new(
@@ -599,7 +652,7 @@ impl<S: EventSink> Supervisor<S> {
         if let Err(e) = &result {
             if e.code == "INTERRUPTED" {
                 self.inner.emit(&SupervisorEvent::Notice(NoticePayload {
-                    code: NoticeCode::Interrupted,
+                    code: NoticeKind::Notice(NoticeCode::Interrupted),
                     detail: e.detail.clone(),
                     session_id: Some(session_id),
                 }));
@@ -663,7 +716,9 @@ impl<S: EventSink> Supervisor<S> {
             let left = deadline.saturating_duration_since(Instant::now());
             match rx.recv_timeout(left) {
                 Ok(Msg::Event(Event::Started)) => break,
-                Ok(Msg::Event(Event::Error { code, detail })) => {
+                // Non-fatal errors (e.g. `NOTHING_TO_RETRY`) leave the start going: logged,
+                // or a notice, by `on_event`.
+                Ok(Msg::Event(Event::Error { code, detail })) if is_fatal(&code) => {
                     return Err(fail(TranscriptionError::new(&code, detail)));
                 }
                 Ok(Msg::Event(event)) => inner.on_event(generation, event),
@@ -808,7 +863,7 @@ impl<S: EventSink> Inner<S> {
                     let session_id = (code == NoticeCode::Interrupted)
                         .then(|| running.status.session_id.clone());
                     out.push(SupervisorEvent::Notice(NoticePayload {
-                        code,
+                        code: NoticeKind::Notice(code),
                         detail,
                         session_id,
                     }));
@@ -838,11 +893,22 @@ impl<S: EventSink> Inner<S> {
                     }
                 }
                 Event::Error { code, detail } => {
-                    let detail = detail.map(|d| format!(": {d}")).unwrap_or_default();
+                    let suffix = detail
+                        .as_deref()
+                        .map(|d| format!(": {d}"))
+                        .unwrap_or_default();
                     note = Some((
                         running.status.session_id.clone(),
-                        format!("sidecar error {code}{detail}"),
+                        format!("sidecar error {code}{suffix}"),
                     ));
+                    // `detail` is an I/O or capture error, never transcript text.
+                    if let Some(kind) = ErrorNotice::from_code(&code) {
+                        out.push(SupervisorEvent::Notice(NoticePayload {
+                            code: NoticeKind::Error(kind),
+                            detail,
+                            session_id: Some(running.status.session_id.clone()),
+                        }));
+                    }
                 }
                 // `line` carries transcript text: neither broadcast (the
                 // watcher shows the file) nor logged.
@@ -868,7 +934,7 @@ impl<S: EventSink> Inner<S> {
             &format!("sidecar exited without finishing ({})", exit.detail),
         );
         self.emit(&SupervisorEvent::Notice(NoticePayload {
-            code: NoticeCode::Interrupted,
+            code: NoticeKind::Notice(NoticeCode::Interrupted),
             detail: Some(exit.detail),
             session_id: Some(running.status.session_id),
         }));

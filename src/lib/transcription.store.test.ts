@@ -644,6 +644,232 @@ describe("pending sessions at launch (T3.5)", () => {
   });
 });
 
+// ---------------------------------------------------------------- drift: ended state while its tab is closed
+
+describe("an ended state whose note is not open in this window", () => {
+  const T_PATH = "transcripts/2026-12-12 1430 Weekly.md";
+  const T_ABS = `${ROOT}/${T_PATH}`;
+  const kept = (over: Partial<PendingSession> = {}): PendingSession => ({
+    sessionId: "s1",
+    transcriptPath: T_ABS,
+    startedAt: null,
+    untranscribedSeconds: 8,
+    discardOnly: false,
+    ...over,
+  });
+
+  /** The window that loaded the pending list at launch (an empty one). */
+  async function launchWindow() {
+    useApp.setState({ transcription: { ...useApp.getState().transcription, available: true } });
+    const launch = vi.spyOn(transcription, "pendingSessions").mockResolvedValueOnce([]);
+    await useApp.getState().loadPendingTranscriptions();
+    launch.mockRestore();
+    expect(useApp.getState().transcription.offersRecovery).toBe(true);
+  }
+
+  function running() {
+    emit({ kind: "state", status: sessionStatus() });
+    const t = useApp.getState().transcription;
+    // The source note, as the window that started it knows it.
+    useApp.setState({ transcription: { ...t, source: { transcript: T_PATH, note: NOTE } } });
+  }
+
+  const pendingIds = () => useApp.getState().transcription.pending.map((p) => p.sessionId);
+
+  it("interrupted: the launch window offers the kept audio in the recovery toast right away", async () => {
+    await launchWindow();
+    const list = vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept()]);
+    running();
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1", detail: "signal 9" });
+    emit({ kind: "state", status: null });
+    await vi.waitFor(() => expect(pendingIds()).toEqual(["s1"]));
+    expect(list).toHaveBeenCalledOnce();
+    const t = useApp.getState().transcription;
+    expect(t.ended).toBeNull();
+    expect(barFor(t, NOTE)).toBeNull();
+    expect(recoveryOffer(t)).toMatchObject({ sessionId: "s1", ended: "interrupted", untranscribedSeconds: 8 });
+  });
+
+  it("SESSION_FAILED: offered the same way", async () => {
+    await launchWindow();
+    vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept()]);
+    running();
+    emit({ kind: "error", code: "SESSION_FAILED", sessionId: "s1", transcriptPath: T_ABS });
+    emit({ kind: "state", status: null });
+    await vi.waitFor(() => expect(pendingIds()).toEqual(["s1"]));
+    expect(recoveryOffer(useApp.getState().transcription)).toMatchObject({ sessionId: "s1", ended: "failed" });
+  });
+
+  it("only the launch window offers it: another window neither lists nor toasts", async () => {
+    useApp.setState({ transcription: { ...useApp.getState().transcription, available: true } });
+    const list = vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept()]);
+    running();
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1" });
+    emit({ kind: "state", status: null });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(list).not.toHaveBeenCalled();
+    expect(useApp.getState().transcription).toMatchObject({ ended: null, pending: [] });
+  });
+
+  it("offers nothing when the backend does not list the session (no kept audio)", async () => {
+    await launchWindow();
+    const list = vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept({ sessionId: "other" })]);
+    running();
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1" });
+    emit({ kind: "state", status: null });
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pendingIds()).toEqual([]);
+  });
+
+  it("with the transcript open the bar shows it and nothing is offered", async () => {
+    await launchWindow();
+    const list = vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept()]);
+    await put(T_PATH, "---\nstatus: transcribing\n---\n");
+    await useApp.getState().openToSide(T_PATH);
+    running();
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1" });
+    emit({ kind: "state", status: null });
+    expect(barFor(useApp.getState().transcription, T_PATH)).toMatchObject({ kind: "ended", outcome: "interrupted", sessionId: "s1" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(list).not.toHaveBeenCalled();
+    expect(pendingIds()).toEqual([]);
+  });
+
+  it("closing the transcript's tab later moves interrupted/failed to the offer instead of dropping it", async () => {
+    await launchWindow();
+    vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept()]);
+    await put(T_PATH, "---\nstatus: transcribing\n---\n");
+    await useApp.getState().openToSide(T_PATH);
+    running();
+    emit({ kind: "error", code: "SESSION_FAILED", sessionId: "s1", transcriptPath: T_ABS });
+    emit({ kind: "state", status: null });
+    expect(useApp.getState().transcription.ended).toMatchObject({ path: T_PATH, outcome: "failed" });
+    const g = useApp.getState().layout.groups.find((x) => x.tabs.some((t) => t.path === T_PATH))!;
+    await useApp.getState().closeTab(g.id, g.tabs.find((t) => t.path === T_PATH)!.id);
+    expect(useApp.getState().transcription.ended).toBeNull();
+    await vi.waitFor(() => expect(pendingIds()).toEqual(["s1"]));
+    expect(recoveryOffer(useApp.getState().transcription)).toMatchObject({ sessionId: "s1", ended: "failed" });
+  });
+
+  it("dismissing the ended bar does not offer it (an explicit answer)", async () => {
+    await launchWindow();
+    const list = vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept()]);
+    await put(T_PATH, "---\nstatus: transcribing\n---\n");
+    await useApp.getState().openToSide(T_PATH);
+    running();
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1" });
+    emit({ kind: "state", status: null });
+    useApp.getState().dismissTranscriptionEnded();
+    await closeAllTabs();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("a session outside this window's vaults is offered by the launch window too", async () => {
+    await launchWindow();
+    const other = kept({ sessionId: "x1", transcriptPath: "/elsewhere/transcripts/t.md" });
+    vi.spyOn(transcription, "pendingSessions").mockResolvedValue([other]);
+    emit({ kind: "state", status: sessionStatus({ sessionId: "x1", transcriptPath: "/elsewhere/transcripts/t.md" }) });
+    emit({ kind: "error", code: "SESSION_FAILED", sessionId: "x1", transcriptPath: "/elsewhere/transcripts/t.md" });
+    emit({ kind: "state", status: null });
+    await vi.waitFor(() => expect(pendingIds()).toEqual(["x1"]));
+    expect(useApp.getState().transcription.pending[0]).toMatchObject({ ended: "failed" });
+
+    vi.spyOn(transcription, "pendingSessions").mockResolvedValue([{ ...other, sessionId: "x2" }]);
+    emit({ kind: "state", status: sessionStatus({ sessionId: "x2", transcriptPath: "/elsewhere/transcripts/t.md" }) });
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "x2" });
+    emit({ kind: "state", status: null });
+    await vi.waitFor(() => expect(pendingIds()).toEqual(["x1", "x2"]));
+    expect(useApp.getState().transcription.pending[1]).toMatchObject({ ended: "interrupted" });
+  });
+
+  it("a discard in another window drops this window's bar and offer", async () => {
+    await put(T_PATH, "---\nstatus: transcribing\n---\n");
+    await useApp.getState().openToSide(T_PATH);
+    running();
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1" });
+    emit({ kind: "state", status: null });
+    useApp.setState({ transcription: { ...useApp.getState().transcription, pending: [kept()] } });
+    emit({ kind: "discarded", sessionId: "s1" });
+    expect(useApp.getState().transcription).toMatchObject({ ended: null, pending: [] });
+    expect(barFor(useApp.getState().transcription, T_PATH)).toBeNull();
+  });
+
+  it("a finish that fails after its tab was closed meanwhile is offered (the bar is gone)", async () => {
+    await launchWindow();
+    vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept()]);
+    await put(T_PATH, "---\nstatus: transcribing\n---\n");
+    await useApp.getState().openToSide(T_PATH);
+    running();
+    emit({ kind: "notice", code: "INTERRUPTED", sessionId: "s1" });
+    emit({ kind: "state", status: null });
+    let fail: (e: unknown) => void = () => undefined;
+    vi.spyOn(transcription, "recover").mockImplementation(() => new Promise<void>((_, r) => (fail = r)));
+    const finishing = useApp.getState().finishTranscription("s1");
+    await closeAllTabs(); // busy: no offer yet
+    expect(pendingIds()).toEqual([]);
+    fail({ code: "SESSION_BUSY" });
+    expect(await finishing).toEqual({ code: "SESSION_BUSY" });
+    await vi.waitFor(() => expect(pendingIds()).toEqual(["s1"]));
+    expect(useApp.getState().transcription.pending[0]).toMatchObject({ ended: "interrupted" });
+  });
+
+  it("a failed finish from the toast is not offered again (once per launch)", async () => {
+    await launchWindow();
+    const list = vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept()]);
+    useApp.setState({ transcription: { ...useApp.getState().transcription, pending: [kept()] } });
+    vi.spyOn(transcription, "recover").mockRejectedValue({ code: "SESSION_BUSY" });
+    await useApp.getState().finishTranscription("s1");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(list).not.toHaveBeenCalled();
+    expect(pendingIds()).toEqual([]);
+  });
+
+  it("loading the launch list keeps how offers of this run ended", async () => {
+    useApp.setState({
+      transcription: { ...useApp.getState().transcription, available: true, pending: [{ ...kept(), ended: "failed" }] },
+    });
+    vi.spyOn(transcription, "pendingSessions").mockResolvedValue([kept({ untranscribedSeconds: 20 }), kept({ sessionId: "old" })]);
+    await useApp.getState().loadPendingTranscriptions();
+    expect(useApp.getState().transcription.pending).toEqual([
+      { ...kept({ untranscribedSeconds: 20 }), ended: "failed" },
+      kept({ sessionId: "old" }),
+    ]);
+  });
+
+  it.each([
+    ["AUTO_STOPPED", "Transcription finished — stopped after 15 minutes of silence"],
+    ["SLEEP_STOPPED", "Transcription finished — stopped when the Mac went to sleep"],
+  ] as const)("finished with %s shows in the open source note's bar", (reason, message) => {
+    running();
+    emit({ kind: "notice", code: reason });
+    emit({ kind: "finished", sessionId: "s1", transcriptPath: T_ABS, status: "done" });
+    emit({ kind: "state", status: null });
+    const t = useApp.getState().transcription;
+    expect(t.ended).toMatchObject({ path: NOTE, outcome: "done", reason, transcript: T_PATH });
+    expect(barFor(t, NOTE)).toMatchObject({ kind: "ended", message, sessionId: null });
+    expect(t.pending).toEqual([]);
+  });
+
+  it("finished with a reason and neither note open: nothing", async () => {
+    running();
+    await closeAllTabs();
+    emit({ kind: "notice", code: "AUTO_STOPPED" });
+    emit({ kind: "finished", sessionId: "s1", transcriptPath: T_ABS, status: "done" });
+    emit({ kind: "state", status: null });
+    expect(useApp.getState().transcription.ended).toBeNull();
+  });
+
+  it("a plain stop with the transcript closed shows nothing in the source note", () => {
+    running();
+    emit({ kind: "finished", sessionId: "s1", transcriptPath: T_ABS, status: "done" });
+    emit({ kind: "state", status: null });
+    expect(useApp.getState().transcription.ended).toBeNull();
+    expect(barFor(useApp.getState().transcription, NOTE)).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------- review regressions
 
 describe("review regressions", () => {

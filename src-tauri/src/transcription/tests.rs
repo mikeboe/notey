@@ -13,7 +13,8 @@ use tempfile::TempDir;
 use super::log::SidecarLog;
 use super::pending::list_pending;
 use super::supervisor::{
-    EventSink, SidecarConfig, StartRequest, Supervisor, SupervisorEvent, TranscriptionError,
+    ErrorNotice, EventSink, NoticeKind, SidecarConfig, StartRequest, Supervisor, SupervisorEvent,
+    TranscriptionError,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,7 +57,7 @@ fn is_state_none(e: &SupervisorEvent) -> bool {
     matches!(e, SupervisorEvent::State(None))
 }
 
-fn notice(e: &SupervisorEvent) -> Option<NoticeCode> {
+fn notice(e: &SupervisorEvent) -> Option<NoticeKind> {
     match e {
         SupervisorEvent::Notice(n) => Some(n.code),
         _ => None,
@@ -262,7 +263,7 @@ fn crash(f: &Fixture, sup: &Supervisor<Recording>, sink: &Recording) -> String {
     assert!(killed.success());
     sink.wait_for(|e| {
         matches!(e, SupervisorEvent::Notice(n)
-            if n.code == NoticeCode::Interrupted)
+            if n.code == NoticeKind::Notice(NoticeCode::Interrupted))
     });
     wait_until(|| sup.status().is_none());
     started.session_id
@@ -307,8 +308,19 @@ fn a_killed_sidecar_is_interrupted_and_the_session_can_be_recovered_or_discarded
     sup.discard(&id).expect("discard");
     assert!(sup.pending_sessions().is_empty());
     assert!(f.transcript().exists());
-    // Discarding again fails with the sidecar's code.
+    // Every window learns that the audio is gone.
+    let discarded = sink.wait_for(|e| matches!(e, SupervisorEvent::Discarded(_)));
+    assert_eq!(discarded.name(), "transcription://discarded");
+    let json = serde_json::to_value(&discarded).expect("discarded json");
+    assert_eq!(json, serde_json::json!({ "sessionId": id }));
+    // Discarding again fails with the sidecar's code, and is not announced.
     assert_eq!(code(sup.discard(&id)), "DISCARD_FAILED");
+    let announced = sink
+        .events()
+        .iter()
+        .filter(|e| matches!(e, SupervisorEvent::Discarded(_)))
+        .count();
+    assert_eq!(announced, 1);
 }
 
 fn wait_until(cond: impl Fn() -> bool) {
@@ -346,7 +358,8 @@ fn a_sidecar_that_exits_mid_session_is_interrupted_and_its_stderr_is_logged() {
     assert_eq!(state.backlog_seconds, 2.5);
     assert_eq!(sup.status().expect("running").backlog_seconds, 2.5);
 
-    let interrupted = sink.wait_for(|e| notice(e) == Some(NoticeCode::Interrupted));
+    let interrupted =
+        sink.wait_for(|e| notice(e) == Some(NoticeKind::Notice(NoticeCode::Interrupted)));
     let SupervisorEvent::Notice(interrupted) = interrupted else {
         unreachable!()
     };
@@ -361,7 +374,7 @@ fn a_sidecar_that_exits_mid_session_is_interrupted_and_its_stderr_is_logged() {
     let events = sink.events();
     let notice_at = events
         .iter()
-        .position(|e| notice(e) == Some(NoticeCode::Interrupted));
+        .position(|e| notice(e) == Some(NoticeKind::Notice(NoticeCode::Interrupted)));
     let cleared_at = events.iter().position(is_state_none);
     assert!(notice_at < cleared_at, "{events:?}");
     assert!(sup.status().is_none());
@@ -413,6 +426,113 @@ fn session_failed_after_started_is_an_error_event_not_an_interruption() {
     // Give a wrongly emitted INTERRUPTED the time to show up.
     std::thread::sleep(Duration::from_millis(300));
     assert!(sink.events().iter().all(|e| notice(e).is_none()));
+}
+
+#[test]
+#[cfg(unix)]
+fn non_fatal_write_and_capture_errors_become_notices_of_the_running_session() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\necho '{{\"event\":\"started\"}}'\n\
+         echo '{{\"event\":\"error\",\"code\":\"SOURCE_FAILED\",\"detail\":\"source marker\"}}'\n\
+         echo '{{\"event\":\"error\",\"code\":\"WRITE_FAILED\",\"detail\":\"disk full\"}}'\n\
+         echo '{{\"event\":\"error\",\"code\":\"CAPTURE_FAILED\"}}'\n\
+         read cmd\necho '{{\"event\":\"finished\",\"status\":\"done\"}}'\nexit 0\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    let started = sup.start(f.request()).expect("start");
+    let write = sink.wait_for(|e| notice(e) == Some(NoticeKind::Error(ErrorNotice::WriteFailed)));
+    let SupervisorEvent::Notice(write) = write else {
+        unreachable!()
+    };
+    assert_eq!(write.detail.as_deref(), Some("disk full"));
+    assert_eq!(
+        write.session_id.as_deref(),
+        Some(started.session_id.as_str())
+    );
+    let json = serde_json::to_value(&write).expect("notice json");
+    assert_eq!(json["code"], "WRITE_FAILED", "{json}");
+    assert_eq!(json["sessionId"], started.session_id.as_str(), "{json}");
+
+    let capture =
+        sink.wait_for(|e| notice(e) == Some(NoticeKind::Error(ErrorNotice::CaptureFailed)));
+    let SupervisorEvent::Notice(capture) = capture else {
+        unreachable!()
+    };
+    assert_eq!(capture.detail, None);
+    assert_eq!(
+        capture.session_id.as_deref(),
+        Some(started.session_id.as_str())
+    );
+    let json = serde_json::to_value(&capture).expect("notice json");
+    assert_eq!(json["code"], "CAPTURE_FAILED", "{json}");
+    assert!(json.get("detail").is_none(), "{json}");
+
+    // Non-fatal: the session goes on until it is stopped.
+    assert!(sup.status().is_some());
+    sup.stop().expect("stop");
+    sink.wait_for(|e| matches!(e, SupervisorEvent::Finished(_)));
+    sink.wait_for(is_state_none);
+    let events = sink.events();
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, SupervisorEvent::Error(_))),
+        "{events:?}"
+    );
+    // The other non-fatal errors stay in the log only.
+    let notices: Vec<_> = events.iter().filter_map(notice).collect();
+    assert_eq!(
+        notices,
+        [
+            NoticeKind::Error(ErrorNotice::WriteFailed),
+            NoticeKind::Error(ErrorNotice::CaptureFailed)
+        ],
+        "{events:?}"
+    );
+    let log = f.log();
+    assert!(
+        log.contains("sidecar error SOURCE_FAILED: source marker"),
+        "{log}"
+    );
+    assert!(
+        log.contains("sidecar error WRITE_FAILED: disk full"),
+        "{log}"
+    );
+    assert!(log.contains("sidecar error CAPTURE_FAILED"), "{log}");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_non_fatal_error_before_started_does_not_fail_the_start() {
+    let f = Fixture::new();
+    let body = format!(
+        "{HELLO}\nread cmd\n\
+         echo '{{\"event\":\"error\",\"code\":\"NOTHING_TO_RETRY\"}}'\n\
+         echo '{{\"event\":\"started\"}}'\n\
+         read cmd\necho '{{\"event\":\"finished\",\"status\":\"done\"}}'\nexit 0\n"
+    );
+    let program = f.script("fake.sh", &body);
+    let sink = Recording::default();
+    let sup = Supervisor::new(f.config(program, &[]), sink.clone());
+
+    let started = sup
+        .start(f.request())
+        .expect("start despite a non-fatal error");
+    assert_eq!(
+        sup.status().expect("running").session_id,
+        started.session_id
+    );
+    sup.stop().expect("stop");
+    sink.wait_for(|e| matches!(e, SupervisorEvent::Finished(_)));
+    assert!(
+        f.log().contains("sidecar error NOTHING_TO_RETRY"),
+        "{}",
+        f.log()
+    );
 }
 
 #[test]
@@ -659,7 +779,8 @@ fn an_interrupted_notice_from_the_sidecar_names_the_running_session() {
     let sup = Supervisor::new(f.config(program, &[]), sink.clone());
 
     let started = sup.start(f.request()).expect("start");
-    let interrupted = sink.wait_for(|e| notice(e) == Some(NoticeCode::Interrupted));
+    let interrupted =
+        sink.wait_for(|e| notice(e) == Some(NoticeKind::Notice(NoticeCode::Interrupted)));
     let SupervisorEvent::Notice(interrupted) = interrupted else {
         unreachable!()
     };
@@ -667,7 +788,7 @@ fn an_interrupted_notice_from_the_sidecar_names_the_running_session() {
         interrupted.session_id.as_deref(),
         Some(started.session_id.as_str())
     );
-    let other = sink.wait_for(|e| notice(e) == Some(NoticeCode::AutoStopped));
+    let other = sink.wait_for(|e| notice(e) == Some(NoticeKind::Notice(NoticeCode::AutoStopped)));
     let SupervisorEvent::Notice(other) = other else {
         unreachable!()
     };

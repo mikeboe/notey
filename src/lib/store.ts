@@ -6,10 +6,13 @@ import {
   LEVEL_INTERVAL_MS,
   TRANSCRIPTS_DIR,
   actionErrorText,
+  endedElsewhere,
   endedMessage,
   isReadOnly,
   throttleLatest,
   withoutNotice,
+  type KeptOutcome,
+  type PendingSession,
   type NoticeCode,
   type TranscriptionEnded,
   type TranscriptionError,
@@ -254,7 +257,7 @@ interface AppState {
   finishTranscription(sessionId: string, opts?: { reveal?: string | null }): Promise<TranscriptionError | null>;
   /** Deletes a kept session's audio, never the transcript (ask first). Resolves with the error, if any. */
   discardTranscription(sessionId: string): Promise<TranscriptionError | null>;
-  /** Loads the interrupted sessions to offer at launch. */
+  /** Loads the interrupted sessions to offer at launch; makes this window the one that offers kept audio (`offersRecovery`). */
   loadPendingTranscriptions(): Promise<void>;
   /** The launch offer for `sessionId` was closed: not offered again until the next launch. */
   dismissPendingTranscription(sessionId: string): void;
@@ -412,10 +415,51 @@ export const useApp = create<AppState>((set, get) => {
     commit(get().layout, docs);
   }
 
-  /** The end of a transcription shows in its note's bar until dismissed or the tab is closed. */
+  /**
+   * The end of a transcription shows in its note's bar until dismissed or the tab is closed; then
+   * kept audio moves to the recovery offer (see `endedElsewhere`).
+   */
   function dropEndedOfClosedTab() {
+    settleEnded(null);
+  }
+
+  /**
+   * An ended state whose note is not open here: moved to the open `source` note (finished on its
+   * own), offered in the recovery toast (kept audio), or dropped (see `endedElsewhere`).
+   */
+  function settleEnded(source: string | null) {
     const t = get().transcription;
-    if (t.ended && !T.openNotePaths(get().layout).has(t.ended.path)) set({ transcription: { ...t, ended: null } });
+    if (!t.ended) return;
+    const open = T.openNotePaths(get().layout);
+    const { ended, offer } = endedElsewhere(t.ended, source, (p) => open.has(p));
+    if (ended !== t.ended) setT({ ended });
+    if (offer) void offerKept(offer.sessionId, offer.ended);
+  }
+
+  /**
+   * Adds a session whose audio is kept to the recovery toast's list: only in the window that offers
+   * recovery (the launch window, so two windows never both toast), and only when the backend lists
+   * it as pending (its untranscribed time and size come from there).
+   */
+  async function offerKept(sessionId: string, ended: KeptOutcome | null) {
+    const before = get().transcription;
+    if (!before.offersRecovery || before.pending.some((p) => p.sessionId === sessionId)) return;
+    let found: PendingSession | undefined;
+    try {
+      found = (await transcription.pendingSessions()).find((p) => p.sessionId === sessionId);
+    } catch (e) {
+      console.warn("notey: cannot list interrupted transcriptions:", parseTranscriptionError(e));
+      return;
+    }
+    const t = get().transcription;
+    // Answered meanwhile (finish, discard, running again) or already offered.
+    if (!found || t.answering === sessionId || t.session?.sessionId === sessionId || t.ended?.sessionId === sessionId) return;
+    if (t.pending.some((p) => p.sessionId === sessionId)) return;
+    // Recoverable before discard-only, as the backend orders them.
+    const at = found.discardOnly ? t.pending.length : t.pending.findIndex((p) => p.discardOnly);
+    const pending = [...t.pending];
+    pending.splice(at < 0 ? pending.length : at, 0, ended ? { ...found, ended } : found);
+    setT({ pending });
   }
 
   const setT = (p: Partial<TranscriptionState>) => set({ transcription: { ...get().transcription, ...p } });
@@ -446,6 +490,16 @@ export const useApp = create<AppState>((set, get) => {
     }
     const e = get().transcription.ended;
     if (kept && e?.path === notePath && e.outcome === "not-started" && !e.sessionId) setT({ ended: { ...e, sessionId: kept, transcript } });
+  }
+
+  /**
+   * A failed finish or discard started from a bar whose note closed meanwhile (no offer while it
+   * was busy): the kept audio goes to the recovery toast. One started from the toast is not
+   * offered again until the next launch.
+   */
+  function keepOffered(before: TranscriptionEnded | null, sessionId: string) {
+    if (before?.sessionId !== sessionId || get().transcription.ended?.sessionId === sessionId) return;
+    void offerKept(sessionId, before.outcome === "failed" ? "failed" : before.outcome === "interrupted" ? "interrupted" : null);
   }
 
   /** Finish or discard of `sessionId` returned: its launch offer is answered, the next may show. */
@@ -1106,8 +1160,18 @@ export const useApp = create<AppState>((set, get) => {
       if (e.kind === "level") return levelUpdates.push(e);
       if (e.kind === "state" && e.status?.sessionId !== get().transcription.session?.sessionId) levelUpdates.cancel();
       const locate = (absolute: string) => windowPathOf(get().vaults, absolute);
-      const next = reduceTranscription(get().transcription, e, locate);
+      const prev = get().transcription;
+      const next = reduceTranscription(prev, e, locate);
       set({ transcription: next });
+      // An end for a note this window does not show (transcript tab closed): see `endedElsewhere`.
+      if (next.ended && next.ended !== prev.ended) {
+        const src = prev.source && prev.source.transcript === next.ended.path ? prev.source.note : null;
+        settleEnded(src);
+      }
+      // An end of a session outside this window's vaults: no bar here, so the launch window offers it.
+      if (e.kind === "error" && !locate(e.transcriptPath)) void offerKept(e.sessionId, "failed");
+      if (e.kind === "notice" && e.code === "INTERRUPTED" && e.sessionId && prev.session && prev.transcriptPath === null && !prev.starting)
+        void offerKept(e.sessionId, "interrupted");
       // The final frontmatter (status done, ended) is in the file now; the watcher may lag.
       if (e.kind === "finished") {
         const p = locate(e.transcriptPath);
@@ -1260,6 +1324,7 @@ export const useApp = create<AppState>((set, get) => {
         const err = parseTranscriptionError(e);
         updateKept(sessionId, { busy: false, error: actionErrorText("finish", err) });
         answered(sessionId);
+        keepOffered(before, sessionId);
         return err;
       }
       answered(sessionId);
@@ -1274,6 +1339,7 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     async discardTranscription(sessionId) {
+      const before = get().transcription.ended;
       setT({ answering: sessionId });
       updateKept(sessionId, { busy: true });
       try {
@@ -1282,6 +1348,7 @@ export const useApp = create<AppState>((set, get) => {
         const err = parseTranscriptionError(e);
         updateKept(sessionId, { busy: false, error: actionErrorText("discard", err) });
         answered(sessionId);
+        keepOffered(before, sessionId);
         return err;
       }
       answered(sessionId);
@@ -1291,7 +1358,16 @@ export const useApp = create<AppState>((set, get) => {
 
     async loadPendingTranscriptions() {
       if (!get().transcription.available) return;
-      setT({ pending: await transcription.pendingSessions() });
+      setT({ offersRecovery: true });
+      const found = await transcription.pendingSessions();
+      // Offers added meanwhile (ended in this run) stay, and keep how they ended.
+      const now = get().transcription.pending;
+      const merged = found.map((f) => {
+        const ended = now.find((p) => p.sessionId === f.sessionId)?.ended;
+        return ended ? { ...f, ended } : f;
+      });
+      const live = now.filter((p) => p.ended && !found.some((f) => f.sessionId === p.sessionId));
+      setT({ pending: [...merged, ...live] });
     },
 
     dismissPendingTranscription(sessionId) {

@@ -311,7 +311,8 @@ export default function App() {
         if (disposed) return f();
         off = f;
         // Interrupted sessions are offered once per launch, in the launch window only (not in
-        // windows opened later with "New window", which bring their folders).
+        // windows opened later with "New window", which bring their folders). It also offers kept
+        // audio of sessions that end in this run while their transcript is not open here.
         if (!startupRoots())
           void useApp
             .getState()
