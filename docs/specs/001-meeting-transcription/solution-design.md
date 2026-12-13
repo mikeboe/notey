@@ -213,7 +213,7 @@ Dev:     npm run tauri dev        # desktop app (beforeDevCommand: npm run dev)
 Test:    npm test && (cd src-tauri && cargo test --workspace)
 Lint:    (none configured; tsc runs in npm run build)
 Build:   npm run tauri build      # beforeBuildCommand: npm run build
-New:     npm run build:recorder   # NEW: node script; if process.platform === 'darwin' && process.arch === 'arm64': cargo build -p notey-recorder --release and copy to src-tauri/binaries/notey-recorder-aarch64-apple-darwin; otherwise exits 0 without building
+New:     npm run build:recorder   # NEW: node script; if process.platform === 'darwin' && process.arch === 'arm64': cargo build -p notey-recorder --profile release-recorder (panic = "unwind"; output in target/release-recorder/) and copy to src-tauri/binaries/notey-recorder-aarch64-apple-darwin; otherwise exits 0 without building
 Prereq:  CMake + a C++ toolchain on every platform (transcribe-cpp builds ggml for `cargo test --workspace` too; Xcode CLT on macOS, build-essential on Linux)
 ```
 

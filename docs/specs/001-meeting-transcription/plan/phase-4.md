@@ -40,7 +40,7 @@ Makes the feature real on the Mac: signed bundle with the sidecar, microphone wi
 
 - [ ] **T4.1 Signed bundle that launches the sidecar** `[activity: devops]` `[blocked_by: none]`
 
-  **Slice**: A wizard script guides creating the "Notey Local" code-signing certificate once; `npm run build:recorder` builds and places `notey-recorder-aarch64-apple-darwin`; `tauri.macos.conf.json` adds `externalBin`, the Silero resource, `minimumSystemVersion: "14.4"` and `signingIdentity`; `Info.plist` adds `NSMicrophoneUsageDescription` and `NSAudioCaptureUsageDescription`; the built app finds the sidecar next to its executable and `transcription_available` is true `[ref: solution/Deployment View; Project Commands; ADR-6]` `[ref: requirements/Constraints]`
+  **Slice**: A wizard script guides creating the "Notey Local" code-signing certificate once; `npm run build:recorder` builds with `--profile release-recorder` (never the abort-on-panic release profile) and places `notey-recorder-aarch64-apple-darwin`; `tauri.macos.conf.json` adds `externalBin`, the Silero resource, `minimumSystemVersion: "14.4"` and `signingIdentity`; `Info.plist` adds `NSMicrophoneUsageDescription` and `NSAudioCaptureUsageDescription`; the built app finds the sidecar next to its executable and `transcription_available` is true `[ref: solution/Deployment View; Project Commands; ADR-6]` `[ref: requirements/Constraints]`
 
   **Interfaces**: Consumes the sidecar binary (P2), supervisor (T3.1) · Produces bundled app layout `Contents/MacOS/notey-recorder`, resource path for `vadPath`
 

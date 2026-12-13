@@ -171,6 +171,10 @@ impl<E: SpeechEngine + 'static> DeferredEngine<E> {
 
 /// Runs the loader, turning a panic into an error so a broken loader fails
 /// one load instead of a thread.
+///
+/// Needs `panic = "unwind"`: the workspace `release` profile aborts on panic,
+/// so release builds of the sidecar use `--profile release-recorder` (see
+/// the workspace Cargo.toml), without which a loader panic ends the process.
 fn load<E>(loader: &(dyn Fn() -> Result<E, EngineError> + Send + Sync)) -> Result<E, EngineError> {
     panic::catch_unwind(AssertUnwindSafe(loader))
         .unwrap_or_else(|_| Err(EngineError::Failed("the engine loader panicked".to_owned())))

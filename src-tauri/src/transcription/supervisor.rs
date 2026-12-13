@@ -532,8 +532,7 @@ impl<S: EventSink> Supervisor<S> {
         let (stdout, stderr) = match readers {
             Ok(readers) => readers,
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_and_reap(&mut child);
                 return Err(spawn_failed(e));
             }
         };
@@ -543,15 +542,17 @@ impl<S: EventSink> Supervisor<S> {
                 Ok(Some(status)) => break status,
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
                 Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_and_reap(&mut child);
                     // The readers end with the pipes; not waited for.
                     return Err(TranscriptionError::new(
                         "MODELS_FAILED",
                         format!("no model list within {:?}", config.models_timeout),
                     ));
                 }
-                Err(e) => return Err(TranscriptionError::new("MODELS_FAILED", e.to_string())),
+                Err(e) => {
+                    kill_and_reap(&mut child);
+                    return Err(TranscriptionError::new("MODELS_FAILED", e.to_string()));
+                }
             }
         };
         let stdout = stdout.join().unwrap_or_default();
@@ -856,8 +857,7 @@ fn spawn(config: &SidecarConfig, log: &Arc<SidecarLog>, tag: &str) -> Result<Sid
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_and_reap(&mut child);
         return Err(TranscriptionError::new(
             "SPAWN_FAILED",
             "no pipes to the sidecar".to_owned(),
@@ -876,9 +876,7 @@ fn spawn(config: &SidecarConfig, log: &Arc<SidecarLog>, tag: &str) -> Result<Sid
     });
     if let Err(e) = threads {
         // Reap it too: no reader thread is there to do it.
-        let mut child = lock(&child);
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_and_reap(&mut lock(&child));
         return Err(spawn_failed(e));
     }
     Ok(Sidecar {
@@ -993,6 +991,13 @@ fn exit_of(status: ExitStatus) -> Exit {
         success: status.success(),
         detail: status.to_string(),
     }
+}
+
+/// Kills a sidecar that is being given up on and reaps it, so no zombie is
+/// left. Errors are ignored: nothing more can be done for such a sidecar.
+fn kill_and_reap(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Reads a pipe to its end on a thread.

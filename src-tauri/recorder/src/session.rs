@@ -1210,7 +1210,13 @@ impl Controller {
             if let Some(text) = normalize_text(&line.text) {
                 let t0 = at_sample(self.started_at, line.t0)
                     .to_rfc3339_opts(SecondsFormat::AutoSi, false);
-                log_line_latency(&self.id, stream, &t0, at_sample(self.started_at, line.end));
+                log_line_latency(
+                    &self.id,
+                    stream,
+                    &t0,
+                    at_sample(self.started_at, line.end),
+                    self.status == FinishStatus::Recovered,
+                );
                 self.emit(Event::Line {
                     stream,
                     t0,
@@ -1340,12 +1346,20 @@ fn spool_failed_detail(e: &SpoolError) -> String {
 
 /// Logs the PRD's line write latency: how long after the end of a chunk's
 /// audio (wall clock) its line was written. Logs the stream and `t0`, never
-/// the text. In a recovery the audio is old, so the delay is large.
-fn log_line_latency(id: &str, stream: Stream, t0: &str, audio_end: DateTime<FixedOffset>) {
+/// the text. In a recovery the audio is old, so the delay is large: those
+/// lines carry a `recovery` tag so latency statistics can leave them out.
+fn log_line_latency(
+    id: &str,
+    stream: Stream,
+    t0: &str,
+    audio_end: DateTime<FixedOffset>,
+    recovery: bool,
+) {
     let now = DateTime::<Utc>::from(SystemTime::now());
     let latency = now.signed_duration_since(audio_end).num_milliseconds();
+    let tag = if recovery { " (recovery)" } else { "" };
     info!(
-        "[{id}] line written: stream {}, t0 {t0}, {latency} ms after the chunk's audio ended",
+        "[{id}] line written{tag}: stream {}, t0 {t0}, {latency} ms after the chunk's audio ended",
         stream_name(stream)
     );
 }

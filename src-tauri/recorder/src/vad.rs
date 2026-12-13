@@ -13,8 +13,10 @@ use std::path::Path;
 
 use transcribe_cpp::{Backend, Model, ModelOptions, VadSession, VadSessionOptions};
 
-/// Sample rate of all audio the recorder chunks and transcribes.
-pub const SAMPLE_RATE: usize = 16_000;
+/// Sample rate of all audio the recorder chunks and transcribes: the spool's
+/// rate, which the shared pending listing also reads WAVs at.
+// Lossless: a `u32` fits a `usize` on every target with 32-bit or wider pointers.
+pub const SAMPLE_RATE: usize = notey_recorder_protocol::spool::SAMPLE_RATE as usize;
 
 /// Why speech could not be scored.
 #[derive(Debug, thiserror::Error)]
