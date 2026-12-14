@@ -1,6 +1,6 @@
 # Product Marketing Context
 
-**Document version:** v1
+**Document version:** v2
 **Last updated:** 2026-12-14
 
 ## Product Overview
@@ -45,6 +45,7 @@
 - Typed notes (OKF frontmatter) with status, stale-after date and "verified by" so agents can tell a draft from a decision
 - Standard Markdown links (no wikilinks), rewritten automatically on rename or move
 - Integrated terminal: run your agent next to the note
+- Local meeting transcription (macOS, Apple Silicon): mic as Me, call audio as Them, offline with Cohere Transcribe 2, transcript written live as a Meeting Note next to the note; nothing in window chrome (safe to screen-share); audio deleted after finishing
 **Why customers choose us:** Their agents and their notes finally share one folder, with nothing proprietary in between.
 
 ## Objections
@@ -115,4 +116,5 @@
 | | | | | |
 
 ## Changelog
+- v2 (2026-12-14) — Added local meeting transcription as a differentiator (shipped in spec 001); featured on the landing page.
 - v1 (2026-12-14) — Initial context, auto-drafted from README and code for the landing page.

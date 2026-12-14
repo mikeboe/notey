@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open-Source Markdown Notes App with Git and MCP | Notey</title>
-<meta name="description" content="Notey is a free, open-source Markdown notes app for a folder under git. Claude Code, Codex and Cursor work on the same notes through its CLI and MCP server.">
+<meta name="description" content="Free, open-source Markdown notes app for a folder under git, with local meeting transcription on Mac and a CLI and MCP server for Claude Code, Codex and Cursor.">
 <link rel="canonical" href="https://mikeboe.github.io/notey/">
 <meta name="theme-color" content="#f6f5f1">
 <meta property="og:site_name" content="Notey">
@@ -35,6 +35,7 @@
   "applicationCategory": "ProductivityApplication",
   "operatingSystem": "macOS",
   "softwareVersion": "0.1.0",
+  "featureList": ["Markdown editor with live preview", "Git history, diffs and conflict resolution", "Local meeting transcription on macOS (Apple Silicon)", "CLI and MCP server for coding agents", "Typed notes with Open Knowledge Format frontmatter"],
   "license": "https://opensource.org/licenses/MIT",
   "isAccessibleForFree": true,
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
@@ -53,6 +54,7 @@
     <a class="brand" href="#top"><img src="assets/favicon.svg" alt="" width="28" height="28">Notey</a>
     <nav class="nav-links">
       <a href="#features">Features</a>
+      <a href="#transcription">Transcription</a>
       <a href="#agents">Agents</a>
       <a href="#sync">Sync</a>
       <a href="#faq">FAQ</a>
@@ -100,6 +102,27 @@
     <div>
       <h2 class="h-small">Agents in the same vault</h2>
       <p><code>notey mcp</code> gives your agent ten tools to search, read, write and rename notes. Its edits update <code>index.md</code>, <code>log.md</code> and links like yours do.</p>
+    </div>
+  </section>
+
+  <!-- Transcription -->
+  <section id="transcription" class="transcribe">
+    <div class="wrap">
+      <div class="transcribe-head">
+        <p class="eyebrow">Local meeting transcription · macOS on Apple Silicon</p>
+        <h2>Transcribe the call right next to your meeting notes</h2>
+        <p class="lede-2">Press <strong>Transcribe</strong> in a note. Notey records your microphone as <em>Me</em> and the call audio as <em>Them</em>, transcribes both on your Mac with Cohere Transcribe 2, and writes the transcript live into a Markdown file beside the note you are typing in.</p>
+      </div>
+      <figure class="frame frame-wide"><img src="assets/screens/transcribe.webp"
+        srcset="assets/screens/transcribe-1000.webp 1000w, assets/screens/transcribe.webp 2000w"
+        sizes="(max-width: 1352px) calc(100vw - 32px), 1320px" width="2000" height="1273" loading="lazy"
+        alt="A meeting note on the left and its live transcript on the right, both with a bar showing Transcribing, elapsed time, Me and Them levels and a Stop button"></figure>
+      <div class="transcribe-points">
+        <div><h3>Audio stays on your Mac</h3><p>Transcription runs offline. The model downloads once on first use, and the recorded audio is deleted when the transcript is finished.</p></div>
+        <div><h3>Safe to screen-share</h3><p>Nothing in the window chrome changes while you record. The status and the <em>Stop</em> button live in a bar inside the note and the transcript.</p></div>
+        <div><h3>A transcript is just a note</h3><p>Each one is a <em>Meeting Note</em> in <code>transcripts/</code>, linked back to its note through <code>source:</code> and kept out of git.</p></div>
+        <div><h3>Stops on its own</h3><p>After 15 minutes of silence or when the Mac sleeps. An interrupted session can be finished or discarded, also at the next launch.</p></div>
+      </div>
     </div>
   </section>
 
@@ -231,6 +254,7 @@ notey validate --strict</code></pre>
     <details><summary>Can I open my Obsidian vault?</summary><p>Notey opens any folder of Markdown files. It writes standard Markdown links instead of <code>[[wikilinks]]</code>; typing <code>[[</code> only opens the link suggestions. Try it on a copy first.</p></details>
     <details><summary>Do I need to know git?</summary><p>No. Notey works on any folder. If the folder is a git repository, the history, diff and branch features switch on.</p></details>
     <details><summary>Which platforms are supported?</summary><p>The macOS app is the documented build. Notey is a Tauri app, so you can build it from source with <code>npm install &amp;&amp; npm run tauri build</code>. The CLI is a single Node 20+ script.</p></details>
+    <details><summary>Does meeting transcription send audio anywhere?</summary><p>No. Transcription runs on your Mac with a local model (Cohere Transcribe 2, or the smaller Nano in <em>Settings → Transcription</em>). The model is downloaded once on first use. Audio is buffered in the app's data folder while you record and deleted after the transcript is finished. It needs macOS on Apple Silicon and is hidden on other platforms.</p></details>
     <details><summary>Which agents work with it?</summary><p>Any agent that speaks MCP over stdio, such as Claude Code, Codex and Cursor, or anything that can run the <code>notey</code> command.</p></details>
     <details><summary>What is OKF?</summary><p>The Open Knowledge Format is a set of frontmatter conventions for typed notes: <code>type</code>, <code>status</code>, <code>sources</code>, <code>verified</code> and more, plus an <code>index.md</code> per folder. It gives agents a reliable way to tell what a note is.</p></details>
     <details><summary>How mature is it?</summary><p>Version 0.1. Your notes are plain files, so you lose nothing by trying it, but keep a backup of anything important.</p></details>
