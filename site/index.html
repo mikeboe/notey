@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Open-Source Markdown Notes App with Git and MCP | Notey</title>
-<meta name="description" content="Free, open-source Markdown notes app for a folder under git, with local meeting transcription on Mac and a CLI and MCP server for Claude Code, Codex and Cursor.">
+<meta name="description" content="Open-source Markdown notes app built on the Open Knowledge Format: typed, verified notes in git, a CLI and MCP server for agents, and local transcription.">
 <link rel="canonical" href="https://mikeboe.github.io/notey/">
 <meta name="theme-color" content="#f6f5f1">
 <meta property="og:site_name" content="Notey">
@@ -30,12 +30,12 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Notey",
-  "description": "Open-source Markdown notes app for a folder under git, with a CLI and MCP server so coding agents work on the same notes.",
+  "description": "Open-source Markdown notes app built on the Open Knowledge Format, with git, a CLI and MCP server for coding agents, and local meeting transcription.",
   "url": "https://mikeboe.github.io/notey/",
   "applicationCategory": "ProductivityApplication",
   "operatingSystem": "macOS",
   "softwareVersion": "0.1.0",
-  "featureList": ["Markdown editor with live preview", "Git history, diffs and conflict resolution", "Local meeting transcription on macOS (Apple Silicon)", "CLI and MCP server for coding agents", "Typed notes with Open Knowledge Format frontmatter"],
+  "featureList": ["Open Knowledge Format (OKF v0.2): typed notes with provenance, trust tiers and staleness", "Markdown editor with live preview", "Git history, diffs and conflict resolution", "Local meeting transcription on macOS (Apple Silicon)", "CLI and MCP server for coding agents"],
   "license": "https://opensource.org/licenses/MIT",
   "isAccessibleForFree": true,
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
@@ -53,6 +53,7 @@
   <div class="wrap nav-inner">
     <a class="brand" href="#top"><img src="assets/favicon.svg" alt="" width="28" height="28">Notey</a>
     <nav class="nav-links">
+      <a href="#okf">OKF</a>
       <a href="#features">Features</a>
       <a href="#transcription">Transcription</a>
       <a href="#agents">Agents</a>
@@ -67,14 +68,14 @@
 
   <!-- Hero -->
   <section class="hero wrap">
-    <h1><span class="eyebrow">Open-source Markdown notes app</span>Notes you write.<br>Notes your agents can read.</h1>
-    <p class="lede">Notey is a free Markdown editor for a plain folder under git. Claude Code, Codex and Cursor work on the same notes through the built-in CLI and MCP server, and follow the same rules for links, indexes and logs as you do.</p>
+    <h1><span class="eyebrow">Open-source Markdown notes app</span>Notes you write.<br>Notes your agents can trust.</h1>
+    <p class="lede">Notey is a free Markdown editor built on the <a href="#okf">Open Knowledge Format</a>. Every note says what it is, where it came from, who checked it and when it goes stale. Claude Code, Codex and Cursor read and write the same notes through the CLI and MCP server, by the same rules as you.</p>
     <div class="cta-row">
       <!-- OWNER: point this at the release asset once a signed .dmg is published -->
       <a class="btn btn-primary" href="https://github.com/mikeboe/notey/releases">Download for macOS</a>
       <a class="btn" href="https://github.com/mikeboe/notey">View the source</a>
     </div>
-    <p class="fineprint">MIT licensed · No account · Your files stay plain Markdown</p>
+    <p class="fineprint">MIT licensed · Open Knowledge Format v0.2 · Plain Markdown in git</p>
   </section>
 
   <section class="shot-hero">
@@ -87,6 +88,60 @@
       <img id="hero-img" src="assets/screens/hero-dark.webp" srcset="assets/screens/hero-dark-1200.webp 1200w, assets/screens/hero-dark.webp 2400w" sizes="(max-width: 1352px) calc(100vw - 32px), 1320px" width="2400" height="1500" fetchpriority="high"
            alt="Notey with a file tree on the left, a note about local-first software in the middle, and its typed properties on the right">
     </figure>
+  </section>
+
+  <!-- OKF: the heart -->
+  <section id="okf" class="okf">
+    <div class="wrap">
+      <div class="okf-head">
+        <p class="eyebrow">Open Knowledge Format, built in</p>
+        <h2>Every note tells your agent how far to trust it</h2>
+        <p class="lede-2">Notey is built around <a href="https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md">OKF v0.2</a>, an open spec for knowledge bundles: a folder of Markdown files with a few frontmatter fields. Those fields answer the questions an agent should ask before it relies on a note.</p>
+      </div>
+
+      <ol class="questions">
+        <li><span class="q">What is it?</span><code>type</code><p>Concept, Decision, Guide, Meeting Note, Playbook and more.</p></li>
+        <li><span class="q">Where did it come from?</span><code>sources</code><p>The documents and links it was written from.</p></li>
+        <li><span class="q">Who checked it?</span><code>generated</code> <code>verified</code><p>Unverified, machine-confirmed or human-reviewed.</p></li>
+        <li><span class="q">Is it still true?</span><code>stale_after</code><p>The date it needs another look.</p></li>
+        <li><span class="q">Is it current?</span><code>status</code><p>Draft, stable or deprecated.</p></li>
+      </ol>
+
+      <div class="okf-row">
+        <div class="okf-copy">
+          <h3>Plain YAML you never have to type</h3>
+          <p>The Properties panel edits the frontmatter as a form and shows the trust tier it derives. <strong>Mark verified by me</strong> adds a review signed with your git email. Keys Notey doesn't know, and your YAML comments, stay where they were.</p>
+<pre><code><span class="c">---</span>
+<span class="k">type:</span> Concept
+<span class="k">title:</span> Local-first software
+<span class="k">status:</span> stable
+<span class="k">generated:</span> { by: agent:claude-code, at: 2026-12-02T16:20:00Z }
+<span class="k">verified:</span> { by: human:dana@northwind.dev, at: 2026-12-03T09:00:00Z }
+<span class="k">sources:</span>
+  - <span class="k">title:</span> Local-first software (Ink &amp; Switch)
+    <span class="k">resource:</span> https://www.inkandswitch.com/local-first/
+<span class="c">---</span></code></pre>
+        </div>
+        <figure class="frame frame-narrow"><img src="assets/screens/properties.webp" width="726" height="1420" loading="lazy"
+          alt="Properties panel for a Concept note: status stable, tags, generated by agent:claude-code, verified by a human, trust tier human-reviewed"></figure>
+      </div>
+
+      <div class="okf-row okf-row-flip">
+        <div class="okf-copy">
+          <h3>A bundle that keeps itself in order</h3>
+          <p>Each folder gets an <code>index.md</code> listing its notes by type with their descriptions, so a person or an agent can see what is there before opening anything. A <code>log.md</code> records what was created, renamed or deleted. Both update as you work.</p>
+          <p><strong>Validate bundle</strong> flags missing types, stale notes and broken links. Your agent runs the same check:</p>
+<pre><code><span class="p">$</span> notey validate
+warning  guides/onboarding.md: Concept is stale
+error    guides/release-playbook.md: Missing required `type`
+warning  projects/mobile-app.md: Broken link → ../wiki/home.md
+
+1 error, 2 warnings</code></pre>
+        </div>
+        <figure class="frame frame-narrow"><img src="assets/screens/bundle.webp" width="726" height="900" loading="lazy"
+          alt="Bundle panel with commands to rebuild indexes and add log entries, and a validation list: one stale concept, one missing type, one broken link"></figure>
+      </div>
+    </div>
   </section>
 
   <!-- Three promises -->
@@ -119,7 +174,6 @@
         alt="A meeting note on the left and its live transcript on the right, both with a bar showing Transcribing, elapsed time, Me and Them levels and a Stop button"></figure>
       <div class="transcribe-points">
         <div><h3>Audio stays on your Mac</h3><p>Transcription runs offline. The model downloads once on first use, and the recorded audio is deleted when the transcript is finished.</p></div>
-        <div><h3>Safe to screen-share</h3><p>Nothing in the window chrome changes while you record. The status and the <em>Stop</em> button live in a bar inside the note and the transcript.</p></div>
         <div><h3>A transcript is just a note</h3><p>Each one is a <em>Meeting Note</em> in <code>transcripts/</code>, linked back to its note through <code>source:</code> and kept out of git.</p></div>
         <div><h3>Stops on its own</h3><p>After 15 minutes of silence or when the Mac sleeps. An interrupted session can be finished or discarded, also at the next launch.</p></div>
       </div>
@@ -137,17 +191,6 @@
       </div>
       <figure class="frame"><img src="assets/screens/links.webp" srcset="assets/screens/links-800.webp 800w, assets/screens/links.webp 1464w" sizes="(max-width: 900px) calc(100vw - 48px), 640px" width="1464" height="700" loading="lazy"
         alt="Typing [[sync in a meeting note shows suggestions: Sync protocol, Dana Weber, Mobile app"></figure>
-    </article>
-
-    <article class="feature flip">
-      <div class="feature-copy">
-        <p class="eyebrow">Typed notes</p>
-        <h2>Each note says what it is and whether to trust it</h2>
-        <p>A Properties form edits the frontmatter for you: type (Decision, Guide, Meeting Note…), status, tags, sources and a <em>stale after</em> date. <strong>Mark verified by me</strong> records your git email, so you and your agents can tell a draft from a decision.</p>
-        <p class="small">Built on the <a href="https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md">Open Knowledge Format</a>. Unknown keys and YAML comments are kept.</p>
-      </div>
-      <figure class="frame frame-narrow"><img src="assets/screens/properties.webp" width="726" height="1400" loading="lazy"
-        alt="Properties panel with type Concept, title, description, status stable, tags and a source link"></figure>
     </article>
 
     <article class="feature">

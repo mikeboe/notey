@@ -1,10 +1,10 @@
 # Product Marketing Context
 
-**Document version:** v2
+**Document version:** v3
 **Last updated:** 2026-12-14
 
 ## Product Overview
-**One-liner:** Open-source Markdown notes app for a plain folder under git, built so people and their coding agents work in the same notes.
+**One-liner:** Open-source Markdown notes app built on the Open Knowledge Format (OKF): every note says what it is, where it came from, who checked it and when it goes stale, so people and their coding agents can trust the same notes.
 **What it does:** Notey edits a folder of Markdown files with Obsidian-style live preview, link suggestions and typed frontmatter (OKF). Git is built in: diffs, per-file history, branches and a conflict view. A CLI and MCP server give agents (Claude Code, Codex, Cursor) the same vault operations, so indexes, logs and links stay consistent no matter who edits.
 **Product category:** Markdown notes app / personal and team knowledge base ("Obsidian alternative").
 **Product type:** Desktop app (Tauri; macOS build documented) + Node CLI/MCP server.
@@ -42,7 +42,7 @@
 **Key differentiators:**
 - Same rules for app, CLI and MCP: writes from agents update `log.md`, folder `index.md` and links the same way the app does
 - Git is the native model: history, diffs, branches, conflict resolution in the UI, using the user's own git credentials
-- Typed notes (OKF frontmatter) with status, stale-after date and "verified by" so agents can tell a draft from a decision
+- OKF is the core: type, sources, generated/verified (trust tier: unverified, machine-confirmed, human-reviewed), stale_after, status; self-maintaining index.md/log.md; Validate bundle in app and `notey validate` for agents
 - Standard Markdown links (no wikilinks), rewritten automatically on rename or move
 - Integrated terminal: run your agent next to the note
 - Local meeting transcription (macOS, Apple Silicon): mic as Me, call audio as Them, offline with Cohere Transcribe 2, transcript written live as a Meeting Note next to the note; nothing in window chrome (safe to screen-share); audio deleted after finishing
@@ -116,5 +116,6 @@
 | | | | | |
 
 ## Changelog
+- v3 (2026-12-14) — Repositioned around OKF as the heart (user decision); landing page hero and lead section changed accordingly. Screen-sharing point dropped from transcription messaging (user decision).
 - v2 (2026-12-14) — Added local meeting transcription as a differentiator (shipped in spec 001); featured on the landing page.
 - v1 (2026-12-14) — Initial context, auto-drafted from README and code for the landing page.
