@@ -3,26 +3,54 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Notey: Markdown notes for you and your agents</title>
-<meta name="description" content="Notey is a free, open-source Markdown editor for a folder under git. Claude Code, Codex and Cursor work on the same notes through its CLI and MCP server.">
-<meta property="og:title" content="Notey: Markdown notes for you and your agents">
-<meta property="og:description" content="A free, open-source Markdown editor for a folder under git, with a CLI and MCP server for your agents.">
+<title>Open-Source Markdown Notes App with Git and MCP | Notey</title>
+<meta name="description" content="Notey is a free, open-source Markdown notes app for a folder under git. Claude Code, Codex and Cursor work on the same notes through its CLI and MCP server.">
+<link rel="canonical" href="https://mikeboe.github.io/notey/">
+<meta name="theme-color" content="#f6f5f1">
+<meta property="og:site_name" content="Notey">
+<meta property="og:title" content="Notey: open-source Markdown notes for you and your agents">
+<meta property="og:description" content="A free Markdown notes app for a folder under git, with a CLI and MCP server so Claude Code, Codex and Cursor work on the same notes.">
 <meta property="og:image" content="https://mikeboe.github.io/notey/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Notey editor with a file tree, a Markdown note and its properties">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://mikeboe.github.io/notey/">
+<meta property="og:locale" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Notey: open-source Markdown notes for you and your agents">
+<meta name="twitter:description" content="A free Markdown notes app for a folder under git, with a CLI and MCP server for your agents.">
+<meta name="twitter:image" content="https://mikeboe.github.io/notey/assets/og.png">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/icon.png" type="image/png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="apple-touch-icon" href="assets/icon.png">
+<link rel="preload" href="assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Notey",
+  "description": "Open-source Markdown notes app for a folder under git, with a CLI and MCP server so coding agents work on the same notes.",
+  "url": "https://mikeboe.github.io/notey/",
+  "applicationCategory": "ProductivityApplication",
+  "operatingSystem": "macOS",
+  "softwareVersion": "0.1.0",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
+  "screenshot": "https://mikeboe.github.io/notey/assets/screens/hero-dark.webp",
+  "downloadUrl": "https://github.com/mikeboe/notey/releases",
+  "sameAs": ["https://github.com/mikeboe/notey"],
+  "author": { "@type": "Person", "name": "mikeboe", "url": "https://github.com/mikeboe" }
+}
+</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 
 <header class="nav">
   <div class="wrap nav-inner">
-    <a class="brand" href="#top"><img src="assets/icon.png" alt="" width="28" height="28">Notey</a>
+    <a class="brand" href="#top"><img src="assets/favicon.svg" alt="" width="28" height="28">Notey</a>
     <nav class="nav-links">
       <a href="#features">Features</a>
       <a href="#agents">Agents</a>
@@ -37,8 +65,7 @@
 
   <!-- Hero -->
   <section class="hero wrap">
-    <p class="eyebrow">Open-source Markdown notes</p>
-    <h1>Notes you write.<br>Notes your agents can read.</h1>
+    <h1><span class="eyebrow">Open-source Markdown notes app</span>Notes you write.<br>Notes your agents can read.</h1>
     <p class="lede">Notey is a free Markdown editor for a plain folder under git. Claude Code, Codex and Cursor work on the same notes through the built-in CLI and MCP server, and follow the same rules for links, indexes and logs as you do.</p>
     <div class="cta-row">
       <!-- OWNER: point this at the release asset once a signed .dmg is published -->
@@ -55,7 +82,7 @@
     </div>
     <figure class="frame frame-hero">
       <div class="chrome"><span></span><span></span><span></span></div>
-      <img id="hero-img" src="assets/screens/hero-dark.webp" width="2400" height="1500"
+      <img id="hero-img" src="assets/screens/hero-dark.webp" srcset="assets/screens/hero-dark-1200.webp 1200w, assets/screens/hero-dark.webp 2400w" sizes="(max-width: 1352px) calc(100vw - 32px), 1320px" width="2400" height="1500" fetchpriority="high"
            alt="Notey with a file tree on the left, a note about local-first software in the middle, and its typed properties on the right">
     </figure>
   </section>
@@ -63,15 +90,15 @@
   <!-- Three promises -->
   <section class="wrap pillars">
     <div>
-      <h3>A folder of Markdown</h3>
+      <h2 class="h-small">A folder of Markdown</h2>
       <p>Every note is a <code>.md</code> file in a folder you pick. Open it in vim tomorrow, or in another app next year. Links are standard Markdown, so they work everywhere.</p>
     </div>
     <div>
-      <h3>Git, without the terminal</h3>
+      <h2 class="h-small">Git, without the terminal</h2>
       <p>Diffs, per-file history, branches and a side-by-side conflict view. Notey runs your own <code>git</code>, so your SSH keys, credential helpers and hooks just work.</p>
     </div>
     <div>
-      <h3>Agents in the same vault</h3>
+      <h2 class="h-small">Agents in the same vault</h2>
       <p><code>notey mcp</code> gives your agent ten tools to search, read, write and rename notes. Its edits update <code>index.md</code>, <code>log.md</code> and links like yours do.</p>
     </div>
   </section>
@@ -85,7 +112,7 @@
         <h2>Type <code>[[</code> and link the note you meant</h2>
         <p>Suggestions rank notes by title, file name, description, tags and text, with the matching line underneath. Picking one writes a normal relative link. Rename or move a note and every link to it is rewritten.</p>
       </div>
-      <figure class="frame"><img src="assets/screens/links.webp" width="1464" height="700" loading="lazy"
+      <figure class="frame"><img src="assets/screens/links.webp" srcset="assets/screens/links-800.webp 800w, assets/screens/links.webp 1464w" sizes="(max-width: 900px) calc(100vw - 48px), 640px" width="1464" height="700" loading="lazy"
         alt="Typing [[sync in a meeting note shows suggestions: Sync protocol, Dana Weber, Mobile app"></figure>
     </article>
 
@@ -137,14 +164,14 @@ notey validate --strict</code></pre>
   <section class="wrap grid-section">
     <h2 class="center">Also in the box</h2>
     <div class="grid">
-      <div><h4>Live preview</h4><p>Headings, tables, tasks and images render as you type. The line under the cursor shows its Markdown.</p></div>
-      <div><h4>Tabs and split view</h4><p>Up to four editor groups side by side, with tabs restored per vault.</p></div>
-      <div><h4>Search and tags</h4><p><kbd>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd> searches every note. <code>#tag</code> lists notes with that tag.</p></div>
-      <div><h4>Attachments</h4><p>Paste or drop images and PDFs. They land next to the note with a relative link.</p></div>
-      <div><h4>Several vaults, one window</h4><p>Each folder keeps its own repository, branch and settings.</p></div>
-      <div><h4>Indexes that maintain themselves</h4><p>Folder <code>index.md</code> files and a <code>log.md</code> update when notes are created, renamed or deleted.</p></div>
-      <div><h4>Templates</h4><p>Start a Decision, Meeting Note or Playbook with the right sections.</p></div>
-      <div><h4>Command palette</h4><p><kbd>⌘</kbd><kbd>K</kbd> opens any note or runs any command.</p></div>
+      <div><h3>Live preview</h3><p>Headings, tables, tasks and images render as you type. The line under the cursor shows its Markdown.</p></div>
+      <div><h3>Tabs and split view</h3><p>Up to four editor groups side by side, with tabs restored per vault.</p></div>
+      <div><h3>Search and tags</h3><p><kbd>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd> searches every note. <code>#tag</code> lists notes with that tag.</p></div>
+      <div><h3>Attachments</h3><p>Paste or drop images and PDFs. They land next to the note with a relative link.</p></div>
+      <div><h3>Several vaults, one window</h3><p>Each folder keeps its own repository, branch and settings.</p></div>
+      <div><h3>Indexes that maintain themselves</h3><p>Folder <code>index.md</code> files and a <code>log.md</code> update when notes are created, renamed or deleted.</p></div>
+      <div><h3>Templates</h3><p>Start a Decision, Meeting Note or Playbook with the right sections.</p></div>
+      <div><h3>Command palette</h3><p><kbd>⌘</kbd><kbd>K</kbd> opens any note or runs any command.</p></div>
     </div>
   </section>
 
@@ -188,12 +215,12 @@ notey validate --strict</code></pre>
   <section class="wrap trust">
     <h2 class="center">Yours by default</h2>
     <div class="grid grid-3">
-      <div><h4>Plain files</h4><p>Markdown with YAML frontmatter and standard links. Nothing to export.</p></div>
-      <div><h4>Open source</h4><p>MIT licensed. Read the code, fork it, build it yourself.</p></div>
-      <div><h4>No account</h4><p>Open a folder and start writing. There is nothing to sign up for.</p></div>
-      <div><h4>Works offline</h4><p>Everything runs on your machine. The network is only used for your own git remotes.</p></div>
-      <div><h4>No analytics</h4><p>The app sends no usage data or crash reports.</p></div>
-      <div><h4>Your git setup</h4><p>Notey calls your <code>git</code>, with your keys, hooks and config.</p></div>
+      <div><h3>Plain files</h3><p>Markdown with YAML frontmatter and standard links. Nothing to export.</p></div>
+      <div><h3>Open source</h3><p>MIT licensed. Read the code, fork it, build it yourself.</p></div>
+      <div><h3>No account</h3><p>Open a folder and start writing. There is nothing to sign up for.</p></div>
+      <div><h3>Works offline</h3><p>Everything runs on your machine. The network is only used for your own git remotes.</p></div>
+      <div><h3>No analytics</h3><p>The app sends no usage data or crash reports.</p></div>
+      <div><h3>Your git setup</h3><p>Notey calls your <code>git</code>, with your keys, hooks and config.</p></div>
     </div>
   </section>
 
@@ -230,7 +257,9 @@ notey validate --strict</code></pre>
 <script>
   const img = document.getElementById('hero-img');
   document.querySelectorAll('.theme-toggle button').forEach(b => b.addEventListener('click', () => {
-    img.src = `assets/screens/hero-${b.dataset.theme}.webp`;
+    const t = b.dataset.theme;
+    img.srcset = `assets/screens/hero-${t}-1200.webp 1200w, assets/screens/hero-${t}.webp 2400w`;
+    img.src = `assets/screens/hero-${t}.webp`;
     document.querySelectorAll('.theme-toggle button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
     document.querySelector('.shot-hero').dataset.theme = b.dataset.theme;
   }));
