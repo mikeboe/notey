@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
+<defs>
+<linearGradient id="nbg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16a34a"></stop><stop offset="1" stop-color="#15803d"></stop></linearGradient>
+<linearGradient id="nhi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.22"></stop><stop offset="0.5" stop-color="#ffffff" stop-opacity="0"></stop></linearGradient>
+<linearGradient id="nedge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.35"></stop><stop offset="1" stop-color="#ffffff" stop-opacity="0.04"></stop></linearGradient>
+<filter id="nsh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.28"></feDropShadow></filter>
+<filter id="nps" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="16" stdDeviation="22" flood-color="#052e16" flood-opacity="0.32"></feDropShadow></filter>
+<path id="nsq" d="M924 512 L924 635 L923 675 L922 703 L921 726 L919 746 L917 763 L914 779 L911 793 L908 805 L904 817 L899 828 L895 838 L889 847 L884 855 L877 863 L871 871 L863 877 L855 884 L847 889 L838 895 L828 899 L817 904 L805 908 L793 911 L779 914 L763 917 L746 919 L726 921 L703 922 L675 923 L635 924 L512 924 L389 924 L349 923 L321 922 L298 921 L278 919 L261 917 L245 914 L231 911 L219 908 L207 904 L196 899 L186 895 L177 889 L169 884 L161 877 L153 871 L147 863 L140 855 L135 847 L129 838 L125 828 L120 817 L116 805 L113 793 L110 779 L107 763 L105 746 L103 726 L102 703 L101 675 L100 635 L100 512 L100 389 L101 349 L102 321 L103 298 L105 278 L107 261 L110 245 L113 231 L116 219 L120 207 L125 196 L129 186 L135 177 L140 169 L147 161 L153 153 L161 147 L169 140 L177 135 L186 129 L196 125 L207 120 L219 116 L231 113 L245 110 L261 107 L278 105 L298 103 L321 102 L349 101 L389 100 L512 100 L635 100 L675 101 L703 102 L726 103 L746 105 L763 107 L779 110 L793 113 L805 116 L817 120 L828 125 L838 129 L847 135 L855 140 L863 147 L871 153 L877 161 L884 169 L889 177 L895 186 L899 196 L904 207 L908 219 L911 231 L914 245 L917 261 L919 278 L921 298 L922 321 L923 349 L924 389 Z"></path>
+<clipPath id="nclip"><use href="#nsq"></use></clipPath>
+</defs>
+<use href="#nsq" fill="url(#nbg)" filter="url(#nsh)"></use>
+<g clip-path="url(#nclip)">
+<rect x="282" y="250" width="460" height="560" rx="48" fill="#ffffff" fill-opacity="0.4" transform="rotate(-12 512 530)"></rect>
+<rect x="282" y="250" width="460" height="560" rx="48" fill="#ffffff" fill-opacity="0.7" transform="rotate(-5 512 530)"></rect>
+<rect x="282" y="250" width="460" height="560" rx="48" fill="#ffffff" filter="url(#nps)"></rect>
+<rect x="342" y="320" width="260" height="40" rx="20" fill="#262626"></rect>
+<rect x="342" y="410" width="340" height="24" rx="12" fill="#d4d4d4"></rect>
+<rect x="342" y="460" width="300" height="24" rx="12" fill="#d4d4d4"></rect>
+<rect x="342" y="510" width="320" height="24" rx="12" fill="#d4d4d4"></rect>
+<rect x="342" y="590" width="320" height="24" rx="12" fill="#d4d4d4"></rect>
+<rect x="342" y="640" width="180" height="24" rx="12" fill="#16a34a"></rect>
+<rect x="342" y="690" width="240" height="24" rx="12" fill="#d4d4d4"></rect>
+<use href="#nsq" fill="url(#nhi)"></use>
+</g>
+<use href="#nsq" fill="none" stroke="url(#nedge)" stroke-width="3"></use>
+</svg>

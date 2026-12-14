@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notey: Markdown notes for you and your agents</title>
+<meta name="description" content="Notey is a free, open-source Markdown editor for a folder under git. Claude Code, Codex and Cursor work on the same notes through its CLI and MCP server.">
+<meta property="og:title" content="Notey: Markdown notes for you and your agents">
+<meta property="og:description" content="A free, open-source Markdown editor for a folder under git, with a CLI and MCP server for your agents.">
+<meta property="og:image" content="assets/og.png">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/icon.png" type="image/png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top"><img src="assets/icon.png" alt="" width="28" height="28">Notey</a>
+    <nav class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#agents">Agents</a>
+      <a href="#sync">Sync</a>
+      <a href="#faq">FAQ</a>
+      <a class="btn btn-small" href="https://github.com/mikeboe/notey">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <!-- Hero -->
+  <section class="hero wrap">
+    <p class="eyebrow">Open-source Markdown notes</p>
+    <h1>Notes you write.<br>Notes your agents can read.</h1>
+    <p class="lede">Notey is a free Markdown editor for a plain folder under git. Claude Code, Codex and Cursor work on the same notes through the built-in CLI and MCP server, and follow the same rules for links, indexes and logs as you do.</p>
+    <div class="cta-row">
+      <!-- OWNER: point this at the release asset once a signed .dmg is published -->
+      <a class="btn btn-primary" href="https://github.com/mikeboe/notey/releases">Download for macOS</a>
+      <a class="btn" href="https://github.com/mikeboe/notey">View the source</a>
+    </div>
+    <p class="fineprint">MIT licensed · No account · Your files stay plain Markdown</p>
+  </section>
+
+  <section class="shot-hero">
+    <div class="theme-toggle" role="group" aria-label="Screenshot theme">
+      <button type="button" data-theme="dark" aria-pressed="true">Dark</button>
+      <button type="button" data-theme="light" aria-pressed="false">Light</button>
+    </div>
+    <figure class="frame frame-hero">
+      <div class="chrome"><span></span><span></span><span></span></div>
+      <img id="hero-img" src="assets/screens/hero-dark.webp" width="2400" height="1500"
+           alt="Notey with a file tree on the left, a note about local-first software in the middle, and its typed properties on the right">
+    </figure>
+  </section>
+
+  <!-- Three promises -->
+  <section class="wrap pillars">
+    <div>
+      <h3>A folder of Markdown</h3>
+      <p>Every note is a <code>.md</code> file in a folder you pick. Open it in vim tomorrow, or in another app next year. Links are standard Markdown, so they work everywhere.</p>
+    </div>
+    <div>
+      <h3>Git, without the terminal</h3>
+      <p>Diffs, per-file history, branches and a side-by-side conflict view. Notey runs your own <code>git</code>, so your SSH keys, credential helpers and hooks just work.</p>
+    </div>
+    <div>
+      <h3>Agents in the same vault</h3>
+      <p><code>notey mcp</code> gives your agent ten tools to search, read, write and rename notes. Its edits update <code>index.md</code>, <code>log.md</code> and links like yours do.</p>
+    </div>
+  </section>
+
+  <!-- Features -->
+  <section id="features" class="wrap features">
+
+    <article class="feature">
+      <div class="feature-copy">
+        <p class="eyebrow">Link suggestions</p>
+        <h2>Type <code>[[</code> and link the note you meant</h2>
+        <p>Suggestions rank notes by title, file name, description, tags and text, with the matching line underneath. Picking one writes a normal relative link. Rename or move a note and every link to it is rewritten.</p>
+      </div>
+      <figure class="frame"><img src="assets/screens/links.webp" width="1464" height="700" loading="lazy"
+        alt="Typing [[sync in a meeting note shows suggestions: Sync protocol, Dana Weber, Mobile app"></figure>
+    </article>
+
+    <article class="feature flip">
+      <div class="feature-copy">
+        <p class="eyebrow">Typed notes</p>
+        <h2>Each note says what it is and whether to trust it</h2>
+        <p>A Properties form edits the frontmatter for you: type (Decision, Guide, Meeting Note…), status, tags, sources and a <em>stale after</em> date. <strong>Mark verified by me</strong> records your git email, so you and your agents can tell a draft from a decision.</p>
+        <p class="small">Built on the <a href="https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md">Open Knowledge Format</a>. Unknown keys and YAML comments are kept.</p>
+      </div>
+      <figure class="frame frame-narrow"><img src="assets/screens/properties.webp" width="726" height="1400" loading="lazy"
+        alt="Properties panel with type Concept, title, description, status stable, tags and a source link"></figure>
+    </article>
+
+    <article class="feature">
+      <div class="feature-copy">
+        <p class="eyebrow">History</p>
+        <h2>See what changed in a note, and bring back any version</h2>
+        <p>Per-file history follows renames. Compare a commit with the current text, unified or side by side, then restore it in one click.</p>
+      </div>
+      <figure class="frame"><img src="assets/screens/history.webp" width="1476" height="700" loading="lazy"
+        alt="History of onboarding.md with two commits and the added line highlighted"></figure>
+    </article>
+
+  </section>
+
+  <!-- Agents -->
+  <section id="agents" class="agents">
+    <div class="wrap agents-inner">
+      <div class="feature-copy">
+        <p class="eyebrow">CLI, MCP and terminal</p>
+        <h2>Run your agent next to the note it is editing</h2>
+        <p>Press <kbd>⌃</kbd><kbd>`</kbd> for a terminal in the current folder. Connect Claude Code with one line, and the app's file watcher shows each change as the agent makes it.</p>
+        <pre><code><span class="c"># Claude Code</span>
+claude mcp add notes -- notey mcp --vault ~/notes
+
+<span class="c"># or by hand</span>
+notey search "#onboarding"
+notey rename guide.md guides/start.md
+notey validate --strict</code></pre>
+        <p class="small">MCP tools: <code>search_notes</code>, <code>read_note</code>, <code>write_note</code>, <code>create_note</code>, <code>rename_note</code>, <code>backlinks</code>, <code>list_notes</code>, <code>rebuild_index</code>, <code>append_log</code>, <code>validate_bundle</code>. Paths can't leave the vault.</p>
+      </div>
+      <figure class="frame"><img src="assets/screens/terminal.webp" width="1476" height="930" loading="lazy"
+        alt="Integrated terminal under a note, running notey search and notey validate"></figure>
+    </div>
+  </section>
+
+  <!-- More features grid -->
+  <section class="wrap grid-section">
+    <h2 class="center">Also in the box</h2>
+    <div class="grid">
+      <div><h4>Live preview</h4><p>Headings, tables, tasks and images render as you type. The line under the cursor shows its Markdown.</p></div>
+      <div><h4>Tabs and split view</h4><p>Up to four editor groups side by side, with tabs restored per vault.</p></div>
+      <div><h4>Search and tags</h4><p><kbd>⌘</kbd><kbd>⇧</kbd><kbd>F</kbd> searches every note. <code>#tag</code> lists notes with that tag.</p></div>
+      <div><h4>Attachments</h4><p>Paste or drop images and PDFs. They land next to the note with a relative link.</p></div>
+      <div><h4>Several vaults, one window</h4><p>Each folder keeps its own repository, branch and settings.</p></div>
+      <div><h4>Indexes that maintain themselves</h4><p>Folder <code>index.md</code> files and a <code>log.md</code> update when notes are created, renamed or deleted.</p></div>
+      <div><h4>Templates</h4><p>Start a Decision, Meeting Note or Playbook with the right sections.</p></div>
+      <div><h4>Command palette</h4><p><kbd>⌘</kbd><kbd>K</kbd> opens any note or runs any command.</p></div>
+    </div>
+  </section>
+
+  <!-- Git -->
+  <section class="wrap feature-wide">
+    <div class="feature-copy center">
+      <p class="eyebrow">Source control</p>
+      <h2>Review changes before you commit them</h2>
+      <p>Stage, discard and commit per file. Pull, push and switch branches from the sidebar. When a pull conflicts, pick <em>mine</em>, <em>theirs</em> or both for each hunk.</p>
+    </div>
+    <figure class="frame"><img src="assets/screens/git.webp" width="2136" height="830" loading="lazy"
+      alt="Source control panel with three changed files and a side-by-side diff of sync-protocol.md"></figure>
+  </section>
+
+  <!-- Sync -->
+  <section id="sync" class="sync">
+    <div class="wrap sync-inner">
+      <div>
+        <p class="eyebrow">Planned · Notey Sync</p>
+        <h2>Your notes on your phone, without learning git</h2>
+        <p>Optional sync is next, for a few euros a month. The editor stays free and open source either way.</p>
+        <ul class="checks">
+          <li>Edits to different parts of a note merge on their own</li>
+          <li>Real conflicts are shown to you, and no text is dropped</li>
+          <li>Version history for every file</li>
+          <li>Images and PDFs load on demand on mobile</li>
+        </ul>
+        <!-- OWNER: replace with a waitlist form or issue link when one exists -->
+        <a class="btn btn-primary" href="https://github.com/mikeboe/notey">Watch the repo for the sync beta</a>
+      </div>
+      <div class="sync-card" aria-hidden="true">
+        <div class="sync-row"><span class="dot ok"></span>concepts/sync-protocol.md<span class="tag">merged</span></div>
+        <div class="sync-row"><span class="dot ok"></span>meetings/2026-12-08-planning.md<span class="tag">up to date</span></div>
+        <div class="sync-row"><span class="dot warn"></span>guides/onboarding.md<span class="tag">review conflict</span></div>
+        <div class="sync-row"><span class="dot ok"></span>assets/architecture.pdf<span class="tag">on demand</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Trust -->
+  <section class="wrap trust">
+    <h2 class="center">Yours by default</h2>
+    <div class="grid grid-3">
+      <div><h4>Plain files</h4><p>Markdown with YAML frontmatter and standard links. Nothing to export.</p></div>
+      <div><h4>Open source</h4><p>MIT licensed. Read the code, fork it, build it yourself.</p></div>
+      <div><h4>No account</h4><p>Open a folder and start writing. There is nothing to sign up for.</p></div>
+      <div><h4>Works offline</h4><p>Everything runs on your machine. The network is only used for your own git remotes.</p></div>
+      <div><h4>No analytics</h4><p>The app sends no usage data or crash reports.</p></div>
+      <div><h4>Your git setup</h4><p>Notey calls your <code>git</code>, with your keys, hooks and config.</p></div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section id="faq" class="wrap faq">
+    <h2 class="center">Questions</h2>
+    <details><summary>Is Notey free?</summary><p>Yes. The editor, CLI and MCP server are MIT licensed. The only paid part will be the optional sync service.</p></details>
+    <details><summary>Can I open my Obsidian vault?</summary><p>Notey opens any folder of Markdown files. It writes standard Markdown links instead of <code>[[wikilinks]]</code>; typing <code>[[</code> only opens the link suggestions. Try it on a copy first.</p></details>
+    <details><summary>Do I need to know git?</summary><p>No. Notey works on any folder. If the folder is a git repository, the history, diff and branch features switch on.</p></details>
+    <details><summary>Which platforms are supported?</summary><p>The macOS app is the documented build. Notey is a Tauri app, so you can build it from source with <code>npm install &amp;&amp; npm run tauri build</code>. The CLI is a single Node 20+ script.</p></details>
+    <details><summary>Which agents work with it?</summary><p>Any agent that speaks MCP over stdio, such as Claude Code, Codex and Cursor, or anything that can run the <code>notey</code> command.</p></details>
+    <details><summary>What is OKF?</summary><p>The Open Knowledge Format is a set of frontmatter conventions for typed notes: <code>type</code>, <code>status</code>, <code>sources</code>, <code>verified</code> and more, plus an <code>index.md</code> per folder. It gives agents a reliable way to tell what a note is.</p></details>
+    <details><summary>How mature is it?</summary><p>Version 0.1. Your notes are plain files, so you lose nothing by trying it, but keep a backup of anything important.</p></details>
+  </section>
+
+  <!-- Final CTA -->
+  <section class="wrap final">
+    <h2>Give your agents a vault they can use.</h2>
+    <div class="cta-row center">
+      <a class="btn btn-primary" href="https://github.com/mikeboe/notey/releases">Download for macOS</a>
+      <a class="btn" href="https://github.com/mikeboe/notey">Star on GitHub</a>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span>Notey · MIT License</span>
+    <span><a href="https://github.com/mikeboe/notey">GitHub</a> · <a href="https://github.com/mikeboe/notey/issues">Issues</a> · <a href="https://github.com/mikeboe/notey/releases">Releases</a></span>
+  </div>
+</footer>
+
+<script>
+  const img = document.getElementById('hero-img');
+  document.querySelectorAll('.theme-toggle button').forEach(b => b.addEventListener('click', () => {
+    img.src = `assets/screens/hero-${b.dataset.theme}.webp`;
+    document.querySelectorAll('.theme-toggle button').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    document.querySelector('.shot-hero').dataset.theme = b.dataset.theme;
+  }));
+</script>
+</body>
+</html>
