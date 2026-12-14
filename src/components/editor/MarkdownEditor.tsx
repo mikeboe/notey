@@ -5,11 +5,11 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { yamlFrontmatter } from "@codemirror/lang-yaml";
-import { HighlightStyle, syntaxHighlighting, bracketMatching } from "@codemirror/language";
-import { tags as t } from "@lezer/highlight";
+import { syntaxHighlighting, bracketMatching } from "@codemirror/language";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { isTauri } from "@/lib/backend";
+import { mdHighlight, withoutEmoji } from "./syntax";
 import { frontmatterRange, hideMarkup, imageResolver, linkHandler, livePreview } from "./livePreview";
 import { formattingKeymap, linkCompletion, pasteUrlAsLink, tableKeymap, type LinkTargets } from "./editing";
 
@@ -17,28 +17,6 @@ import { formattingKeymap, linkCompletion, pasteUrlAsLink, tableKeymap, type Lin
 export let lastEditor: EditorView | null = null;
 let revealed = 0;
 
-/** Inline styling; heading sizes and code boxes come from the live-preview classes. */
-const mdHighlight = HighlightStyle.define([
-  { tag: [t.heading1, t.heading2, t.heading3, t.heading4, t.heading5, t.heading6], fontWeight: "700", color: "var(--syntax-heading)" },
-  { tag: t.strong, fontWeight: "700", color: "var(--syntax-strong)" },
-  { tag: t.emphasis, fontStyle: "italic", color: "var(--syntax-emphasis)" },
-  { tag: t.strikethrough, textDecoration: "line-through" },
-  { tag: t.link, color: "var(--color-link)", textDecoration: "underline" },
-  { tag: t.url, color: "var(--syntax-url)" },
-  { tag: t.monospace, fontFamily: "var(--font-mono, ui-monospace, monospace)", color: "var(--syntax-code)" },
-  { tag: [t.processingInstruction, t.meta], color: "var(--color-muted-foreground)" },
-  { tag: t.quote, color: "var(--syntax-quote)" },
-  { tag: t.keyword, color: "var(--syntax-keyword)" },
-  { tag: t.string, color: "var(--syntax-string)" },
-  { tag: t.comment, color: "var(--syntax-comment)" },
-  { tag: [t.atom, t.number, t.bool, t.null], color: "var(--syntax-number)" },
-  { tag: [t.propertyName, t.definition(t.propertyName)], color: "var(--syntax-property)" },
-  // Fenced code in other languages.
-  { tag: [t.typeName, t.className, t.namespace, t.tagName], color: "var(--syntax-keyword)" },
-  { tag: [t.function(t.variableName), t.function(t.propertyName), t.attributeName], color: "var(--syntax-property)" },
-  { tag: [t.regexp, t.special(t.string)], color: "var(--syntax-string)" },
-  { tag: t.invalid, color: "var(--color-destructive)" },
-]);
 
 const theme = EditorView.theme({
   "&": { height: "100%", fontSize: "15px", backgroundColor: "transparent" },
@@ -138,7 +116,7 @@ export function MarkdownEditor({ docKey, value, onChange, onSave, readOnly, hide
           highlightSelectionMatches(),
           EditorView.lineWrapping,
           // Frontmatter is parsed as YAML, otherwise the closing `---` reads as a setext heading.
-          yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages }) }),
+          yamlFrontmatter({ content: markdown({ base: markdownLanguage, codeLanguages: languages, extensions: withoutEmoji }) }),
           syntaxHighlighting(mdHighlight),
           livePreview(),
           hideMarkup.of(hideSyntax),

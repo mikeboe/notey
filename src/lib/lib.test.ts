@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { splitFrontmatter, updateFrontmatter } from "./frontmatter";
-import { appendLog, buildIndexBlock, escapeLinkText, localLinks, renderIndex, resolveLink, uniqueName, validateBundle, conceptMeta, type TreeNode } from "./okf";
+import { appendLog, buildIndexBlock, escapeLinkText, localLinks, renderIndex, resolveLink, uniqueName, validateBundle, conceptMeta, issueSummary, type TreeNode } from "./okf";
 import { hasConflictMarkers, parseConflicts, resolveSegments } from "./conflict";
 import { parseConfigValue, parseLog, parseStatus } from "./gitparse";
 
@@ -107,6 +107,13 @@ describe("okf validation", () => {
     expect(msgs).toContain('sub/b.md: Invalid status "wip"');
     expect(msgs).toContain("sub/index.md: Folder has concepts but no index.md");
     expect(msgs.filter((m) => m.startsWith("sub/b.md: Broken"))).toEqual([]);
+  });
+
+  it("summarises issue counts with singular and plural", () => {
+    const issue = (severity: "error" | "warning") => ({ path: "a.md", severity, message: "m" });
+    expect(issueSummary([issue("error"), issue("warning"), issue("warning")])).toBe("1 error, 2 warnings");
+    expect(issueSummary([issue("error"), issue("error"), issue("warning")])).toBe("2 errors, 1 warning");
+    expect(issueSummary([])).toBe("0 errors, 0 warnings");
   });
 
   it("resolves links", () => {

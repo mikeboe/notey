@@ -4,7 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { OKF_TYPES, type Issue, type LogKind } from "../src/lib/okf";
+import { OKF_TYPES, issueSummary, type Issue, type LogKind } from "../src/lib/okf";
 import { serveMcp } from "./mcp";
 import { Vault } from "./vault";
 
@@ -81,7 +81,7 @@ function main(argv: string[]): number {
       if (o.json) json({ errors, warnings, issues });
       else {
         for (const i of issues) out(formatIssue(i));
-        out(issues.length ? `\n${errors} error${errors === 1 ? "" : "s"}, ${warnings} warning${warnings === 1 ? "" : "s"}` : "Bundle is valid.");
+        out(issues.length ? `\n${issueSummary(issues)}` : "Bundle is valid.");
       }
       return errors || (o.strict && warnings) ? 1 : 0;
     }

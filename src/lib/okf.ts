@@ -249,6 +249,14 @@ export interface Issue {
   message: string;
 }
 
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** "1 error, 2 warnings": the issue counts for the bundle panel and `notey validate`. */
+export function issueSummary(issues: Issue[]): string {
+  const errors = issues.filter((i) => i.severity === "error").length;
+  return `${count(errors, "error")}, ${count(issues.length - errors, "warning")}`;
+}
+
 /** Validates the bundle. `files` maps vault-relative markdown paths to their text; `skip` marks paths outside the bundle. */
 export function validateBundle(tree: TreeNode[], files: Map<string, string>, now = new Date(), skip: (path: string) => boolean = () => false): Issue[] {
   const issues: Issue[] = [];

@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Kbd } from "@/components/Kbd";
 import { useApp } from "@/lib/store";
-import { dirname, joinPath, type LogKind } from "@/lib/okf";
+import { dirname, issueSummary, joinPath, type LogKind } from "@/lib/okf";
 import { askText } from "@/components/PromptDialog";
 
 export async function addLogFlow() {
@@ -54,7 +54,7 @@ export function OkfPanel() {
           <Separator />
           <div className="space-y-1.5">
             <div className="text-xs font-semibold text-muted-foreground uppercase">
-              Validation · {issues.filter((i) => i.severity === "error").length} errors, {issues.filter((i) => i.severity === "warning").length} warnings
+              Validation · {issueSummary(issues)}
             </div>
             {issues.length === 0 && (
               <div className="flex items-center gap-1.5 text-success">
